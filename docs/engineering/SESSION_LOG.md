@@ -448,3 +448,23 @@ exercise a distinct free fallback model (ZTVM-009).
   verified clean before/after (`git status --short` empty). Round-1 raw
   transcripts/results remain in temp
   `C:\Users\azend\AppData\Local\Temp\opencode\model-calibration\`.
+
+## 2026-12-22 — Session 1, phase 19: Console API "60% off" vs Go pricing (owner screenshot)
+
+- **Owner evidence**: Console API Models page screenshot showed DeepSeek V4.1
+  Flash 1214 at "60% off · $0.12 / $0.48" (cache $0.0024) and "Go 62% used".
+- **Verified provider split** via live `/api/model` and official Go endpoint
+  (07:10 UTC): `opencode/deepseek-v4.1-flash` (pay-as-you-go/Zen) is
+  $0.12/$0.48/cache $0.0024 (60% off list $0.30/$1.20/$0.006), while
+  `opencode-go/deepseek-v4.1-flash` (Go subscription) is $0.15/$0.60/cache
+  $0.003 with the ×2 weekday peak multiplier (active now). API-only models
+  (`muse-ember-1.0`, `qwen3.8-omni-flash`) are absent from Go; Go-only
+  `hy4-flash` ($0.07/$0.281) is absent from the API page. Web docs confirm the
+  60% discount is Console pay-as-you-go since November 2026, separate from Go.
+- **Decision**: no routing change. Paid per-token `opencode` models stay
+  forbidden by the zero-additional-spend policy; switching to the discounted API
+  model would require an explicit owner policy change and API credits (real
+  spend), and the console shows Go already 62% used, so extra Go-heavy runs
+  should be avoided. Recorded in `AGENT_ROUTING.md` pricing section and
+  `MODEL_ROUTING_LOG.md`; awaiting owner choice between existing Go routing and
+  an explicit policy/billing change.

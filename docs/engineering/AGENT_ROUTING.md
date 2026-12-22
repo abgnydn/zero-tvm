@@ -91,6 +91,21 @@ and `nemotron-3.5-lightning-free` ran and passed; `hy4-flash-free`,
 field exists for `deepseek-v4.1-flash` in the Go catalog; its list price
 remains above `hy4-flash`/`muse-ember-1.1`. See `EXPERIMENTS.md` E-014.
 
+**Do not confuse Go prices with the Console API (pay-as-you-go / Zen)
+catalog.** The Console API Models page (`/console/<wrk>/api/models`, provider
+`opencode`) lists pay-as-you-go per-token models billed to API credits. Live
+`/api/model` on 2026-12-22 showed `opencode/deepseek-v4.1-flash` at **$0.12 /
+$0.48 / cache $0.0024** (60% off list $0.30/$1.20/$0.006; also visible in the
+Console UI) while `opencode-go/deepseek-v4.1-flash` is **$0.15 / $0.60 / cache
+$0.003** with the ×2 peak multiplier above (official Go endpoint unchanged at
+07:10 UTC). API-only models such as `muse-ember-1.0` and
+`qwen3.8-omni-flash` are not in `opencode-go`; Go-only `hy4-flash`
+($0.07/$0.281) is not on the API page. Paid per-token `opencode`-provider models
+(beyond `opencode/*-free`) remain forbidden by the zero-additional-spend policy
+(AGENT_PROTOCOL, ADR-0012); only `opencode/*-free` and the existing
+`opencode-go` plan are permitted. The Console also showed **Go 62% used** —
+budget remaining Go allowance carefully.
+
 Free fallbacks (orchestrator/architect `opencode/muse-ember-1.1-free#max`,
 `opencode/deepseek-v4.1-flash-free#max`, and the rest in the matrix) all cost
 0 / 0 while quota permits. The orchestrator pin is owner-selected; switching it
