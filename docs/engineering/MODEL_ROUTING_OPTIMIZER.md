@@ -25,7 +25,7 @@ It is a **proposal-and-apply-when-clear** loop, not a leaderboard chaser.
 - Free-first: keep every specialist agent primary pinned to `opencode/*-free`
   while a suitable free model exists. Free fallbacks are tried while quota
   permits; `opencode-go/*` is the fallback, not the default. (The main
-  orchestrator is the owner-selected Go pin in ADR-0016/ADR-0017.)
+  orchestrator is the owner-selected Go pin in ADR-0016/ADR-0017/ADR-0018.)
 - Price-aware: read `cost.input`, `cost.output`, and cache prices from the
   catalog for every roster/fallback model and candidate. Among Go models prefer
   the lowest-cost option that meets the role's suitability bar; do not move a

@@ -15,14 +15,15 @@ primaries stay `opencode/*-free`, free fallbacks are tried while the workspace
 free quota allows, and the role's `opencode-go/*` fallback is used when free
 quota is exhausted or a free model is unsuitable/unavailable (ADR-0012). The
 main orchestrator is owner-pinned to
-`opencode-go/deepseek-v4.1-flash-fast#max` (ADR-0016). The owner also installed
-the same orchestrator profile globally at `~/.config/opencode` on 2026-12-22.
+`opencode-go/deepseek-v4.1-flash#max` (half-price standard tier; ADR-0016,
+ADR-0018). The owner also installed the same orchestrator profile globally at
+`~/.config/opencode` on 2026-12-22.
 
 ## Roster
 
 | Agent | Mode | Primary model | Variant (reasoning) | Role |
 | --- | --- | --- | --- | --- |
-| `orchestrator` | primary | `opencode-go/deepseek-v4.1-flash-fast` | `#max` | Plans, routes, verifies, commits, reports |
+| `orchestrator` | primary | `opencode-go/deepseek-v4.1-flash` | `#max` | Plans, routes, verifies, commits, reports |
 | `architect` | subagent (read-only) | `opencode/subq-savant-1.4-free` | `#max` | Structure/invariant audits, design notes |
 | `gpu-engineer` | subagent | `opencode/deepseek-v4.1-flash-free` | `#max` | WGSL/WebGPU/numerics/performance |
 | `software-engineer` | subagent | `opencode/mimo-v2.6-flash-free` | model default (no variants exposed) | TypeScript surfaces, engine support |
@@ -32,7 +33,7 @@ the same orchestrator profile globally at `~/.config/opencode` on 2026-12-22.
 
 Model refs live in `.opencode/agents/*.md`; `opencode.jsonc` sets the default
 agent (`orchestrator`) and default model (object form:
-`opencode-go/deepseek-v4.1-flash-fast` with `#max` variant). The same default
+`opencode-go/deepseek-v4.1-flash` with `#max` variant). The same default
 and global agent roster are installed in `~/.config/opencode` for all projects
 (ADR-0016).
 
@@ -48,8 +49,8 @@ evidence.
 
 | Role / candidate | Model | In / out | Context / out max | Notes |
 | --- | --- | --- | --- | --- |
-| orchestrator (current pin) | `opencode-go/deepseek-v4.1-flash-fast#max` | 0.30 / 1.20 | 1M / 384k | Fast premium; cache read 0.006 |
-| orchestrator (half-price same family) | `opencode-go/deepseek-v4.1-flash#max` | 0.15 / 0.60 | 1M / 384k | Same variants low/high/max; latency tradeoff unmeasured |
+| orchestrator (current pin) | `opencode-go/deepseek-v4.1-flash#max` | 0.15 / 0.60 | 1M / 384k | Half-price standard tier; variants low/high/max |
+| orchestrator (fast alternate) | `opencode-go/deepseek-v4.1-flash-fast#max` | 0.30 / 1.20 | 1M / 384k | Fast premium (2x); cache read 0.006; latency gain unmeasured |
 | orchestrator (budget candidate) | `opencode-go/muse-ember-1.1#max` | 0.07 / 0.35 | 1.05M / 270k | Cheapest 1M-ctx candidate; role suitability unmeasured |
 | orchestrator (budget candidate) | `opencode-go/claude-haiku-5-5#max` | 0.10 / 0.50 | 432k / 128k | Smaller context window |
 | orchestrator (budget candidate) | `opencode-go/qwen3.8-flash#xhigh` | 0.15 / 0.47 | 1M / 131k | Cache write 0.20 |
@@ -66,7 +67,8 @@ evidence.
 Free fallbacks (orchestrator/architect `opencode/muse-ember-1.1-free#max`,
 `opencode/deepseek-v4.1-flash-free#max`, and the rest in the matrix) all cost
 0 / 0 while quota permits. The orchestrator pin is owner-selected; switching it
-to a cheaper or heavier candidate requires an explicit decision (ADR-0017).
+to a cheaper or heavier candidate requires an explicit decision (ADR-0017,
+ADR-0018).
 
 ## Verified free catalog (observed 2026-12-22)
 
@@ -114,7 +116,7 @@ lowest-cost model that meets the role's suitability bar.
 
 | Role failure | Free fallback 1 (quota permitting) | Free fallback 2 (quota permitting) | OpenCode Go fallback (free quota exhausted/unavailable/unsuitable) |
 | --- | --- | --- | --- |
-| orchestrator | pinned primary `opencode-go/deepseek-v4.1-flash-fast#max`; alternate `opencode-go/deepseek-v4.1-flash#max` | free fallback while quota permits: `opencode/deepseek-v4.1-flash-free#high` -> `opencode/muse-ember-1.1-free#max` -> `opencode/subq-savant-1.4-free#max` | (primary is Go fast max) |
+| orchestrator | pinned primary `opencode-go/deepseek-v4.1-flash#max`; alternate `opencode-go/deepseek-v4.1-flash-fast#max` | free fallback while quota permits: `opencode/deepseek-v4.1-flash-free#high` -> `opencode/muse-ember-1.1-free#max` -> `opencode/subq-savant-1.4-free#max` | (primary is Go standard max) |
 | architect | `opencode/deepseek-v4.1-flash-free#max` (as architect) | `opencode/muse-ember-1.1-free#max` | `opencode-go/deepseek-v4.1-flash#max` (alternate: `opencode-go/deepseek-v4-pro#max`) |
 | gpu-engineer | `opencode/muse-ember-1.1-free#max` | `opencode/subq-savant-1.4-free#max` | `opencode-go/deepseek-v4.1-flash#max` (alternate: `opencode-go/deepseek-v4-pro#max`) |
 | software-engineer | `opencode/deepseek-v4.1-flash-free#high` | `opencode/muse-ember-1.1-free#high` | `opencode-go/mimo-v2.6-flash` (alternate: `opencode-go/deepseek-v4.1-flash#high`) |

@@ -14,11 +14,13 @@
   // tool call (~0.14 s vs ~0.9 s measured; trial verified 2026-12-22). Commands
   // in this repo must use cmd syntax; see AGENT_PROTOCOL "Shell discipline".
   "shell": "C:\\Windows\\System32\\cmd.exe",
-  // Main orchestrator model (owner-selected): DeepSeek V4.1 Flash 1214 Fast
-  // at max reasoning effort. The object form carries the #max variant.
+  // Main orchestrator model (owner-selected 2026-12-22): DeepSeek V4.1 Flash
+  // 1214 at max reasoning effort, half-price standard tier (0.15/0.60 USD per
+  // 1M in/out; same 1M context / 384k output as flash-fast at 0.30/1.20).
+  // The object form carries the #max variant.
   "model": {
     "providerID": "opencode-go",
-    "model": "deepseek-v4.1-flash-fast",
+    "model": "deepseek-v4.1-flash",
     "variant": "max"
   },
   // Small helper tasks (title/summary) use the cheap Go model so an exhausted
@@ -26,8 +28,8 @@
   "small_model": "opencode-go/mimo-v2.6-flash",
   "instructions": ["docs/engineering/AGENT_PROTOCOL.md"],
 
-  // Model roster. The main orchestrator runs on opencode-go/deepseek-v4.1-flash-fast#max
-  // (owner-selected 2026-12-22). Specialist agents remain pinned to
+  // Model roster. The main orchestrator runs on opencode-go/deepseek-v4.1-flash#max
+  // (owner-selected 2026-12-22; half price of the fast tier). Specialist agents remain pinned to
   // opencode/*-free models (catalog cost input=0 / output=0) as their primary,
   // with free-first fallback to opencode-go/* from AGENT_ROUTING.md when free
   // quota is exhausted or a free model is unsuitable/unavailable. Never use

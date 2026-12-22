@@ -24,7 +24,8 @@ automations are project-scoped; adopt the kit per project (ADR-0014).
 
 ## Non-negotiables
 
-- Main orchestrator: `opencode-go/deepseek-v4.1-flash-fast#max` (ADR-0016).
+- Main orchestrator: `opencode-go/deepseek-v4.1-flash#max` (half-price
+  standard tier; ADR-0016/ADR-0018).
   Specialist agents are free-first, OpenCode Go fallback: pinned to zero-cost
   (`opencode/*-free`) primaries and free fallbacks while quota allows; when
   free quota is exhausted or a free model is unsuitable/unavailable, use the

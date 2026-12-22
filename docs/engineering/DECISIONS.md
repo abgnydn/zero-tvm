@@ -369,3 +369,31 @@
 - **Verification**: Catalog snapshot pulled from live `GET /api/model` for this
   repo (prices/contexts recorded in `AGENT_ROUTING.md`); docs/global protocol
   updates only, `npm run typecheck` exit 0; no model pin changed.
+
+## ADR-0018 — Switch main orchestrator pin to half-price DeepSeek V4.1 Flash 1214
+
+- **Date**: 2026-12-22
+- **Status**: Accepted (owner-approved)
+- **Context**: ADR-0017 recorded pricing as a routing factor and documented
+  `opencode-go/deepseek-v4.1-flash#max` at 0.15/0.60 USD per 1M in/out as the
+  half-price same-family alternative to the orchestrator pin
+  `opencode-go/deepseek-v4.1-flash-fast#max` (0.30/1.20), with identical 1M
+  context, 384k output, and low/high/max variants. The owner chose the
+  half-price pin.
+- **Decision**: Set the global (`~/.config/opencode/opencode.jsonc` and
+  `agents/orchestrator.md`) and ZeroTVM project (`opencode.jsonc`,
+  `.opencode/agents/orchestrator.md`) orchestrator model to
+  `opencode-go/deepseek-v4.1-flash#max` (object form `{providerID: opencode-go,
+  model: deepseek-v4.1-flash, variant: max}`). Record the fast tier as the
+  alternate (`opencode-go/deepseek-v4.1-flash-fast#max`). Specialist agents
+  remain free-first with OpenCode Go fallback.
+- **Consequences**: Orchestrator token cost halves (0.15/0.60 vs 0.30/1.20;
+  cache read 0.003 vs 0.006) with the same context/output limits and reasoning
+  variants; the fast tier's latency advantage is unmeasured (ZTVM-015) and can
+  be selected explicitly as an alternate. Sessions already running keep their
+  selected model until switched; new sessions pick up the standard tier.
+- **Verification**: Live OpenCode API for both `C:\Users\azend` and the ZeroTVM
+  repo reports `orchestrator` primary model `{providerID: opencode-go, id:
+  deepseek-v4.1-flash, variant: max}`; config documents report the matching
+  model object; global `AGENTS.md` update loaded live; `npm run typecheck`
+  exit 0; no payment or subscription change.

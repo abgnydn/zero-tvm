@@ -306,3 +306,22 @@ exercise a distinct free fallback model (ZTVM-009).
 - **Verification**: prices read from live API; docs/global config only;
   `npm run typecheck` exit 0; targeted scaffold tests run; no model pin
   changed.
+
+## 2026-12-22 — Session 1, phase 14: orchestrator pin switched to half-price tier
+
+- **User request**: "yeah lets make half price" — choose the half-price
+  same-family orchestrator model after the price snapshot.
+- **Changed**: orchestrator pin set to `opencode-go/deepseek-v4.1-flash#max`
+  (0.15/0.60 USD per 1M in/out; same 1M context, 384k output, low/high/max
+  variants) in global `~/.config/opencode/opencode.jsonc`,
+  `~/.config/opencode/agents/orchestrator.md`, `~/.config/opencode/AGENTS.md`,
+  and ZeroTVM `opencode.jsonc` + `.opencode/agents/orchestrator.md`; the fast
+  tier `opencode-go/deepseek-v4.1-flash-fast#max` (0.30/1.20) recorded as
+  alternate. Updated AGENT_ROUTING pricing/roster/fallback matrix,
+  AGENT_PROTOCOL, README, ADR-0018, and MODEL_ROUTING_LOG row.
+- **Verification**: live OpenCode API for both `C:\Users\azend` and the repo
+  reports orchestrator primary `{providerID: opencode-go, id:
+  deepseek-v4.1-flash, variant: max}`; config documents match; global
+  AGENTS.md update loaded live; `npm run typecheck` exit 0; no payment change.
+- **Note**: this running session was started on the fast tier and keeps its
+  selected model until switched; new sessions pick up the standard tier.

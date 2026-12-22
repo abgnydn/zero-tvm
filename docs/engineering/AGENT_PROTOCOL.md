@@ -5,8 +5,9 @@ this repository. Follow it together with `CLAUDE.md` and `docs/VERIFICATION.md`.
 
 ## Mission boundaries
 
-- Main orchestrator: `opencode-go/deepseek-v4.1-flash-fast#max` (DeepSeek
-  V4.1 Flash 1214 Fast, max reasoning; owner-selected 2026-12-22, ADR-0016).
+- Main orchestrator: `opencode-go/deepseek-v4.1-flash#max` (DeepSeek V4.1
+  Flash 1214, max reasoning, half-price standard tier; owner-selected
+  2026-12-22, ADR-0016/ADR-0018).
   Specialist agents remain free-first, OpenCode Go fallback: each specialist
   pins a zero-cost `opencode/*-free` primary model, uses free models while the
   workspace free quota is available and the model is suitable, then falls back
