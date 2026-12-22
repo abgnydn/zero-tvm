@@ -244,6 +244,82 @@ export function pickChunkGemm(caps: {
   return { used, rejected: null }
 }
 
+type SizedBuffer = { readonly size: number }
+
+export interface TuneProbeLayer<B extends SizedBuffer = GPUBuffer> {
+  qkvWeights?: B | null
+  qkvScales?: B | null
+  qkvBiases?: B | null
+  ffnWeights?: B | null
+  ffnScales?: B | null
+  ffnBiases?: B | null
+}
+
+export interface TuneProbeSpec {
+  readonly d: number
+  readonly ffn: number
+  readonly cAttnDim: number
+  readonly weightBits?: number | null
+  readonly weightFormat?: string | null
+  readonly moe?: { readonly bits?: number | null } | null
+}
+
+export interface ChunkTuneProbe<B extends SizedBuffer = GPUBuffer> {
+  n: number
+  weights: B
+  scales: B
+  biases: B | null
+}
+
+/**
+ * Pick the weight buffers the chunk-GEMM boot autotune times, or null to skip
+ * tuning and keep the static ladder.
+ *
+ * Dense specs probe the fused gate/up projection (2 * ffn rows) from layer 0.
+ * MoE specs have no dense FFN, so they probe the attention projection at
+ * cAttnDim rows — which is a DENSE weight buffer, not an expert slab. The
+ * probe used to take layer 0's `moe.gateWeights` at N = cAttnDim; on a hybrid
+ * MoE (Qwen3.6) layer 0 is a GDN layer and, under the expert pool, that slab
+ * holds 9 * ffn = 4608 rows against 9216 requested — reads past the buffer
+ * clamped to zero by WebGPU robustness, timing a shape that never ships.
+ * Every candidate is now checked against the row bytes the chosen GEMM
+ * actually reads, so a short buffer is skipped rather than probed OOB.
+ */
+export function pickChunkTuneProbe<B extends SizedBuffer>(
+  layers: readonly TuneProbeLayer<B>[],
+  spec: TuneProbeSpec,
+): ChunkTuneProbe<B> | null {
+  const affine = spec.weightFormat === 'mlx-safetensors'
+  const denseBits = spec.weightBits ?? 4
+  // Rows of one dense int4/int8 weight matrix: d * bits / 8 bytes per row,
+  // and one f16 scale/bias per 64-element group.
+  const wRow = (spec.d * denseBits) / 8
+  const sRow = (spec.d / 64) * 2
+  const fits = (b: B | null | undefined, row: number, n: number): b is B =>
+    b != null && b.size >= n * row
+  const finish = (
+    n: number,
+    wts: B | null | undefined,
+    scales: B | null | undefined,
+    biases: B | null | undefined,
+  ): ChunkTuneProbe<B> | null => {
+    if (!fits(wts, wRow, n) || !fits(scales, sRow, n)) return null
+    const hasBiases = fits(biases, sRow, n)
+    if (affine && !hasBiases) return null
+    return { n, weights: wts, scales, biases: hasBiases ? biases : null }
+  }
+  if (spec.moe) {
+    const n = spec.cAttnDim
+    for (const l of layers) {
+      const probe = finish(n, l.qkvWeights, l.qkvScales, l.qkvBiases)
+      if (probe) return probe
+    }
+    return null
+  }
+  const l = layers[0]
+  return l ? finish(2 * spec.ffn, l.ffnWeights, l.ffnScales, l.ffnBiases) : null
+}
+
 /**
  * Fold a 1-D workgroup count across grid z so no dimension exceeds the
  * device limit. Below the limit this is the identity ({x: total, z: 1}),
@@ -3879,21 +3955,21 @@ export async function buildDecodeEngine(
     ]
     let tunedPick: ChunkGemmName | null = null
     if (opts.chunkGemm == null && !INT8 && tuneRunnable.length > 1) {
-      // Probe projection: the dominant dense GEMM (gateUp, rows 2*ffn) or —
-      // where MoE layers have no dense FFN — the attention projection
+      // Probe projection: the dominant dense GEMM (gateUp, rows 2*ffn) or -
+      // where MoE layers have no dense FFN - the attention projection
       // (cAttn), which is what actually varies with the pick (expert stacks
-      // do not). Real weight buffers, zeroed activations: math content does
-      // not affect dispatch timing, and real weights keep the memory-access
-      // pattern faithful. Dedicated buffers, destroyed after — the only
-      // shared inputs are read-only weights, so build state is untouched.
-      const lw0 = weights.layers[0]
-      const mw0 = S.moe ? lw0.moe : undefined
-      const probeN = S.moe ? S.cAttnDim : 2 * S.ffn
-      const probeScales = S.moe ? mw0?.gateScales : lw0.ffnScales
-      const probeWts = S.moe ? mw0?.gateWeights : lw0.ffnWeights
-      const probeBiases = S.moe ? mw0?.gateBiases : lw0.ffnBiases
+      // do not). On a hybrid MoE the attention projection lives on an
+      // attention layer, not layer 0 (GDN), and an expert-pool slab is far
+      // smaller than cAttnDim rows — pickChunkTuneProbe checks buffer rows
+      // and skips tuning rather than probing past the end. Real weight
+      // buffers, zeroed activations: math content does not affect dispatch
+      // timing, and real weights keep the memory-access pattern faithful.
+      // Dedicated buffers, destroyed after — the only shared inputs are
+      // read-only weights, so build state is untouched.
+      const probe = pickChunkTuneProbe(weights.layers, S)
       const probeMs = TUNE_MS.filter((m) => m <= C)
-      if (probeScales && probeWts && probeMs.length) {
+      if (probe && probeMs.length) {
+        const { n: probeN, weights: probeWts, scales: probeScales, biases: probeBiases } = probe
         const probeMmax = Math.max(...probeMs)
         const probeIn = makeBuf(device, probeMmax * S.d * 2, 'c.tuneIn')
         const probeOut = makeBuf(device, probeMmax * probeN * 2, 'c.tuneOut')
@@ -3910,7 +3986,7 @@ export async function buildDecodeEngine(
           const runs: Partial<Record<ChunkGemmName, (m: number) => void>> = {}
           for (const name of tuneRunnable) {
             const group = dynBgFor(probePipes[name]!)(
-              probeOut, probeIn, probeScales, probeWts, probeU, probeBiases)
+              probeOut, probeIn, probeScales, probeWts, probeU, probeBiases ?? undefined)
             runs[name] = (m: number) => {
               device.queue.writeBuffer(probeU, 0, new Uint32Array([S.dPacked, S.d / QGROUP, probeN, m]))
               const enc = device.createCommandEncoder()
