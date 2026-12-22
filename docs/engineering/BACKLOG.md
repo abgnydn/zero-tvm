@@ -218,24 +218,27 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
   agent validation log records actual models; server log shows the free-limit
   error that triggered the Go fallback.
 - **Hardware requirements**: None.
-- **Status**: `in_progress` (policy + matrix in place; researcher confirmed
+- **Status**: `done` (policy + matrix in place; researcher confirmed
   2026-12-22 no native per-agent fallback chain in OpenCode v2.6.6, docs and
   issue #7602. One real provider failure occurred: software-engineer
   `mimo-v2.6-flash-free` hit "OpenCode Go is active. Switch to an OpenCode Go
   model to keep going." after writing its patch; paid model was NOT selected,
   and the orchestrator took over verification/commit. On 2026-12-22 the
-  free-first → OpenCode Go fallback was exercised for real: reviewer's free
-  attempt errored with the quota message, and the same child session was
-  re-dispatched with `opencode-go/hy4-flash#high` and returned PASS — see
-  `EXPERIMENTS.md` E-013. The free-fallback half of the acceptance criteria
-  remains pending; E-014 round 1 (2026-12-22) showed free availability is
-  model-specific rather than uniformly exhausted: `subq-savant-1.4-free#max`
-  (architect) and `nemotron-3.5-lightning-free` (qa-engineer) ran and passed
-  their full checks at $0 while four other free candidates returned the
-  `provider.go-active` quota error).
+  **Go fallback** was exercised for real: reviewer's free attempt errored with
+  the quota message, and the same child session was re-dispatched with
+  `opencode-go/hy4-flash#high` and returned PASS — `EXPERIMENTS.md` E-013. On
+  2026-12-22 the **free-fallback** half was exercised for real: in child
+  session `ses_d6364a009ffeiuTU1nW5RwUIPu`, reviewer's primary
+  `opencode/hy4-flash-free#high` and documented free fallback
+  `opencode/muse-ember-1.1-free#max` both returned `provider.go-active`, and
+  the same child re-dispatched with free fallback
+  `opencode/subq-savant-1.4-free#max` completed the live read-only git
+  permission probe PASS at $0 — E-015. Matrix and validation log updated with
+  known-working free models; no paid model was ever selected).
 - **Remaining uncertainty**: Whether a thin project-local `opencode run`
   wrapper with ordered free models is worth adding; whether the third-party
-  plugin is compatible with 2.6.6 and safe.
+  plugin is compatible with 2.6.6 and safe; free model availability is
+  per-model/time-dependent (documented free models can be quota-blocked).
 
 ## ZTVM-010 — Workstream coverage map (A–I)
 
@@ -247,8 +250,10 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
     run green locally after ZTVM-004; subgroup-matrix E5/sgmat and 32-lane
     variants remain hardware-blocked (honest skips).
   - C runtime ownership — audit found stage state duplication and destroy
-    list drift; fixed in ZTVM-012 (`4a75683`) and partially ZTVM-013
-    (`c9462ea`); derived ownership + behavioural test still open.
+    list drift; fixed in ZTVM-012 (`4a75683`) and ZTVM-013 (`c9462ea`,
+    `6cb18bd`, `e00edd9`); derived ownership + fake-device tests incl. lazy
+    readbacks and GDN ring unit coverage are in place; GPU-backed destroy and
+    full hybrid-engine ring destruction remain unexercised.
   - D GPU perf — blocked locally without subgroup-matrix / weights; adapter
     features measured in ENVIRONMENT.md; MoE probe shape bug fixed (ZTVM-014).
   - E observability — local browser e2e green (ZTVM-006); destroy guard fix
@@ -362,11 +367,18 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
   once, caller KV/weights survive, destroy is idempotent, and post-destroy
   `forwardLogits`/`readMoeTrace`/`generate` throw the guard error. Test teeth:
   removing the `readMoeTrace` guard or `makeBuf` tracking each turns the test
-  red. Gates: typecheck 0; full test 61 files / 1537 tests; build 0.
+  red. Gates: typecheck 0; full test 61 files / 1537 tests; build 0. Follow-up
+  `e00edd9` (2026-12-22): added lazy-readback coverage calling
+  `forwardLogits([1])` + `forwardEmbedding([1])` after build on the fake device
+  and asserting `logitsReadback`/`hiddenReadback` are created once, destroyed
+  exactly once (mutation check: removing `track()` around `logitsReadback`
+  turned the test red, 1 failed / 2 passed), and post-destroy throws; added a
+  `GdnRewindRing` test for lazy-once snapshot allocation, `buffers()` identity,
+  and disabled-ring no-op (targeted tests 7/7, typecheck 0).
 - **Remaining uncertainty**: GPU-backed destroy semantics remain exercised via
-  fake device only; lazily created buffers (logits/hidden readback, GDN rewind
-  ring) are covered structurally by the tracked allocators but not individually
-  exercised in this test. A mutation-gate entry was not added.
+  fake device only; the GDN rewind ring is covered by its own unit test but a
+  full hybrid-engine build with the ring inside `destroy()` is not exercised on
+  the fake device; a mutation-gate entry was not added.
 
 ## ZTVM-014 — Verify suspected MoE tune-probe shape bug and stale comments
 

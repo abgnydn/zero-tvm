@@ -399,3 +399,44 @@ Red→green evidence for the audit-driven fixes:
   open (only 2 free models actually ran). Limitations: n=1 per role/candidate,
   deterministic tiny fixtures, no GPU/model-weight tasks, same-repo snapshot
   only, queued metric approximation.
+
+## E-015 — Free-fallback exercise + live read-only git probe under cmd (2026-12-22, reviewer subagent)
+
+- **Goal**: close the free-fallback half of ZTVM-009 and the pending live probe
+  of read-only agent shell rules under cmd.exe with full unquoted bundled
+  `git.exe` paths.
+- **Child session**: `ses_d6364a009ffeiuTU1nW5RwUIPu`, global `reviewer` agent
+  (read-only), cwd ZeroTVM. Three dispatches on the SAME child session:
+  1. Primary `opencode/hy4-flash-free#high` -> state `error`: "OpenCode Go is
+     active. Switch to an OpenCode Go model to keep going." (quota; no work).
+  2. Model override `opencode/muse-ember-1.1-free#max` (documented free
+     fallback 2) -> same quota error (no work).
+  3. Model override `opencode/subq-savant-1.4-free#max` -> completed **PASS**,
+     $0 cost, probe results below.
+- **Probe results** (full unquoted path
+  `C:\Users\azend\AppData\Local\GitHubDesktop\app-3.7.0\resources\app\git\cmd\git.exe`):
+
+| # | Command | Result | Evidence |
+| --- | --- | --- | --- |
+| 1 | `git.exe show --stat -1` | ALLOWED | exit 0; first line `commit 3333d93b7710a60d4f98cd8ff1d9685fd02fb46f` |
+| 2 | `git.exe log -2 --oneline` | ALLOWED | exit 0; first line `3333d93 fix(calibration): replace Anthropic candidate...` |
+| 3 | `git.exe status --short` | ALLOWED | exit 0; ` M tests/unit/engine-ownership.test.ts` (pre-existing agent change, not the probe's) |
+| 4 | `git.exe diff --stat HEAD~1` | ALLOWED | exit 0; CRLF warning then 4-file stat |
+| 5 | `git.exe log --output=_ztv_perm_probe.txt -1` | DENIED | `permission.rejected`: `Permission denied: shell` |
+| 6 | `git.exe branch -D ztv-nonexistent-probe` | DENIED | `permission.rejected`: `Permission denied: shell` |
+
+- **Aftermath**: glob `_ztv_perm_probe.txt` -> no files found (command 5 did not
+  write). `dir /b _ztv_perm_probe.txt` itself was denied (`dir` is not in the
+  read-only shell allow-list), so existence checks must use `glob`/`read`.
+  Session metadata reported "Is directory a git repo: no" although the bundled
+  git resolves the repo correctly (metadata inaccuracy only). The reviewer tool
+  does not expose numeric shell exit codes, only normal output vs permission
+  errors.
+- **Implication**: read-only git rules behave as intended under cmd with full
+  unquoted `git.exe` paths (four read-only commands allowed, two write/ref
+  mutations denied, no side effect). A real free fallback was exercised on the
+  same child session at $0 after primary + documented free fallback hit quota;
+  the fallback matrix now names the known-working free models
+  (`subq-savant-1.4-free#max`, `nemotron-3.5-lightning-free`). Together with
+  E-013's real Go fallback after quota exhaustion, ZTVM-009's acceptance
+  criteria are met. Free availability remains per-model/time-dependent.

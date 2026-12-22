@@ -493,3 +493,39 @@ exercise a distinct free fallback model (ZTVM-009).
 - **Verification**: `node scripts/model-calibration.mjs --list` shows the
   replacement candidate and still validates the plan; calibration unit tests /
   typecheck rerun (see final gates).
+
+## 2026-12-22 — Session 1, phase 21: free-fallback exercise, live read-only git probe, and lazy-ownership test coverage
+
+- **Free fallback exercised at $0** (E-015): reviewer child session
+  `ses_d6364a009ffeiuTU1nW5RwUIPu` — primary `opencode/hy4-flash-free#high`
+  errored with `provider.go-active`; re-dispatch with documented free fallback
+  `opencode/muse-ember-1.1-free#max` errored the same; re-dispatch with
+  `opencode/subq-savant-1.4-free#max` completed **PASS** and returned the probe
+  results below. Same child session preserved, no Go spend.
+- **Live read-only git permission probe under cmd** (full unquoted bundled
+  `git.exe`): `show --stat -1`, `log -2 --oneline`, `status --short`,
+  `diff --stat HEAD~1` ALLOWED (exit 0 with expected output);
+  `log --output=_ztv_perm_probe.txt -1` and `branch -D ztv-nonexistent-probe`
+  DENIED (`permission.rejected: shell`); glob confirmed no
+  `_ztv_perm_probe.txt` created; `dir` denied in read-only profile (use
+  glob/read for existence checks). Verdict: read-only rules behave as intended.
+- **Routing docs updated**: `AGENT_ROUTING.md` matrix now lists known-working
+  free fallbacks (`subq-savant-1.4-free#max`, `nemotron-3.5-lightning-free`),
+  reviewer row includes savant after muse, validation log row added; "how to
+  apply" now says try free fallbacks (including known-working free models)
+  before Go; ZTVM-009 marked **done** (real free fallback E-015 + real Go
+  fallback E-013 both exercised); `MODEL_ROUTING_LOG.md` and `EXPERIMENTS.md`
+  E-015 updated.
+- **ZTVM-013 follow-up** (`e00edd9`): `tests/unit/engine-ownership.test.ts`
+  now calls `forwardLogits([1])` + `forwardEmbedding([1])` on the fake device
+  and asserts `logitsReadback`/`hiddenReadback` are lazily created once,
+  destroyed exactly once, and post-destroy throws. Teeth check: temporarily
+  removing `track()` around `logitsReadback` made the test fail (1 failed /
+  2 passed), restored green. `tests/unit/gdn-rewind-ring.test.ts` asserts the
+  ring allocates 4 slots × (conv+recur) once on first save, exposes stable
+  `buffers()`, and allocates nothing when disabled. Targeted tests 7/7;
+  `npm run typecheck` exit 0.
+- **Remaining**: GPU-backed destroy semantics and full hybrid-engine ring
+  destruction on fake device unexercised; Go remains 62% used (avoid
+  Go-heavy runs); routing decision on DeepSeek Go/API fallback still pending
+  owner.

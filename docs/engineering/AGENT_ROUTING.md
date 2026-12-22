@@ -162,19 +162,32 @@ lowest-cost model that meets the role's suitability bar.
 | architect | `opencode/deepseek-v4.1-flash-free#max` (as architect) | `opencode/muse-ember-1.1-free#max` | `opencode-go/deepseek-v4.1-flash#max` (alternate: `opencode-go/deepseek-v4-pro#max`) |
 | gpu-engineer | `opencode/muse-ember-1.1-free#max` | `opencode/subq-savant-1.4-free#max` | `opencode-go/deepseek-v4.1-flash#max` (alternate: `opencode-go/deepseek-v4-pro#max`) |
 | software-engineer | `opencode/deepseek-v4.1-flash-free#high` | `opencode/muse-ember-1.1-free#high` | `opencode-go/mimo-v2.6-flash` (alternate: `opencode-go/deepseek-v4.1-flash#high`) |
-| reviewer | `opencode/deepseek-v4.1-flash-free#max` (read-only role unchanged) | `opencode/muse-ember-1.1-free#max` | `opencode-go/hy4-flash#high` (alternate: `opencode-go/deepseek-v4.1-flash#max`) |
+| reviewer | `opencode/deepseek-v4.1-flash-free#max` (read-only role unchanged) | `opencode/muse-ember-1.1-free#max` -> `opencode/subq-savant-1.4-free#max` | `opencode-go/hy4-flash#high` (alternate: `opencode-go/deepseek-v4.1-flash#max`) |
 | qa-engineer | `opencode/flint-v1.1-free` | `opencode/deepseek-v4.1-flash-free#high` | `opencode-go/deepseek-v4.1-flash#high` (alternate: `opencode-go/mimo-v2.6-flash`) |
 | researcher | `opencode/nemotron-3.5-super-vl-free#medium` | `opencode/flint-v1.1-free` | `opencode-go/deepseek-v4.1-flash#low` (alternate: `opencode-go/qwen3.8-flash#low`) |
+
+**Known-working free models observed 2026-12-22 (zero cost, model-specific):**
+`opencode/subq-savant-1.4-free#max` passed the architect calibration task
+(E-014) and completed the reviewer read-only git probe as a free fallback after
+`hy4-flash-free#high` and `muse-ember-1.1-free#max` returned
+`provider.go-active` (E-015); `opencode/nemotron-3.5-lightning-free` passed
+the qa-engineer calibration task (E-014). Other free candidates
+(`hy4-flash-free`, `deepseek-v4.1-flash-free`, `nemotron-3.5-super-vl-free`,
+`mimo-v2.6-flash-free`) returned `provider.go-active`. When a role's primary
+free model is quota-blocked, try these known-working free models (if suitable)
+before spending Go fallback; availability can be per-model and time-dependent.
 
 How to apply when the free limit is hit: a subagent whose pinned free model
 fails with the free-usage-limit error (observed as "OpenCode Go is active.
 Switch to an OpenCode Go model to keep going."; the server log names the longer
 "Free usage limit reached..." cause) or is otherwise unusable is re-dispatched
 by the orchestrator with the `subagent` tool's `model` override set to the
-role's OpenCode Go fallback; the primary session itself can be switched to
-`opencode-go/*` by the user or, when authorized by this policy, falls back on
-the same chain. Fallbacks never relax read-only constraints for `architect`,
-`reviewer`, or `researcher`.
+role's next free fallback (including known-working free models above); if all
+permitted free fallbacks also fail or are unsuitable, re-dispatch the same
+child with the role's OpenCode Go fallback. The primary session itself can be
+switched to `opencode-go/*` by the user or, when authorized by this policy,
+falls back on the same chain. Fallbacks never relax read-only constraints for
+`architect`, `reviewer`, or `researcher`.
 
 ## Validation log
 
@@ -192,3 +205,4 @@ trusted. Record: date, agent, actual model+variant, task, result, notes.
 | 2026-12-22 | software-engineer | `opencode/mimo-v2.6-flash-free` | portable mutation-gate lock + Windows spawn fix (ZTVM-005) | PARTIAL / provider failure — wrote `scripts/gate-lock.mjs`, `scripts/mutation-gate.mjs` edits and `tests/unit/gate-lock.test.ts`, then the model run ended with harness error "OpenCode Go is active. Switch to an OpenCode Go model to keep going." (paid model refused; zero-cost preserved). Orchestrator reviewed, verified and committed the work as `e140dfc`: targeted tests 31/31, typecheck 0, real `think-block` gate 1/1 without holes |
 | 2026-12-22 | reviewer (Go fallback) | `opencode-go/hy4-flash#high` (free primary `opencode/hy4-flash-free#high` failed: quota error) | read-only review of ZTVM-013 derived ownership (`6cb18bd`) + docs (`5516be1`) | PASS — no blocking defect; confirmed `ownedBuffers` tracking, caller KV/weights never tracked, guarded methods incl. `readMoeTrace`, test invariants (exact-once destroy, KV/weights survive, idempotent destroy, post-destroy throws). Notes: `git show` denied by read-only shell rules (reviewed post-commit working tree), tests not run (read-only role). Free attempt in same child session errored with "OpenCode Go is active. Switch to an OpenCode Go model to keep going." before any work |
 | 2026-12-22 | all 7 roles (calibration round 1) | free + Go candidates per `tests/fixtures/model-calibration/plan.json` | fixed per-role tasks in `EXPERIMENTS.md` E-014 | 22/28 runs PASS (2 free: `subq-savant-1.4-free#max` architect, `nemotron-3.5-lightning-free` qa-engineer; 20/21 Go); 5 free `provider.go-active` quota errors; `claude-haiku-5-5#max` timed out on orchestrator at 300s; harness `node.exe --test` regex fixed in `733bd0d` and candidate re-ran PASS |
+| 2026-12-22 | reviewer (free fallback chain) | primary `opencode/hy4-flash-free#high` quota error; fallback `opencode/muse-ember-1.1-free#max` quota error; fallback `opencode/subq-savant-1.4-free#max` PASS | live read-only git permission probe under cmd with full unquoted bundled git.exe paths (E-015) | PASS — `git show/log/status/diff` ALLOWED (exit 0), `git log --output=…` and `git branch -D …` DENIED, no probe file created; same child session `ses_d6364a009ffeiuTU1nW5RwUIPu`; $0 spend |
