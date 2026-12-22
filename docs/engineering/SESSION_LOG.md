@@ -204,3 +204,19 @@ exercise a distinct free fallback model (ZTVM-009).
   directing it to follow the playbook. Requires the OpenCode service running at
   trigger time; missed runs are not back-filled as fabricated.
 - **First run**: expected 2026-12-23 09:00 +07; no model pin changes made now.
+
+## 2026-12-22 — Session 1, phase 9: portable model-routing optimizer kit
+
+- **User request**: consider making the daily model-fit reviewer reusable
+  across multiple projects.
+- **Constraint**: OpenCode automations are project-scoped and project isolation
+  forbids global config/other repos/OS schedulers; a cross-project service
+  would need explicit relaxation of isolation.
+- **Created**: `tools/model-routing-optimizer/` — `README.md`, generic
+  `PLAYBOOK.md`, starter `ROUTING.md`, `LOG.md`, `config.example.json`, and
+  `scaffold.mjs` (`--target`, `--project`, `--cron`, `--tz`, `--force`,
+  `--dry-run`, `--print-prompt`; writes only into target `docs/model-routing/`).
+  Tests: `tests/unit/model-routing-scaffold.test.ts` 4/4 pass (writes/JSON/
+  refusal/print-prompt/missing target); typecheck exit 0. ADR-0014 added.
+- **Decision**: keep one project-local instance per project; ZeroTVM's own
+  `docs/engineering/MODEL_ROUTING_*` remains its instance.

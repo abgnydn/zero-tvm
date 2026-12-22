@@ -247,3 +247,30 @@
   is free or Go according to that session and free-first fallback rules apply.
   Automations only fire while the OpenCode service is running; missed runs may
   be late/skipped per the automation scheduler and are not fabricated as run.
+
+## ADR-0014 — Reusable project-local kit for the daily model-fit review
+
+- **Date**: 2026-12-22
+- **Status**: Accepted
+- **Context**: The user asked whether the daily model-fit review should be
+  reusable across multiple projects. OpenCode automations are project-scoped
+  (this automation targets this repo's session), and the project-isolation
+  rule forbids editing global OpenCode config, other repos, or OS scheduler
+  settings. A single global automation/plugin is therefore out of bounds.
+- **Decision**: Package the generic playbook, a starter routing doc, a log
+  template, a config example, and `scaffold.mjs` under
+  `tools/model-routing-optimizer/` inside this repo. Other projects adopt it
+  by copying (`scaffold.mjs --target <project>`) into their own
+  `docs/model-routing/` and creating their own project-scoped automation from
+  the printed prompt. ZeroTVM's own `docs/engineering/MODEL_ROUTING_*` files
+  remain its instance. The kit never touches global config or automation state.
+- **Consequences**: Reuse without violating project isolation; each project
+  keeps its own catalog-scoped roster/fallback matrix, log, and schedule.
+  Project-specific tasks/models must not be copied blindly. A truly
+  cross-project scheduler/plugin remains out of scope unless the owner
+  explicitly relaxes isolation.
+- **Verification**: `tests/unit/model-routing-scaffold.test.ts` pins writing
+  only under the target's `docs/model-routing/`, placeholder substitution,
+  valid JSON config, overwrite refusal unless `--force`, `--print-prompt`
+  no-write behavior, and missing-target rejection (4/4 pass); `npm run
+  typecheck` exit 0.

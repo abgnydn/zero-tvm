@@ -1,5 +1,10 @@
 # Daily model-routing review (playbook)
 
+This is ZeroTVM's project-specific instance. A portable copy-in kit for other
+projects lives at `tools/model-routing-optimizer/` (`README.md`, `PLAYBOOK.md`,
+`scaffold.mjs`); OpenCode automations are project-scoped, so each project gets
+its own copy and automation (ADR-0014).
+
 Run once per day by the project automation **"ZeroTVM daily model-fit review"**
 (see `SESSION_LOG.md` / `DECISIONS.md` ADR-0013). Its job is to keep the agent
 roster and fallback matrix in `AGENT_ROUTING.md` / `.opencode/agents/*.md`

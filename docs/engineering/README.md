@@ -18,6 +18,10 @@ tracked in the repository.
 | `MODEL_ROUTING_OPTIMIZER.md` | Playbook for the daily model-fit review automation |
 | `MODEL_ROUTING_LOG.md` | Dated decisions/output of the daily model-routing review |
 
+Portable copy-in kit for other projects: `tools/model-routing-optimizer/`
+(playbook, routing/log templates, config example, `scaffold.mjs`). OpenCode
+automations are project-scoped; adopt the kit per project (ADR-0014).
+
 ## Non-negotiables
 
 - Free-first, OpenCode Go fallback. Agents are pinned to zero-cost
