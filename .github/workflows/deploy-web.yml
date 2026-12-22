@@ -11,8 +11,9 @@ name: Deploy web → Cloudflare Pages
 #                   (https://dash.cloudflare.com/profile/api-tokens →
 #                    "Create token" → "Edit Cloudflare Pages" template)
 #   CF_ACCOUNT_ID — Cloudflare account id (`npx wrangler whoami`)
-# Without them the job stops after checkout with a notice, matching
-# deploy-space.yml's HF_TOKEN behaviour.
+# Without them the job skips the build and deploy with a notice, matching
+# deploy-space.yml's HF_TOKEN behaviour. A run superseded by a newer main commit
+# also exits with a notice instead of deploying.
 
 on:
   workflow_run:
@@ -116,6 +117,7 @@ jobs:
       - name: Verify public release revision
         if: steps.revision.outputs.current == 'true' && steps.creds.outputs.ready == 'true' && steps.release.outputs.current == 'true'
         run: |
+          set -euo pipefail
           expected="$(git rev-parse HEAD)"
           for attempt in $(seq 1 18); do
             actual="$(curl --fail --silent --show-error --max-time 15 -H 'Cache-Control: no-cache' "https://zerotvm.com/release-revision.txt?sha=$expected&attempt=$attempt" || true)"
@@ -123,13 +125,14 @@ jobs:
               echo "Verified production revision: $expected" >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
-            sleep 10
+            if [ "$attempt" -lt 18 ]; then sleep 10; fi
           done
           echo "::error::Production revision did not match expected commit ($expected)"
           exit 1
 
-      # The revision file proves the deploy landed; these markers prove the
-      # pages a visitor opens are actually served from it.
+      # release-revision.txt is the proof this deploy's commit is live. The
+      # markers below are not revision-specific; they prove the four entry pages
+      # a visitor opens are still served and intact.
       - name: Production smoke test
         if: steps.revision.outputs.current == 'true' && steps.creds.outputs.ready == 'true' && steps.release.outputs.current == 'true'
         run: |
