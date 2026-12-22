@@ -36,8 +36,10 @@ automations are project-scoped; adopt the kit per project (ADR-0014).
   model that meets the role's suitability bar (ADR-0017).
 - Project isolation. All project agent/model/routing/MCP/skill config lives
   under this repository (`opencode.jsonc`, `.opencode/`). The owner installed
-  a global orchestrator profile at `~/.config/opencode` on 2026-12-22
-  (ADR-0016); autonomous sessions never edit global OpenCode config.
+  a generic shared profile at `~/.config/opencode` on 2026-12-22 (ADR-0016,
+  ADR-0019) with shared agents and `MODEL_ROUTING.md`; project-only pieces
+  such as `gpu-engineer` stay here. Autonomous sessions never edit global
+  OpenCode config.
 - No push, deploy, publish, or shared-history rewrite without explicit human
   approval. Local verified commits only.
 - No fabricated measurements, results, or claims. UNRUN is not PASS. Do not

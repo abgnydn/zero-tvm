@@ -397,3 +397,50 @@
   deepseek-v4.1-flash, variant: max}`; config documents report the matching
   model object; global `AGENTS.md` update loaded live; `npm run typecheck`
   exit 0; no payment or subscription change.
+
+## ADR-0019 — Generic shared global profile with project-only specialists
+
+- **Date**: 2026-12-22
+- **Status**: Accepted (owner-requested)
+- **Context**: The owner observed that a shared global roster must be generic —
+  for example `gpu-engineer` is meaningless in MarkView — while the shared goal
+  is using subagents and model routing as effectively as possible in every
+  project. A project-specific specialist should not appear in unrelated
+  projects' agent lists.
+- **Decision**: Make `~/.config/opencode` a generic shared profile:
+  - Remove `gpu-engineer.md` from the global agent roster; it stays a
+    ZeroTVM-only project agent in `.opencode/agents/gpu-engineer.md`, so it
+    remains available in ZeroTVM and disappears elsewhere.
+  - Add `~/.config/opencode/MODEL_ROUTING.md` (shared routing source of truth:
+    orchestrator pin, free-first → Go fallback matrix for all shared roles,
+    effort mapping, pricing snapshot, decision rules) and load it globally via
+    `instructions` in global `opencode.jsonc`.
+  - Route built-in subagents globally so generic delegation is cost-aware:
+    `explore` -> `opencode/flint-v1.1-free`; `general` ->
+    `opencode/muse-ember-1.1-free#max`; hidden `title` ->
+    `opencode-go/mimo-v2.6-flash`.
+  - Rewrite global `AGENTS.md` and `agents/orchestrator.md` with generic
+    delegation rules: delegate independent/parallelizable/adversarial work
+    (audits, review, tests, research, broad search, multi-step tasks), keep
+    small edits local, give self-contained prompts, parallelize read-only
+    investigators, one writer per file, verify subagent claims, and route
+    models with the free-first → Go fallback override.
+  - Project overlays (ZeroTVM `.opencode/agents/*.md` and
+    `docs/engineering/AGENT_ROUTING.md`) keep project-specific wording and
+    `gpu-engineer`; projects without overlays (e.g. MarkView) use the generic
+    profile directly.
+- **Consequences**: Every project gets a working generic orchestrator,
+  specialists, built-in subagent routing, delegation guidance, guardrails, and
+  cmd shell; only projects that define domain specialists get them. ZeroTVM
+  behavior is unchanged (its project agents shadow the generic ones and it
+  still has `gpu-engineer`). Changes to the global profile remain owner-only.
+- **Verification**: Live OpenCode API for MarkView
+  (`C:\Users\azend\OneDrive\Documents\Default Project`) lists orchestrator
+  `opencode-go/deepseek-v4.1-flash#max`, architect/software-engineer/reviewer/
+  qa-engineer/researcher with their free primaries, `general`
+  `opencode/muse-ember-1.1-free#max`, `explore` `opencode/flint-v1.1-free`,
+  `title` `opencode-go/mimo-v2.6-flash`, and **no** `gpu-engineer`. The same
+  query for ZeroTVM lists all of those plus project `gpu-engineer`
+  (`opencode/deepseek-v4.1-flash-free#max`). Config document reports
+  `instructions=["~/.config/opencode/MODEL_ROUTING.md"]`; the service loaded
+  both global `AGENTS.md` and `MODEL_ROUTING.md` live in this session.

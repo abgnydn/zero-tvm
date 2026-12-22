@@ -23,11 +23,13 @@ this repository. Follow it together with `CLAUDE.md` and `docs/VERIFICATION.md`.
   record price tradeoffs when choosing a costlier one (pricing snapshot in
   `AGENT_ROUTING.md`, ADR-0017).
 - Project isolation. Configuration is scoped to this repository
-  (`opencode.jsonc`, `.opencode/`). The owner installed a global orchestrator
-  profile at `~/.config/opencode` on 2026-12-22 (ADR-0016); autonomous sessions
-  must not modify global OpenCode config, global environment variables, OS
-  settings, other repositories, or system-wide tools. Changes to the global
-  profile require an explicit owner request. Do not install WSL.
+  (`opencode.jsonc`, `.opencode/`). The owner installed a generic global
+  profile at `~/.config/opencode` on 2026-12-22 (ADR-0016, ADR-0019) with
+  shared agents and `MODEL_ROUTING.md`; ZeroTVM adds project-only pieces such
+  as `gpu-engineer`. Autonomous sessions must not modify global OpenCode
+  config, global environment variables, OS settings, other repositories, or
+  system-wide tools. Changes to the global profile require an explicit owner
+  request. Do not install WSL.
 - Local commits only. Never `git push`, deploy, publish, rewrite shared history,
   or force-push. Pushes/deploys need explicit human approval outside the session.
 - Preserve existing user work. Do not revert or overwrite unrelated changes.

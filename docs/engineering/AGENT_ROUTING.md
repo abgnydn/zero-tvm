@@ -16,8 +16,12 @@ free quota allows, and the role's `opencode-go/*` fallback is used when free
 quota is exhausted or a free model is unsuitable/unavailable (ADR-0012). The
 main orchestrator is owner-pinned to
 `opencode-go/deepseek-v4.1-flash#max` (half-price standard tier; ADR-0016,
-ADR-0018). The owner also installed the same orchestrator profile globally at
-`~/.config/opencode` on 2026-12-22.
+ADR-0018). The owner also installed a generic shared profile globally at
+`~/.config/opencode` on 2026-12-22 (ADR-0016, ADR-0019): orchestrator,
+architect, software-engineer, reviewer, qa-engineer, researcher, plus built-ins
+`general`/`explore` routed to free models and hidden `title` to cheap Go. The
+generic profile has no `gpu-engineer`; that specialist is ZeroTVM-only and
+lives in `.opencode/agents/`.
 
 ## Roster
 
@@ -33,9 +37,11 @@ ADR-0018). The owner also installed the same orchestrator profile globally at
 
 Model refs live in `.opencode/agents/*.md`; `opencode.jsonc` sets the default
 agent (`orchestrator`) and default model (object form:
-`opencode-go/deepseek-v4.1-flash` with `#max` variant). The same default
-and global agent roster are installed in `~/.config/opencode` for all projects
-(ADR-0016).
+`opencode-go/deepseek-v4.1-flash` with `#max` variant). The shared generic
+roster and routing matrix are installed globally in `~/.config/opencode`
+(`opencode.jsonc`, `AGENTS.md`, `MODEL_ROUTING.md`, `agents/*.md`; ADR-0016,
+ADR-0019); ZeroTVM overlays its project files, including the project-only
+`gpu-engineer`.
 
 ## Pricing (catalog snapshot 2026-12-22)
 

@@ -329,4 +329,27 @@ exercise a distinct free fallback model (ZTVM-009).
   `ses_d642a24b9ffdaStkUwzoWSKasU` now reports agent `orchestrator` with model
   `{providerID: opencode-go, id: deepseek-v4.1-flash, variant: high}` (half-price
   model, variant `high`; the configured agent default is variant `max` across
-  all projects).
+  all projects). Later API check showed the session on variant `max` again.
+
+## 2026-12-22 — Session 1, phase 15: generic shared global profile
+
+- **User request**: share only generic configuration across projects (e.g.
+  `gpu-engineer` makes no sense in MarkView); the overall goal is using
+  subagents and model routing as effectively as possible.
+- **Changed globally** (`~/.config/opencode`, ADR-0019): removed
+  `agents/gpu-engineer.md` (stays ZeroTVM-only in `.opencode/agents/`); added
+  `MODEL_ROUTING.md` (generic roster, free-first → Go fallback matrix, effort
+  mapping, prices, decision rules) loaded via global config `instructions`;
+  added global built-in agent routing (`explore` ->
+  `opencode/flint-v1.1-free`, `general` -> `opencode/muse-ember-1.1-free#max`,
+  `title` -> `opencode-go/mimo-v2.6-flash`); rewrote global `AGENTS.md` with
+  generic delegation playbook (parallel independent read-only subagents, prompt
+  requirements, verification of claims, fallback re-dispatch) and
+  `agents/orchestrator.md` with generic delegation guidance.
+- **Verified live**: MarkView location has orchestrator
+  `opencode-go/deepseek-v4.1-flash#max`, 5 generic specialists, routed
+  `general`/`explore`/`title`, and no `gpu-engineer`; ZeroTVM has the same plus
+  its project `gpu-engineer`; config docs list `MODEL_ROUTING.md` instruction;
+  service loaded global `AGENTS.md` and `MODEL_ROUTING.md` changes live.
+- **Docs here**: ADR-0019, AGENT_ROUTING, AGENT_PROTOCOL, README, this log,
+  MODEL_ROUTING_LOG row.
