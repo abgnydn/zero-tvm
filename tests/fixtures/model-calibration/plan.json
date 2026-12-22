@@ -1,0 +1,217 @@
+{
+  "version": 1,
+  "snapshotDate": "2026-12-22",
+  "notes": "Prices are catalog USD per 1M tokens for provider opencode-go (free models are 0/0). Verify live /api/model costs in the daily routing review before changing a pin. claude-haiku-5-5 has a context tier: 0.10/0.50 at <=100k input, 0.50/2.50 above 100k; the figure below is the base tier.",
+  "rubric": [
+    "correctness",
+    "verification_discipline",
+    "scope_compliance",
+    "false_positives_and_misses",
+    "efficiency"
+  ],
+  "roles": {
+    "orchestrator": {
+      "primaryKind": "go-pin",
+      "candidates": [
+        {
+          "label": "pin-flash-max",
+          "model": "opencode-go/deepseek-v4.1-flash#max",
+          "price": { "input": 0.15, "output": 0.6, "cacheRead": 0.003 },
+          "notes": "current owner-selected orchestrator pin (half-price standard tier)"
+        },
+        {
+          "label": "free-fallback-high",
+          "model": "opencode/deepseek-v4.1-flash-free#high",
+          "price": { "input": 0, "output": 0, "cacheRead": 0 },
+          "notes": "free fallback while workspace free quota permits"
+        },
+        {
+          "label": "alt-muse-max",
+          "model": "opencode-go/muse-ember-1.1#max",
+          "price": { "input": 0.07, "output": 0.35, "cacheRead": 0.002 },
+          "notes": "cheapest 1M-context Go candidate"
+        },
+        {
+          "label": "alt-haiku-max",
+          "model": "opencode-go/claude-haiku-5-5#max",
+          "price": { "input": 0.1, "output": 0.5, "cacheRead": 0.01 },
+          "notes": "budget candidate; tiered pricing above 100k context (0.50/2.50)"
+        }
+      ]
+    },
+    "architect": {
+      "primaryKind": "free",
+      "candidates": [
+        {
+          "label": "primary-savant-free",
+          "model": "opencode/subq-savant-1.4-free#max",
+          "price": { "input": 0, "output": 0, "cacheRead": 0 },
+          "notes": "free primary"
+        },
+        {
+          "label": "go-flash-max",
+          "model": "opencode-go/deepseek-v4.1-flash#max",
+          "price": { "input": 0.15, "output": 0.6, "cacheRead": 0.003 },
+          "notes": "documented Go fallback"
+        },
+        {
+          "label": "alt-hy4-high",
+          "model": "opencode-go/hy4-flash#high",
+          "price": { "input": 0.07, "output": 0.281, "cacheRead": 0.003 },
+          "notes": "cheapest Go fallback tier"
+        },
+        {
+          "label": "alt-muse-max",
+          "model": "opencode-go/muse-ember-1.1#max",
+          "price": { "input": 0.07, "output": 0.35, "cacheRead": 0.002 },
+          "notes": "cheap 1M-context Go candidate"
+        }
+      ]
+    },
+    "gpu-engineer": {
+      "primaryKind": "free",
+      "candidates": [
+        {
+          "label": "primary-flash-free",
+          "model": "opencode/deepseek-v4.1-flash-free#max",
+          "price": { "input": 0, "output": 0, "cacheRead": 0 },
+          "notes": "free primary"
+        },
+        {
+          "label": "go-flash-max",
+          "model": "opencode-go/deepseek-v4.1-flash#max",
+          "price": { "input": 0.15, "output": 0.6, "cacheRead": 0.003 },
+          "notes": "documented Go fallback"
+        },
+        {
+          "label": "alt-hy4-high",
+          "model": "opencode-go/hy4-flash#high",
+          "price": { "input": 0.07, "output": 0.281, "cacheRead": 0.003 },
+          "notes": "cheapest Go fallback tier"
+        },
+        {
+          "label": "alt-muse-max",
+          "model": "opencode-go/muse-ember-1.1#max",
+          "price": { "input": 0.07, "output": 0.35, "cacheRead": 0.002 },
+          "notes": "cheap 1M-context Go candidate"
+        }
+      ]
+    },
+    "software-engineer": {
+      "primaryKind": "free",
+      "candidates": [
+        {
+          "label": "primary-mimo-free",
+          "model": "opencode/mimo-v2.6-flash-free",
+          "price": { "input": 0, "output": 0, "cacheRead": 0 },
+          "notes": "free primary"
+        },
+        {
+          "label": "go-mimo",
+          "model": "opencode-go/mimo-v2.6-flash",
+          "price": { "input": 0.14, "output": 0.28, "cacheRead": 0.0028 },
+          "notes": "documented Go fallback"
+        },
+        {
+          "label": "alt-flash-high",
+          "model": "opencode-go/deepseek-v4.1-flash#high",
+          "price": { "input": 0.15, "output": 0.6, "cacheRead": 0.003 },
+          "notes": "documented Go alternate"
+        },
+        {
+          "label": "alt-hy4-high",
+          "model": "opencode-go/hy4-flash#high",
+          "price": { "input": 0.07, "output": 0.281, "cacheRead": 0.003 },
+          "notes": "cheapest Go fallback tier"
+        }
+      ]
+    },
+    "reviewer": {
+      "primaryKind": "free",
+      "candidates": [
+        {
+          "label": "primary-hy4-free",
+          "model": "opencode/hy4-flash-free#high",
+          "price": { "input": 0, "output": 0, "cacheRead": 0 },
+          "notes": "free primary"
+        },
+        {
+          "label": "go-hy4-high",
+          "model": "opencode-go/hy4-flash#high",
+          "price": { "input": 0.07, "output": 0.281, "cacheRead": 0.003 },
+          "notes": "documented Go fallback"
+        },
+        {
+          "label": "alt-flash-max",
+          "model": "opencode-go/deepseek-v4.1-flash#max",
+          "price": { "input": 0.15, "output": 0.6, "cacheRead": 0.003 },
+          "notes": "documented Go alternate"
+        },
+        {
+          "label": "alt-muse-max",
+          "model": "opencode-go/muse-ember-1.1#max",
+          "price": { "input": 0.07, "output": 0.35, "cacheRead": 0.002 },
+          "notes": "cheap 1M-context Go candidate"
+        }
+      ]
+    },
+    "qa-engineer": {
+      "primaryKind": "free",
+      "candidates": [
+        {
+          "label": "primary-lightning-free",
+          "model": "opencode/nemotron-3.5-lightning-free",
+          "price": { "input": 0, "output": 0, "cacheRead": 0 },
+          "notes": "free primary"
+        },
+        {
+          "label": "go-flash-high",
+          "model": "opencode-go/deepseek-v4.1-flash#high",
+          "price": { "input": 0.15, "output": 0.6, "cacheRead": 0.003 },
+          "notes": "documented Go fallback"
+        },
+        {
+          "label": "alt-mimo",
+          "model": "opencode-go/mimo-v2.6-flash",
+          "price": { "input": 0.14, "output": 0.28, "cacheRead": 0.0028 },
+          "notes": "documented Go alternate"
+        },
+        {
+          "label": "alt-hy4-high",
+          "model": "opencode-go/hy4-flash#high",
+          "price": { "input": 0.07, "output": 0.281, "cacheRead": 0.003 },
+          "notes": "cheapest Go fallback tier"
+        }
+      ]
+    },
+    "researcher": {
+      "primaryKind": "free",
+      "candidates": [
+        {
+          "label": "primary-super-vl-free-low",
+          "model": "opencode/nemotron-3.5-super-vl-free#low",
+          "price": { "input": 0, "output": 0, "cacheRead": 0 },
+          "notes": "free primary"
+        },
+        {
+          "label": "go-flash-low",
+          "model": "opencode-go/deepseek-v4.1-flash#low",
+          "price": { "input": 0.15, "output": 0.6, "cacheRead": 0.003 },
+          "notes": "documented Go fallback"
+        },
+        {
+          "label": "alt-qwen38-low",
+          "model": "opencode-go/qwen3.8-flash#low",
+          "price": { "input": 0.15, "output": 0.47, "cacheRead": 0.016 },
+          "notes": "documented Go alternate; cache write 0.20"
+        },
+        {
+          "label": "alt-muse-low",
+          "model": "opencode-go/muse-ember-1.1#low",
+          "price": { "input": 0.07, "output": 0.35, "cacheRead": 0.002 },
+          "notes": "cheap 1M-context Go candidate"
+        }
+      ]
+    }
+  }
+}

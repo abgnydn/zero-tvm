@@ -423,7 +423,13 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
   model+variant per run.
 - **Hardware requirements**: None for text/code tasks; GPU tasks only where
   the suite includes them and local hardware allows.
-- **Status**: `open` (proposed from user question 2026-12-22; no calibration
-  runs yet).
+- **Status**: `in_progress` (proposed from user question 2026-12-22). Suite
+  built 2026-12-22: `scripts/model-calibration.mjs`, fixtures +
+  `plan.json` under `tests/fixtures/model-calibration/`,
+  `tests/unit/model-calibration.test.ts`, protocol in
+  `docs/engineering/MODEL_CALIBRATION.md`; unit tests green (15/15),
+  end-to-end reviewer pilot passed 4/4 on `opencode-go/hy4-flash#high`. Full
+  round 1 recorded in `EXPERIMENTS.md` E-014.
 - **Remaining uncertainty**: Statistical power with small samples; free-quota
-  limits on trial count; whether model outputs drift across catalog updates.
+  availability for free-primary comparisons; whether model outputs drift across
+  catalog updates.

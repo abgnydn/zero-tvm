@@ -1,0 +1,8 @@
+{
+  "name": "slugger-fixture",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test"
+  }
+}
