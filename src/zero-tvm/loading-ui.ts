@@ -336,7 +336,7 @@ export async function bootEngine(opts: BootEngineOptions = {}): Promise<BootResu
     // deciding later is how four surfaces ended up running an f16 cache while
     // their own flags said int8.
     log(`Allocating KV cache (${spec.layers} layers × ${spec.maxPages} pages)`)
-    const kvPages = allocKVFor(device, spec, variants ?? SCALAR_VARIANTS)
+    const kvPages = allocKVFor(device, spec, variants ?? SCALAR_VARIANTS, opts.layerRange)
     engine = await buildDecodeEngine(device, weights, kvPages, { spec, variants })
   }
 

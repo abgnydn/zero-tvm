@@ -105,8 +105,58 @@ interface ProfileState {
 // KV cache allocation (one pages buffer per layer)
 // ============================================================
 
-export function allocKVPages(device: GPUDevice, spec: ModelSpec = PHI3): GPUBuffer[] {
-  const attnLayerCount = spec.layerKinds.filter((k) => k === 'attn').length
+export interface LayerRange { start: number; end: number }
+
+/** Validate/clamp a stage range and fill in the whole-model defaults. */
+export function layerRangeBounds(
+  spec: { layers: number },
+  layerRange?: LayerRange,
+): LayerRange {
+  const start = layerRange?.start ?? 0
+  const end = layerRange?.end ?? spec.layers
+  if (start < 0 || end > spec.layers || start >= end) {
+    throw new Error(`layerRange [${start}, ${end}) is not a range inside [0, ${spec.layers})`)
+  }
+  return { start, end }
+}
+
+/** Stage-local attention ordinals: kvPages/kvScales are indexed 0.. within
+ *  [start, end), not by the whole model's attention count. Layers outside the
+ *  range are -1 (the stage never binds them). Whole-model range is identical
+ *  to the old global ordinals. */
+export function stageKvIndex(spec: ModelSpec, layerRange?: LayerRange): number[] {
+  const { start, end } = layerRangeBounds(spec, layerRange)
+  const kvIndex = new Array<number>(spec.layers).fill(-1)
+  let ord = 0
+  for (let L = start; L < end; L++) {
+    if (spec.layerKinds[L] === 'attn') kvIndex[L] = ord++
+  }
+  return kvIndex
+}
+
+/** Absolute layer indices of GDN layers in the stage range. */
+export function stageGdnLayers(spec: ModelSpec, layerRange?: LayerRange): number[] {
+  const { start, end } = layerRangeBounds(spec, layerRange)
+  const out: number[] = []
+  for (let L = start; L < end; L++) {
+    if (spec.layerKinds[L] === 'gdn') out.push(L)
+  }
+  return out
+}
+
+function stageAttnCount(spec: ModelSpec, layerRange?: LayerRange): number {
+  const { start, end } = layerRangeBounds(spec, layerRange)
+  let n = 0
+  for (let L = start; L < end; L++) {
+    if (spec.layerKinds[L] === 'attn') n++
+  }
+  return n
+}
+
+export function allocKVPages(device: GPUDevice, spec: ModelSpec = PHI3, layerRange?: LayerRange): GPUBuffer[] {
+  // A pipeline stage owns only its own attention layers' pages: allocating the
+  // whole model on every machine of a split duplicates the KV cache.
+  const attnLayerCount = stageAttnCount(spec, layerRange)
   // MLA caches ONE latent plus ONE shared RoPE key per token — no head axis, no
   // separate V — so it needs a differently shaped buffer, not a differently
   // sized one. The branch lives HERE rather than at the call sites (chat.ts,
@@ -118,10 +168,11 @@ export function allocKVPages(device: GPUDevice, spec: ModelSpec = PHI3): GPUBuff
       makeBuf(device, spec.mlaCacheBytes, `mlaKV_${i}`))
   }
   const bytesPerPage = spec.kvPageStride * 2  // kvHeads * pageSize slots * headDim * 2 (K+V) * 2 bytes
-  const pages = spec.maxPages * bytesPerPage  // Phi-3: 257 * 196608 ≈ 50MB
-  // One pages buffer per ATTENTION layer: hybrid specs (Qwen3.5) have KV only
-  // on their 'attn' layers and the engine indexes by attention-layer ordinal.
-  // Pure-attention specs have layerKinds all 'attn' → one per layer, as before.
+  const pages = spec.maxPages * bytesPerPage  // Phi-3: 257 * 161280 ≈ 41MB
+  // One pages buffer per ATTENTION layer IN THIS STAGE: hybrid specs (Qwen3.5)
+  // have KV only on their 'attn' layers, and the engine indexes its own
+  // attention layers 0..n-1 (stageKvIndex). Pure-attention specs have
+  // layerKinds all 'attn' → one per layer in range.
   return Array.from({ length: attnLayerCount }, (_, i) =>
     makeBuf(device, pages, `kvPages_${i}`)
   )
@@ -336,22 +387,29 @@ export function allocKVFor(
   device: GPUDevice,
   spec: ModelSpec,
   flags: { int8KV?: boolean },
+  layerRange?: LayerRange,
 ): GPUBuffer[] | { pages: GPUBuffer[]; scales: GPUBuffer[] } {
   // MLA caches a latent rather than per-head K/V and has no int8 path;
   // buildDecodeEngine throws for it, so it must keep the f16 allocator.
-  return resolveInt8Mode(flags, spec) ? allocKVPagesInt8(device, spec) : allocKVPages(device, spec)
+  return resolveInt8Mode(flags, spec)
+    ? allocKVPagesInt8(device, spec, layerRange)
+    : allocKVPages(device, spec, layerRange)
 }
 
-export function allocKVPagesInt8(device: GPUDevice, spec: ModelSpec = PHI3): { pages: GPUBuffer[]; scales: GPUBuffer[] } {
+export function allocKVPagesInt8(
+  device: GPUDevice,
+  spec: ModelSpec = PHI3,
+  layerRange?: LayerRange,
+): { pages: GPUBuffer[]; scales: GPUBuffer[] } {
   const bytesPerPage = spec.kvI8PageWords * 4       // Phi-3: 96 KB
   const scalesPerPage = spec.kvScalesPerPage        // Phi-3: 1024 f16 per page
   const pagesBytes = spec.maxPages * bytesPerPage
   const scalesBytes = spec.maxPages * scalesPerPage * 2
-  // One pair per ATTENTION layer, matching allocKVPages and the engine's
-  // attention-ordinal indexing. This counted spec.layers while int8 was
-  // fused-only, where the two are equal — on a hybrid it would allocate 40
-  // buffers for 10 KV layers and quadruple the memory this exists to halve.
-  const attnLayerCount = spec.layerKinds.filter((k) => k === 'attn').length
+  // One pair per ATTENTION layer in this stage (stage-local ordinal indexing).
+  // This once counted spec.layers while int8 was fused-only, where the two are
+  // equal — on a hybrid it would allocate 40 buffers for 10 KV layers and
+  // quadruple the memory this exists to halve.
+  const attnLayerCount = stageAttnCount(spec, layerRange)
   return {
     pages: Array.from({ length: attnLayerCount }, (_, i) =>
       makeBuf(device, pagesBytes, `kvPagesI8_${i}`)
@@ -781,17 +839,13 @@ export async function buildDecodeEngine(
   // Pipeline stage bounds. Default is the whole model, which is what every
   // existing caller gets — L0 === 0 and L1 === S.layers make every branch
   // below collapse to the single-device behaviour.
-  const L0 = opts.layerRange?.start ?? 0
-  const L1 = opts.layerRange?.end ?? S.layers
+  const { start: L0, end: L1 } = layerRangeBounds(S, opts.layerRange)
   const partial = L0 !== 0 || L1 !== S.layers
-  if (L0 < 0 || L1 > S.layers || L0 >= L1) {
-    throw new Error(`buildDecodeEngine: layerRange [${L0}, ${L1}) is not a range inside [0, ${S.layers})`)
-  }
-  const kvIndex: number[] = []
-  {
-    let ord = 0
-    for (const k of S.layerKinds) kvIndex.push(k === 'attn' ? ord++ : -1)
-  }
+  // Attention ordinals are STAGE-LOCAL: a stage's KV cache holds one pages
+  // buffer per attention layer in [L0, L1), indexed 0.. (stageKvIndex), which
+  // is what allocKVPages(..., layerRange) allocates. Global ordinals pointed
+  // stage bind groups past a stage-sized array.
+  const kvIndex = stageKvIndex(S, opts.layerRange)
   // QK-norm specs (Qwen3) must run the unfused composition: qkv_fused folds
   // RoPE+KV-append into the projection, leaving nowhere to normalize Q/K
   // between the matmul and the rotation. Pages gate `fused` off per spec.
@@ -998,8 +1052,11 @@ export async function buildDecodeEngine(
   // and the recurrent state matrix (GDN_V_HEADS × headK × headV f32 ≈ 2 MB).
   // Both are zeroed on the GPU whenever a forward pass runs at position 0
   // (fresh conversation / fresh prefill) — see clearGdnState().
-  const gdnConvState: (GPUBuffer | null)[] = []
-  const gdnRecurState: (GPUBuffer | null)[] = []
+  // Only layers IN THIS STAGE allocate state; the arrays stay indexed by
+  // absolute layer so every consumer (bind loops, rewind ring, clear, export)
+  // skips nulls outside the range without needing a second index.
+  const gdnConvState: (GPUBuffer | null)[] = new Array(S.layers).fill(null)
+  const gdnRecurState: (GPUBuffer | null)[] = new Array(S.layers).fill(null)
   const gdnStateBufs: GPUBuffer[] = []
   if (hybrid) {
     B.cAttnOut   = makeBuf(device, S.cAttnDim * 2, 'cAttnOut')
@@ -1009,17 +1066,12 @@ export async function buildDecodeEngine(
     B.gdnGates   = makeBuf(device, 2 * S.gdnVHeads * 4, 'gdnGates')
     B.gdnRecurOut = makeBuf(device, S.gdnVDim * 4, 'gdnRecurOut')
     B.gdnNormed  = makeBuf(device, S.gdnVDim * 2, 'gdnNormed')
-    for (let L = 0; L < S.layers; L++) {
-      if (S.layerKinds[L] === 'gdn') {
-        const conv = makeBuf(device, (S.gdnConvK - 1) * S.gdnQkvDim * 2, `gdnConvState_${L}`)
-        const recur = makeBuf(device, S.gdnVHeads * S.gdnStatePerHead * 4, `gdnRecurState_${L}`)
-        gdnConvState.push(conv)
-        gdnRecurState.push(recur)
-        gdnStateBufs.push(conv, recur)
-      } else {
-        gdnConvState.push(null)
-        gdnRecurState.push(null)
-      }
+    for (const L of stageGdnLayers(S, opts.layerRange)) {
+      const conv = makeBuf(device, (S.gdnConvK - 1) * S.gdnQkvDim * 2, `gdnConvState_${L}`)
+      const recur = makeBuf(device, S.gdnVHeads * S.gdnStatePerHead * 4, `gdnRecurState_${L}`)
+      gdnConvState[L] = conv
+      gdnRecurState[L] = recur
+      gdnStateBufs.push(conv, recur)
     }
   }
 
