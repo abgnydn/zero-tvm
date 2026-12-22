@@ -38,15 +38,20 @@ export const USER_DATA_DIR = resolve(REPO_ROOT, '.tests-cache/chrome-profile')
  *  answer" and the port answered first whenever anything else was listening —
  *  so from a worktree this harness never started a vite AT ALL, and either
  *  timed out or graded a stranger's server. It surfaced the moment the wait
- *  started asking for OUR child's ready line. */
-function findBin(name: string): string {
+ *  started asking for OUR child's ready line.
+ *
+ *  Resolve the package's JS entry and launch it with the current Node binary.
+ *  Spawning the extensionless `.bin/vite` shim works only on POSIX: on Windows
+ *  npm writes `vite.cmd`/`vite.ps1` beside a shell script, and `spawn` of the
+ *  extensionless file fails with ENOENT before Vite starts. */
+function findViteEntry(): string {
   for (let d = REPO_ROOT; d !== dirname(d); d = dirname(d)) {
-    const p = join(d, 'node_modules/.bin', name)
+    const p = join(d, 'node_modules', 'vite', 'bin', 'vite.js')
     if (existsSync(p)) return p
   }
-  throw new Error(`${name} not found in any node_modules/.bin above ${REPO_ROOT}`)
+  throw new Error(`vite not found in any node_modules/vite above ${REPO_ROOT}`)
 }
-const VITE_BIN = findBin('vite')
+const VITE_BIN = findViteEntry()
 
 let viteProc: ChildProcess | null = null
 let browser: Browser | null = null
@@ -68,8 +73,8 @@ export async function startHarness(): Promise<void> {
   // Spawn Vite dev server. We use dev mode (not preview) so the test runs
   // against the same code path the developer sees, with no separate build.
   viteProc = spawn(
-    VITE_BIN,
-    ['--port', String(PORT), '--strictPort', '--clearScreen', 'false'],
+    process.execPath,
+    [VITE_BIN, '--port', String(PORT), '--strictPort', '--clearScreen', 'false'],
     { stdio: ['ignore', 'pipe', 'pipe'], env: process.env, cwd: REPO_ROOT }
   )
   const vite = watch(viteProc, (s) => {

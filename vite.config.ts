@@ -340,6 +340,14 @@ function localOnnxPlugin() {
 export default defineConfig({
   plugins: [localWeightsPlugin(), localGgufPlugin(), localOnnxPlugin()],
   server: {
+    watch: {
+      // The e2e harness keeps Chrome's profile inside the repo
+      // (.tests-cache/chrome-profile). Watching it crashes Vite on Windows
+      // with EBUSY on Chrome's locked Cookies/SQLite files, killing the dev
+      // server mid-test (net::ERR_CONNECTION_REFUSED). It is test state, not
+      // source; never watch it.
+      ignored: ['**/.tests-cache/**'],
+    },
     fs: {
       // Allow serving files from the HF cache / flat mirror outside the repo root.
       allow: [
