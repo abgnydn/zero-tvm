@@ -206,13 +206,17 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
 - **Affected modules**: `.opencode/agents/*.md`, `docs/engineering/AGENT_ROUTING.md`,
   optional project-local CLI wrapper.
 - **Dependencies**: None for manual routing; plugin pilot optional.
-- **Expected benefit**: Rate limits/errors never silently switch to paid models.
-- **Acceptance criteria**: Fallback matrix documented and exercised at least
-  once with a real free fallback model; no silent switch to a paid model
-  (ADR-0011 makes `opencode-go` visible for manual user selection on the active
-  Go plan, while agent pins and fallback stay free-only).
+- **Expected benefit**: Free models are preferred while quota is available;
+  rate limits/errors fall back through the documented chain (free first, then
+  suitable OpenCode Go models on the existing plan) instead of stopping the
+  loop or silently charging per-token.
+- **Acceptance criteria**: Fallback matrix documents free-first then OpenCode
+  Go targets per role (ADR-0012) and is exercised at least once with a real
+  free fallback and once with a real Go fallback after free-quota exhaustion;
+  actual model+variant recorded; no silent switch to an unlisted paid model.
 - **Verification commands**: `/api/model` provider counts and agent configs;
-  agent validation log records actual models.
+  agent validation log records actual models; server log shows the free-limit
+  error that triggered the Go fallback.
 - **Hardware requirements**: None.
 - **Status**: `in_progress` (policy + matrix in place; researcher confirmed
   2026-12-22 no native per-agent fallback chain in OpenCode v2.6.6, docs and

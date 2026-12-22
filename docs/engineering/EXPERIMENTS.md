@@ -165,8 +165,8 @@ for this session live in the temp workspace
   `deepseek-v4.1-flash-fast`, `mimo-v2.6-flash`, `hy4-flash`,
   `subq-savant-1.4-free` (`status: beta`, cost 0).
 - **Implication**: the visibility issue was project configuration, not a
-  missing account connection; ADR-0011 records the change and keeps agent
-  pins/autonomous fallback free-only.
+  missing account connection; ADR-0011 records the change, ADR-0012 sets the
+  free-first then OpenCode Go fallback policy, and agent primaries stay free.
 
 ## E-008 — Read-only guardrail probe before/after hardening (2026-12-22, reviewer)
 

@@ -138,3 +138,22 @@ exercise a distinct free fallback model (ZTVM-009).
 - **Uncertainty**: none for visibility; free-only agents will still hit the
   workspace free usage limit until it resets or the owner asks to retarget
   them to Go models.
+
+## 2026-12-22 — Session 1, phase 5: free-first, OpenCode Go fallback policy
+
+- **User request**: keep using free models when quota is available and they
+  are suitable for the subagents, then fall back to OpenCode Go models.
+- **Change**: `AGENT_PROTOCOL.md`, `README.md`, `AGENT_ROUTING.md` fallback
+  matrix, `opencode.jsonc` comment, `BACKLOG.md` ZTVM-009 and `DECISIONS.md`
+  (ADR-0012) now define a free-first chain: agent primaries stay
+  `opencode/*-free`, free fallbacks are tried while quota allows, and each role
+  has a suitable `opencode-go/*` fallback (e.g. `opencode-go/deepseek-v4.1-flash#max`,
+  `opencode-go/mimo-v2.6-flash`, `opencode-go/hy4-flash#high`) for exhaustion,
+  unavailability, or unsuitability. No payment method/subscription change.
+- **Session**: this session is running on `opencode-go/deepseek-v4.1-flash-fast#max`
+  after the user switched from the free model when the workspace free quota was
+  exhausted.
+- **Verification**: config/docs release note only; agent configs unchanged
+  (still pinned free), `/api/provider` still lists `opencode-go` enabled. A real
+  Go fallback dispatch and free fallback exercise remain to be recorded under
+  ZTVM-009.

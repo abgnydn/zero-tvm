@@ -8,8 +8,11 @@ model-level policy action, so zero-cost inside the repo rests on agent config
 pins plus protocol (audited in `DECISIONS.md` ADR-0002). The project policy
 denying `opencode-go` was removed 2026-12-22 at the workspace owner's request
 (ADR-0011) because the workspace has OpenCode Go active and the free usage limit
-blocked continuation; `/models` now lists `opencode-go` (32 chat models) for
-manual session switching. Autonomous agent routing and fallback stay free-only.
+blocked continuation; `/models` now lists `opencode-go` (32 chat models).
+Routing is **free-first, then OpenCode Go**: primaries stay `opencode/*-free`,
+free fallbacks are tried while the workspace free quota allows, and the
+role's `opencode-go/*` fallback is used when free quota is exhausted or a free
+model is unsuitable/unavailable (ADR-0012).
 
 ## Roster
 
@@ -58,25 +61,33 @@ display of the API's `variants` field is an object; use the exact strings).
 | Infra/complex debugging | high | `high` (or `xhigh` if cheaper-equivalent absent) |
 | Numerical/GPU/architecture/verification | highest | `max` (or `high` if `max` absent) |
 
-## Fallback matrix (zero-cost only)
+## Fallback matrix (free-first, then OpenCode Go)
 
 Automatic mid-session model fallback was evaluated and NOT installed by default
 (see `DECISIONS.md` ADR-0003). Fallback is orchestrated explicitly: if the
-primary model errors, rate-limits, or produces no result, re-dispatch the same
-task to the fallback agent/model and record both attempts.
+primary free model errors, hits the free usage limit, is unavailable, or is
+unsuitable for the task, try the free fallback(s) while free quota permits,
+then re-dispatch the same task to the role's `opencode-go/*` fallback on the
+existing Go plan (ADR-0012). Record the actual model+variant for every attempt.
+Free models are preferred whenever the workspace free quota is available and
+the model is suitable; Go models are the fallback, not the default.
 
-| Role failure | Fallback 1 | Fallback 2 |
-| --- | --- | --- |
-| orchestrator | `opencode/deepseek-v4.1-flash-free#high` -> `opencode/muse-ember-1.1-free#max` | `opencode/subq-savant-1.4-free#max` |
-| architect | `opencode/deepseek-v4.1-flash-free#max` (as architect) | `opencode/muse-ember-1.1-free#max` |
-| gpu-engineer | `opencode/muse-ember-1.1-free#max` | `opencode/subq-savant-1.4-free#max` |
-| software-engineer | `opencode/deepseek-v4.1-flash-free#high` | `opencode/muse-ember-1.1-free#high` |
-| reviewer | `opencode/deepseek-v4.1-flash-free#max` (read-only role unchanged) | `opencode/muse-ember-1.1-free#max` |
-| qa-engineer | `opencode/flint-v1.1-free` | `opencode/deepseek-v4.1-flash-free#high` |
-| researcher | `opencode/nemotron-3.5-super-vl-free#medium` | `opencode/flint-v1.1-free` |
+| Role failure | Free fallback 1 (quota permitting) | Free fallback 2 (quota permitting) | OpenCode Go fallback (free quota exhausted/unavailable/unsuitable) |
+| --- | --- | --- | --- |
+| orchestrator | `opencode/deepseek-v4.1-flash-free#high` -> `opencode/muse-ember-1.1-free#max` | `opencode/subq-savant-1.4-free#max` | `opencode-go/deepseek-v4.1-flash#max` (alternate: `opencode-go/deepseek-v4.1-flash-fast#max`) |
+| architect | `opencode/deepseek-v4.1-flash-free#max` (as architect) | `opencode/muse-ember-1.1-free#max` | `opencode-go/deepseek-v4.1-flash#max` (alternate: `opencode-go/deepseek-v4-pro#max`) |
+| gpu-engineer | `opencode/muse-ember-1.1-free#max` | `opencode/subq-savant-1.4-free#max` | `opencode-go/deepseek-v4.1-flash#max` (alternate: `opencode-go/deepseek-v4-pro#max`) |
+| software-engineer | `opencode/deepseek-v4.1-flash-free#high` | `opencode/muse-ember-1.1-free#high` | `opencode-go/mimo-v2.6-flash` (alternate: `opencode-go/deepseek-v4.1-flash#high`) |
+| reviewer | `opencode/deepseek-v4.1-flash-free#max` (read-only role unchanged) | `opencode/muse-ember-1.1-free#max` | `opencode-go/hy4-flash#high` (alternate: `opencode-go/deepseek-v4.1-flash#max`) |
+| qa-engineer | `opencode/flint-v1.1-free` | `opencode/deepseek-v4.1-flash-free#high` | `opencode-go/deepseek-v4.1-flash#high` (alternate: `opencode-go/mimo-v2.6-flash`) |
+| researcher | `opencode/nemotron-3.5-super-vl-free#medium` | `opencode/flint-v1.1-free` | `opencode-go/deepseek-v4.1-flash#low` (alternate: `opencode-go/qwen3.8-flash#low`) |
 
-Fallbacks never relax read-only constraints for `architect`, `reviewer`, or
-`researcher`.
+How to apply when the free limit is hit: a subagent whose pinned free model
+fails with `Free usage limit reached` (or is otherwise unusable) is re-dispatched
+with the role's OpenCode Go fallback model; the primary session itself can be
+switched to `opencode-go/*` by the user or, when authorized by this policy,
+falls back on the same chain. Fallbacks never relax read-only constraints for
+`architect`, `reviewer`, or `researcher`.
 
 ## Validation log
 

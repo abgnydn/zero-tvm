@@ -13,10 +13,11 @@
   "instructions": ["docs/engineering/AGENT_PROTOCOL.md"],
 
   // Model roster. Every specialist agent is pinned to an opencode/*-free
-  // model (catalog cost input=0 / output=0). The OpenCode Go provider is
-  // intentionally NOT denied: this workspace has OpenCode Go active, and when
-  // the free usage limit is reached OpenCode asks the user to switch to an
-  // opencode-go model. A project policy denying `opencode-go` (removed
+  // model (catalog cost input=0 / output=0) as its primary. The OpenCode Go
+  // provider is intentionally NOT denied: this workspace has OpenCode Go
+  // active, and the policy is free-first with an opencode-go fallback from
+  // AGENT_ROUTING.md when free quota is exhausted or a free model is
+  // unsuitable/unavailable. A project policy denying `opencode-go` (removed
   // 2026-12-22 at the user's request) hid that catalog from /models.
 
   // Project guardrails. Ordered rules: broad allow first, restrictions last

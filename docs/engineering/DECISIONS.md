@@ -55,8 +55,10 @@
   run inside the shared OpenCode server process with session access.
 - **Decision**: Do not install it by default now. Implement deterministic
   fallback as an orchestrator responsibility using the fallback matrix in
-  `AGENT_ROUTING.md`; all primary and fallback targets are zero-cost
-  `opencode/*-free` models, and the paid provider is policy-denied. Revisit a
+  `AGENT_ROUTING.md`; at the time all primary and fallback targets were
+  zero-cost `opencode/*-free` models and the paid provider was policy-denied
+  (later relaxed to free-first with OpenCode Go fallback in ADR-0011/0012).
+  Revisit a
   local plugin pilot only after (a) reviewing the exact tgz build against the
   installed plugin API, (b) verifying compatibility with 2.6.6 in a scratch
   project, and (c) recording the decision.
@@ -193,8 +195,31 @@
 - **Consequences**: Repo `/api/provider` now lists `opencode-go` and `/api/model`
   lists 32 Go chat models (plus `opencode` 65 and `openai` 18). Free-only
   selectivity now rests on agent config pins + protocol rather than a provider
-  deny. The zero-cost guarantee for autonomous agents is unchanged; the human
-  can spend the already-active Go allowance. The session model had already been
-  switched to `opencode/deepseek-v4.1-flash#max` (paid `opencode` API pricing)
-  before this change; the user should prefer `opencode-go/deepseek-v4.1-flash#max`
-  to draw from Go instead.
+  deny. The session model had already been switched to
+  `opencode/deepseek-v4.1-flash#max` (paid `opencode` API pricing) before this
+  change; the user should prefer `opencode-go/deepseek-v4.1-flash#max` to draw
+  from Go instead. The follow-up free-first fallback policy is ADR-0012.
+
+## ADR-0012 — Free-first model selection with OpenCode Go fallback
+
+- **Date**: 2026-12-22
+- **Status**: Accepted
+- **Context**: The workspace free quota was exhausted and the user asked the
+  configuration to keep using free models whenever quota is available and the
+  model is suitable for the subagent, then fall back to OpenCode Go models.
+  OpenCode v2.6.6 has no native per-agent fallback chain (ADR-0003), so the
+  chain is orchestrated explicitly.
+- **Decision**: Keep every agent's primary model pinned to
+  `opencode/*-free`. The fallback matrix in `AGENT_ROUTING.md` is now
+  free-first: try free fallbacks while quota permits, then re-dispatch to the
+  role's suitable `opencode-go/*` model on the existing Go plan (for example
+  `opencode-go/deepseek-v4.1-flash#max` for reasoning/architecture/GPU work,
+  `opencode-go/mimo-v2.6-flash` for software engineering,
+  `opencode-go/hy4-flash#high` for review). Do not deny `opencode-go`; keep the
+  `opencode` provider's paid per-token models as a last resort only if the user
+  explicitly selects them.
+- **Consequences**: Free quota is consumed first when available; Go allowance
+  covers exhaustion/unsuitable-free cases without stopping the loop. Actual
+  model+variant used for each dispatch remains recorded in the validation log /
+  session notes. No payment method, subscription change, or balance top-up is
+  authorized by this decision.

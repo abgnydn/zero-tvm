@@ -5,15 +5,17 @@ this repository. Follow it together with `CLAUDE.md` and `docs/VERIFICATION.md`.
 
 ## Mission boundaries
 
-- Zero additional spend by default. Autonomous agents use only zero-cost
-  models (`opencode/*-free`); every agent config pins a free model and the
-  fallback matrix stays free-only. The workspace owner has OpenCode Go active;
-  on 2026-12-22 the project `provider.use` deny on `opencode-go` was removed at
-  their request so `/models` lists the Go catalog and the user can switch the
-  session to an `opencode-go/*` model when the free usage limit is reached
-  (ADR-0011). Never enter payment details, start or upgrade a subscription, or
-  enable balance/paid usage beyond the existing Go plan; if no permitted model
-  is available, stop and report the task blocked.
+- Free-first, OpenCode Go fallback. Every agent config pins a zero-cost
+  `opencode/*-free` primary model. Use free models while the workspace free
+  quota is available and the model is suitable for the task; when quota is
+  exhausted, a free model is unavailable, or it is unsuitable, fall back to
+  the role's `opencode-go/*` model listed in `AGENT_ROUTING.md` (existing Go
+  plan). The project `provider.use` deny on `opencode-go` was removed
+  2026-12-22 at the workspace owner's request (ADR-0011/ADR-0012). Never enter
+  payment details, start or upgrade a subscription, or enable balance/paid
+  usage beyond the existing Go plan, and prefer `opencode-go/*` over paid
+  per-token models on the `opencode` provider; if no permitted model is
+  available, stop and report the task blocked.
 - Project isolation. Configuration is scoped to this repository only
   (`opencode.jsonc`, `.opencode/`). Never modify `~/.config/opencode`, global
   environment variables, OS settings, other repositories, or system-wide tools.
@@ -69,10 +71,10 @@ and `.opencode/agents/*.md`. Reasoning effort is selected per task:
 - complex debugging / infra / architecture / verification / numerical or GPU
   correctness -> highest supported variant (`max`, or `high` if `max` is absent).
 
-If a model fails, is rate-limited, or is unavailable, use the fallback free model
-listed in `AGENT_ROUTING.md`. Never substitute a paid model on your own; an
-`opencode-go/*` model may be used only when the workspace owner has explicitly
-selected or authorized it on the existing Go plan.
+If a model fails, is rate-limited, or is unavailable, use the fallback chain
+in `AGENT_ROUTING.md`: try the free fallback while quota permits, then the
+role's `opencode-go/*` fallback (existing Go plan). Never substitute an
+unlisted paid model on your own.
 
 ## Workflow
 
