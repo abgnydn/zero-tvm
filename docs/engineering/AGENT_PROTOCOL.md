@@ -61,6 +61,23 @@ $env:PATH = "$tools\node-v26.15.1-win-x64;$env:PATH"
 Read `docs/engineering/ENVIRONMENT.md` for the measured local capability
 matrix before claiming a GPU gate can or cannot run.
 
+### Shell discipline (Windows)
+
+Every `shell` tool call starts a fresh PowerShell 5.1 process: measured
+startup median ~0.9 s (vs ~0.14 s `cmd.exe`, ~0.16 s portable Node), and
+consecutive calls showed different PIDs. That overhead is repeated on every
+small shell call. Therefore:
+
+- Prefer in-process tools (`read`, `grep`, `glob`, `edit`, `write`) for file
+  inspection and edits; do not shell out just to read a file or list names.
+- Batch related shell work (git status/log/diff, env setup, API queries) into
+  one PowerShell invocation instead of several calls.
+- For complex logic or repeated file/JSON work, write a small `.mjs` script
+  and run it once with portable Node.
+- Keep the project shell as PowerShell unless the owner explicitly approves
+  switching `opencode.jsonc` `shell` to `cmd.exe`; switching requires
+  rewriting the documented command syntax and agent habits.
+
 ## Reasoning effort and model routing
 
 The roster and per-role model/variant are in `docs/engineering/AGENT_ROUTING.md`
