@@ -63,6 +63,7 @@
     "test:kernels:spec": "node tests/kernels/compile-spec.mjs",
     "test:kernels:all-specs": "node scripts/compile-all-specs.mjs",
     "test:kernels:sgmat": "node --experimental-strip-types scripts/gemm-sweep-native.mjs --gate-only",
+    "render:mascots": "node scripts/render-mascots.mjs",
     "station": "node scripts/station.mjs"
   },
   "devDependencies": {

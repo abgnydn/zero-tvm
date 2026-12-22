@@ -45,7 +45,11 @@ describe('phone rendering weight stays bounded', () => {
     try {
       await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 3, isMobile: true, hasTouch: true })
       await page.reload({ waitUntil: 'networkidle0' })
-      await page.waitForSelector('#models .mb-art', { timeout: 20_000 })
+      await page.waitForSelector('#models .mb-mascot-still', { timeout: 20_000 })
+      await page.waitForFunction(() => {
+        const img = document.querySelector<HTMLImageElement>('#models .mb-mascot-still')
+        return Boolean(img && img.complete && img.naturalWidth > 0)
+      }, { timeout: 10_000 })
       await new Promise((r) => setTimeout(r, 600))
 
       const m = await page.evaluate(async () => {
@@ -66,7 +70,8 @@ describe('phone rendering weight stays bounded', () => {
         root?.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: 120, clientY: 240 }))
         await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
         const canvas = document.querySelector<HTMLCanvasElement>('#models .mb-mascot')
-        const stride = canvas && canvas.clientWidth > 0 ? canvas.width / canvas.clientWidth : 0
+        const still = document.querySelector<HTMLImageElement>('#models .mb-mascot-still')
+        const thumb = document.querySelector<HTMLElement>('#models .mb-dot .mb-dot-face')?.style.getPropertyValue('--thumb') ?? ''
         const nav = cs('.nav')
         const panel = cs('#models .mb-panel')
         const fogI = cs('.cs-fog i')
@@ -96,7 +101,12 @@ describe('phone rendering weight stays bounded', () => {
           infiniteAnimations: infinite,
           artInlineTransform: art?.style.transform ?? '',
           fogInlineTransform: fog?.style.transform ?? '',
-          canvasStride: stride,
+          mascotTag: still ? 'IMG' : canvas ? 'CANVAS' : null,
+          mascotSrc: still?.getAttribute('src') ?? null,
+          mascotNatural: still ? [still.naturalWidth, still.naturalHeight] : null,
+          rosterThumb: thumb,
+          canvasPresent: Boolean(document.querySelector('#models .mb-art canvas')),
+          canvasStride: canvas && canvas.clientWidth > 0 ? canvas.width / canvas.clientWidth : 0,
           hasWebGPU: 'gpu' in navigator,
         }
       })
@@ -116,8 +126,12 @@ describe('phone rendering weight stays bounded', () => {
       expect(m.infiniteAnimations, 'infinite CSS animations still run on a phone').toEqual([])
       expect(m.artInlineTransform, 'pointermove attached phone parallax to .mb-art').toBe('')
       expect(m.fogInlineTransform, 'pointermove attached phone parallax to .cs-fog').toBe('')
+      expect(m.mascotTag, 'phone should show the pre-rendered portrait, not a live canvas').toBe('IMG')
+      expect(m.canvasPresent, 'phone still mounts a WebGPU mascot canvas').toBe(false)
+      expect(m.mascotSrc).toMatch(/^\/mascots\/[a-z0-9.-]+\.webp$/)
+      expect(m.mascotNatural).toEqual([500, 600])
+      expect(m.rosterThumb, 'roster faces should use pre-rendered thumbs on a phone').toMatch(/\/mascots\/thumbs\/[a-z0-9.-]+\.webp/)
       if (m.hasWebGPU && m.canvasStride > 0) {
-        // Phone profile is DPR 1.5 even when devicePixelRatio is 3.
         expect(m.canvasStride).toBeLessThanOrEqual(1.55)
       }
     } finally {
@@ -146,6 +160,9 @@ describe('phone rendering weight stays bounded', () => {
           panelBackdrop: panel?.backdropFilter ?? null,
           fogFilter: fogI?.filter ?? null,
           fogAnimation: fogI?.animationName ?? null,
+          mascotTag: document.querySelector('#models .mb-mascot-still') ? 'IMG'
+            : document.querySelector('#models .mb-art canvas') ? 'CANVAS' : null,
+          hasWebGPU: 'gpu' in navigator,
         }
       })
       expect(m.coarse).toBe(false)
@@ -153,6 +170,32 @@ describe('phone rendering weight stays bounded', () => {
       expect(m.panelBackdrop).toBe('blur(4px)')
       expect(m.fogFilter).toBe('blur(30px)')
       expect(m.fogAnimation).toMatch(/^fog[AB]$/)
+      if (m.hasWebGPU) expect(m.mascotTag, 'desktop should keep the live WebGPU mascot').toBe('CANVAS')
+    } finally {
+      await page.close()
+    }
+  }, 60_000)
+
+  test('prefers-reduced-motion uses the static portrait and runs no animations', async () => {
+    const page = await ready('/')
+    try {
+      const cdp = await page.createCDPSession()
+      await cdp.send('Emulation.setEmulatedMedia', {
+        features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
+      })
+      await page.setViewport({ width: 1280, height: 900, deviceScaleFactor: 1, isMobile: false, hasTouch: false })
+      await page.reload({ waitUntil: 'networkidle0' })
+      await page.waitForSelector('#models .mb-mascot-still', { timeout: 20_000 })
+      await new Promise((r) => setTimeout(r, 600))
+      const m = await page.evaluate(() => ({
+        reduce: matchMedia('(prefers-reduced-motion: reduce)').matches,
+        mascotTag: document.querySelector('#models .mb-mascot-still') ? 'IMG'
+          : document.querySelector('#models .mb-art canvas') ? 'CANVAS' : null,
+        animations: document.getAnimations().length,
+      }))
+      expect(m.reduce, 'CDP reduced-motion emulation did not apply').toBe(true)
+      expect(m.mascotTag, 'reduced motion should use the static portrait, not WebGPU').toBe('IMG')
+      expect(m.animations, 'reduced motion still has running animations').toBe(0)
     } finally {
       await page.close()
     }

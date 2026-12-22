@@ -1974,6 +1974,15 @@ footer li a:hover { color: var(--accent); }
   #models .sw-arc { transition: none; }
 }
 
+/* Pre-rendered mascot portrait: phones/touch, prefers-reduced-motion, and the
+   fallback when WebGPU is unavailable on a desktop browser. Rendered from the
+   same WGSL by scripts/render-mascots.mjs (500x600 stage, 144x144 thumbs). */
+#models .mb-mascot-still {
+  display: block; height: var(--cs-char-h); width: auto;
+  max-height: 100%; max-width: 100%;
+  object-fit: contain; object-position: center;
+}
+
 /* ══ PHONE / TOUCH RENDERING WEIGHT ════════════════════════════════════════
    Feedback: the entrance was heavy on a phone. The scene's atmosphere was
    built desktop-first: two 90vw x 34vh blobs with filter: blur(30px) drifting
