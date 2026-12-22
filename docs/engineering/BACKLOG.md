@@ -486,12 +486,22 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
   `npm run typecheck && npm run test && npm run build`.
 - **Hardware requirements**: local system Chrome for e2e; no GPU/weights for
   the weightless landing tests.
-- **Status**: `done` (2026-12-22, commit `d2e6acf`). E-016 records baseline vs
-  after: GPU submits 186 -> 90-91 per 3s; TaskDuration 2.283s -> 0.71-0.89s;
+- **Status**: `done` (2026-12-22, commits `d2e6acf` + `694fce0`). First pass
+  E-016: GPU submits 186 -> 90-91 per 3s; TaskDuration 2.283s -> 0.71-0.89s;
   style recalcs 88 -> 0; layouts 3 -> 0; infinite animations 5 -> 0; mascot
   buffer 500x600 -> 375x450; box-reflect off (also fixed invalid `none` in the
-  pre-existing chat-mode rule by using `initial`). Gates: typecheck 0; unit
-  1561 tests; build 0; new e2e 2/2; existing entrance e2e 9/9.
+  pre-existing chat-mode rule by using `initial`). Second pass E-018: phones /
+  touch / reduced-motion use pre-rendered WebP portraits generated from the
+  same WGSL via `scripts/render-mascots.mjs` (`npm run render:mascots`); the
+  landing page on a phone now makes **zero WebGPU adapter/device requests, zero
+  queue submits, zero rAF callbacks** and TaskDuration over 3s at 4x CPU
+  throttle is 0.0181s (baseline 2.283s); roster faces always use pre-rendered
+  thumbs (removed hidden GPU snapshot loop); fine-pointer desktop keeps the
+  live WebGPU mascot and falls back to the still portrait when WebGPU is
+  absent. Gates: typecheck 0; unit 1576 tests; build 0; new e2e 3/3; existing
+  entrance e2e 9/9.
 - **Remaining uncertainty**: not profiled on a real phone; iOS Safari and
-  low-end Android GPU behavior unmeasured; standalone `zero-tvm.html` not
-  separately profiled; deploy not run yet.
+  low-end Android GPU behavior unmeasured; static portrait shows defaults for
+  pool/context picker changes (no body/ear update on phones); standalone
+  `zero-tvm.html` shares the mascot profile win but was not separately
+  profiled; deploy not run yet.

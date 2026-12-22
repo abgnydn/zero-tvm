@@ -564,3 +564,42 @@ exercise a distinct free fallback model (ZTVM-009).
   `PUPPETEER_EXECUTABLE_PATH` = system Chrome.
 - **UNRUN**: real-phone profiling (iOS Safari/Android), deployment (not run).
   Recorded E-016 and ZTVM-016 (done).
+
+## 2026-12-22 — Session 1, phase 23: phone landing second pass — pre-rendered mascot, zero WebGPU
+
+- **Owner**: asked whether we even need the WebGPU mascot and pushed for more
+  improvements. Conclusion: the mascot is decorative; only the chat engine
+  needs WebGPU. Phones should not pay for a raymarcher.
+- **Implementation** (`694fce0`):
+  - `scripts/render-mascots.mjs` (+ `npm run render:mascots`) renders all 15
+    `SHIPPED_MODELS` specs with the real mascot WGSL in headless Chrome to
+    `public/mascots/<id>.webp` (500x600, 11.5–20.8KB) and
+    `public/mascots/thumbs/<id>.webp` (144x144, 4.0–6.4KB); 307.8KB total.
+  - `src/landing.ts`: `staticPortrait` for `(pointer: coarse)` or
+    `prefers-reduced-motion` renders `<img class="mb-mascot mb-mascot-still">`
+    and makes **no WebGPU adapter/device request, no canvas, no mascot loop**;
+    roster faces always use pre-rendered thumbs (removed hidden GPU snapshot
+    capture loop at startup); count-up text reflow skipped in static mode;
+    corner adapter probe skipped in static mode; fine-pointer desktop keeps
+    the live WebGPU mascot and now falls back to the still image if WebGPU is
+    unavailable instead of hiding the character.
+  - `public/landing.css`: `.mb-mascot-still` sizing.
+  - Tests: `tests/unit/mascot-assets.test.ts` (15 specs × stage+thumb WebP
+    validity), `tests/e2e/mobile-render-weight.test.ts` extended to assert
+    static IMG 500x600 + thumb path + no canvas on phone, live CANVAS on
+    desktop WebGPU, static IMG + zero animations under reduced motion.
+- **Measured** (same mobile setup 390x844 DPR3 coarse, 4x CPU throttle, 3s
+  settle + 3s sample): adapter requests 0, device requests 0, GPU submits 0,
+  rAF callbacks 0, TaskDuration 0.0181s (baseline 2.283s; first pass
+  0.714-0.889s), style recalcs/layouts 0; mascot IMG 500x600 loaded; roster
+  thumbs served from `/mascots/thumbs`; infinite animations 0. Visual check:
+  `.tests-cache/mobile-static.png` (local, ignored) shows the character and
+  roster thumbs correctly.
+- **Gates**: `npm run typecheck` 0; `npm run test:unit` 1576 tests passed (65
+  files); `npm run build` exit 0; e2e mobile-render-weight 3/3 (50.51s);
+  existing entrance-motion-and-mobile 9/9 (122.55s).
+- **Notes**: 12 dev-only `/local-weights/...` 404s observed in Vite dev from
+  the dev mirror probe (`localMirrorBase` returns null in production);
+  static portrait does not reflect pool/context picker ear/body changes;
+  new-model workflow needs `npm run render:mascots` (unit test enforces);
+  deployment still not run. Recorded E-018.

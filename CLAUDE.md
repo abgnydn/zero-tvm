@@ -289,6 +289,7 @@ npm run add-model -- <hf-repo> [--param <url>] [--check-only]
 #        rows (model-registry.ts markers) + compile gate under the new dims
 # red:   per-failure {rule, detail, needs-this-kernel} report, exit 1
 npm run add-model -- --compat        # regenerate docs/COMPAT.md from constraints.ts
+npm run render:mascots               # refresh public/mascots/ phone portraits (asset test fails if a spec has none)
 node tests/kernels/compile-spec.mjs <SPEC_EXPORT>   # generic compile gate
 
 # numerical trust (weights required locally):

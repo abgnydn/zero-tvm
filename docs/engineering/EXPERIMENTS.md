@@ -529,3 +529,56 @@ Red→green evidence for the audit-driven fixes:
   per-model/time-dependent.
 - **Harness doc correction**: `--roles all` is not a valid role value; the
   documented command now omits `--roles` (default is all roles).
+
+## E-018 — Phone landing second pass: pre-rendered portraits, zero WebGPU (2026-12-22)
+
+- **Why a second pass**: the first pass (E-016) cut CSS cost and capped the
+  mascot at 30fps/DPR1.5, but the WGSL shader still raymarches up to 92 steps
+  per pixel plus 6-tap normals — a real GPU load for a decorative character.
+  The page also mounted a hidden WebGPU mascot to snapshot 8 roster PNGs at
+  startup and requested an adapter just to print the corner label.
+- **Change (`694fce0`)**:
+  - New `scripts/render-mascots.mjs` (`npm run render:mascots`) runs the real
+    mascot WGSL in headless Chrome for every `SHIPPED_MODELS` spec and writes
+    15 stage portraits (`public/mascots/<id>.webp`, 500x600, 11.5–20.8KB) and
+    15 roster thumbs (`public/mascots/thumbs/<id>.webp`, 144x144, 4.0–6.4KB;
+    307.8KB total, all WebP).
+  - `src/landing.ts`: phones/touch (`pointer: coarse`) and
+    `prefers-reduced-motion` render `<img class="mb-mascot mb-mascot-still">`
+    instead of a canvas and skip `requestAdapter`, mascot creation, count-up
+    text reflow, and the corner adapter probe. Roster faces always use the
+    pre-rendered thumbs (removed the hidden GPU snapshot loop on every device).
+    Fine-pointer desktops keep the live WebGPU mascot; if WebGPU is unavailable
+    they now fall back to the still portrait instead of hiding the character.
+  - `tests/unit/mascot-assets.test.ts` pins WebP validity/size for all 15 specs
+    × stage+thumb; `tests/e2e/mobile-render-weight.test.ts` asserts static IMG
+    + 500x600 + thumb paths + no canvas on phone, live CANVAS on desktop with
+    WebGPU, and static IMG + zero animations under reduced motion.
+- **Measurement** (Chrome 159 headless, 390x844 DPR3 coarse, 4x CPU throttle,
+  3s settle + 3s sample; adapter/device request counts wrapped on
+  `navigator.gpu.requestAdapter` / `adapter.requestDevice`):
+
+| Metric | Baseline | First pass (E-016) | Second pass (this) |
+| --- | --- | --- | --- |
+| WebGPU adapter / device requests | not instrumented | not instrumented | 0 / 0 |
+| WebGPU queue submits / 3s | 186 | 90–91 | 0 |
+| rAF callbacks / 3s | 243 | 181–182 | 0 |
+| TaskDuration / 3s (4x throttle) | 2.283s | 0.714–0.889s | 0.0181s |
+| Style recalc / layout counts | 88 / 3 | 0 / 0 | 0 / 0 |
+| Running infinite CSS animations | 5 + splash present | 0, splash absent | 0, splash absent |
+| Mascot stage | canvas 500x600 | canvas 375x450 | static IMG 500x600, no WebGPU context |
+| Roster faces | 8 hidden GPU snapshots | same | static WebP thumbs |
+
+- **Visual check**: mobile screenshot `.tests-cache/mobile-static.png` shows the
+  Qwen3.6 character crisp on the pedestal and roster thumbs rendered (local,
+  untracked).
+- **Gates**: `npm run typecheck` exit 0; `npm run test:unit` 1576 tests passed
+  (asset tests included); `npm run build` exit 0; new e2e 3/3 (50.51s);
+  existing `entrance-motion-and-mobile.test.ts` 9/9 (122.55s).
+- **Limits / UNRUN**: still not profiled on a real phone; the static portrait is
+  one frame per spec, so pool/context picker changes (body lean, ear length) do
+  not visually re-render on phones/reduced-motion; local dev console shows 12
+  `HEAD /local-weights/...` 404s from the dev-only mirror probe (production
+  compiles `localMirrorBase` to null); deployment not run. `docs/` or
+  `CLAUDE.md` not yet updated with the `npm run render:mascots` step for new
+  models (asset unit test fails loudly if forgotten).
