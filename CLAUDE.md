@@ -109,8 +109,14 @@ npm run test:e2e     # puppeteer end-to-end
 npm run check        # typecheck + test
 ```
 
-Deploy: `npx wrangler pages deploy dist --project-name=zerotvm --branch=main` (CF Pages, project
-`zerotvm`).
+Deploy: on a green `CI` run for `main`, `.github/workflows/deploy-web.yml` builds
+`dist/`, writes `dist/release-revision.txt`, deploys to CF Pages (project
+`zerotvm`) via `cloudflare/wrangler-action@v4`, then verifies the public
+revision at `https://zerotvm.com/release-revision.txt` and page markers on
+`/`, `docs.html`, `zero-tvm.html`, `share.html`. Requires repo secrets
+`CF_API_TOKEN` (Cloudflare Pages: Edit) and `CF_ACCOUNT_ID`; without them the
+job skips with a notice. Manual fallback: `npx wrangler pages deploy dist
+--project-name=zerotvm --branch=main`.
 
 ## Qwen3-4B (`?model=qwen3`)
 
@@ -668,8 +674,8 @@ The GPU suites are NOT all in the hook. CI runs the scalar suite
 (`npm run test:kernels`) on Mesa lavapipe (`.github/workflows/ci.yml:74-92`),
 which compiles the WGSL kernels on a CPU Vulkan device and skips subgroup
 variants loudly; the `routing` job runs the relay suite (no GPU at all), and
-the `e2e-lavapipe` job runs the weightless UI tests (gate, boot-card)
-through real Chrome on lavapipe under xvfb, with
+the `e2e-lavapipe` job runs the weightless UI tests (responsive layout, gate,
+boot-card) through real Chrome on lavapipe under xvfb, with
 `scripts/check-vitest-skips.mjs` failing on any skip the allowlist does not
 name. Entrance-motion stays out (pixel tolerances fail under software
 rasterization) and so does the Phi-3 battery (300s timeouts on lavapipe). The subgroup, MLX, and qwen35 suites need a real GPU and run

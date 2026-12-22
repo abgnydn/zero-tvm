@@ -1,0 +1,152 @@
+name: Deploy web → Cloudflare Pages
+
+# Deploys the production build (dist/) to the zerotvm Cloudflare Pages project
+# after CI succeeds on main. Replaces the manual CLI-only deploy:
+#   npx wrangler pages deploy dist --project-name=zerotvm --branch=main
+# Retry a release by dispatching CI on main (this workflow runs on CI's
+# completion) — same pattern as markview's deploy.yml.
+#
+# Requires repo secrets (Settings → Secrets and variables → Actions):
+#   CF_API_TOKEN  — Cloudflare API token with "Cloudflare Pages: Edit"
+#                   (https://dash.cloudflare.com/profile/api-tokens →
+#                    "Create token" → "Edit Cloudflare Pages" template)
+#   CF_ACCOUNT_ID — Cloudflare account id (`npx wrangler whoami`)
+# Without them the job stops after checkout with a notice, matching
+# deploy-space.yml's HF_TOKEN behaviour.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+  deployments: write
+
+concurrency:
+  group: deploy-web-main
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    if: >-
+      github.event.workflow_run.conclusion == 'success'
+      && (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')
+      && github.event.workflow_run.head_repository.full_name == github.repository
+    name: build + deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          ref: ${{ github.event.workflow_run.head_sha }}
+
+      - name: Verify revision is still main
+        id: revision
+        run: |
+          git fetch origin main --depth=1
+          if [ "$(git rev-parse HEAD)" = "$(git rev-parse FETCH_HEAD)" ]; then
+            echo 'current=true' >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::main moved past $(git rev-parse HEAD) — skipping this deploy; the newer CI run will deploy."
+          fi
+
+      - name: Check Cloudflare credentials
+        id: creds
+        if: steps.revision.outputs.current == 'true'
+        env:
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+        run: |
+          if [ -z "$CF_API_TOKEN" ] || [ -z "$CF_ACCOUNT_ID" ]; then
+            echo "::notice::CF_API_TOKEN / CF_ACCOUNT_ID secrets not set — skipping Cloudflare Pages deploy."
+            echo 'ready=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'ready=true' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup Node
+        if: steps.revision.outputs.current == 'true' && steps.creds.outputs.ready == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        if: steps.revision.outputs.current == 'true' && steps.creds.outputs.ready == 'true'
+        run: npm ci
+        env:
+          # No browser needed in this job — skip Puppeteer's ~150MB Chrome download.
+          PUPPETEER_SKIP_DOWNLOAD: '1'
+
+      - name: Build site
+        if: steps.revision.outputs.current == 'true' && steps.creds.outputs.ready == 'true'
+        run: npm run build
+
+      - name: Write release revision
+        if: steps.revision.outputs.current == 'true' && steps.creds.outputs.ready == 'true'
+        run: git rev-parse HEAD > dist/release-revision.txt
+
+      - name: Recheck current revision before deployment
+        if: steps.revision.outputs.current == 'true' && steps.creds.outputs.ready == 'true'
+        id: release
+        run: |
+          git fetch origin main --depth=1
+          if [ "$(git rev-parse HEAD)" = "$(git rev-parse FETCH_HEAD)" ]; then
+            echo 'current=true' >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::main moved during build — skipping this deploy; the newer CI run will deploy."
+          fi
+
+      - name: Deploy to Cloudflare Pages
+        if: steps.revision.outputs.current == 'true' && steps.creds.outputs.ready == 'true' && steps.release.outputs.current == 'true'
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CF_API_TOKEN }}
+          accountId: ${{ secrets.CF_ACCOUNT_ID }}
+          command: pages deploy dist --project-name=zerotvm --branch=main
+          gitHubToken: ${{ secrets.GITHUB_TOKEN }}
+
+      # Pages can take a few seconds to serve the new build from the custom
+      # domain. Poll with a cache-busting query until release-revision.txt
+      # matches the deployed commit; a stale deploy fails loudly instead of
+      # reporting success.
+      - name: Verify public release revision
+        if: steps.revision.outputs.current == 'true' && steps.creds.outputs.ready == 'true' && steps.release.outputs.current == 'true'
+        run: |
+          expected="$(git rev-parse HEAD)"
+          for attempt in $(seq 1 18); do
+            actual="$(curl --fail --silent --show-error --max-time 15 -H 'Cache-Control: no-cache' "https://zerotvm.com/release-revision.txt?sha=$expected&attempt=$attempt" || true)"
+            if [ "$actual" = "$expected" ]; then
+              echo "Verified production revision: $expected" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::Production revision did not match expected commit ($expected)"
+          exit 1
+
+      # The revision file proves the deploy landed; these markers prove the
+      # pages a visitor opens are actually served from it.
+      - name: Production smoke test
+        if: steps.revision.outputs.current == 'true' && steps.creds.outputs.ready == 'true' && steps.release.outputs.current == 'true'
+        run: |
+          set -euo pipefail
+          sha="$(git rev-parse --short HEAD)"
+          check() {
+            local path="$1" marker="$2" body
+            body="$(curl --fail --silent --show-error --max-time 20 -H 'Cache-Control: no-cache' "https://zerotvm.com/${path}?sha=$sha")"
+            # Pure-bash substring: `printf | grep -q` under pipefail can fail
+            # with SIGPIPE on large pages (docs.html) once grep exits early.
+            if [[ "$body" != *"$marker"* ]]; then
+              echo "::error::https://zerotvm.com/$path missing expected marker: $marker"
+              exit 1
+            fi
+            echo "smoke ok: /$path"
+          }
+          check "" 'id="model-browser"'
+          check "docs.html" 'Zero TVM Documentation'
+          check "zero-tvm.html" 'Zero-TVM Chat'
+          check "share.html" 'id="share-root"'
