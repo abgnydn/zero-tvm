@@ -132,11 +132,12 @@ jobs:
 
       # release-revision.txt is the proof this deploy's commit is live. The
       # markers below are not revision-specific; they prove the four entry pages
-      # a visitor opens are still served and intact. Pages rolls out per file,
-      # not atomically — the first real deploy served the new
-      # release-revision.txt while docs.html still had the previous build for a
-      # few seconds — so retry the page checks instead of failing on the first
-      # mismatch.
+      # a visitor opens are still served and intact. Two things this has to
+      # tolerate: Pages 308-redirects legacy .html URLs (/docs.html -> /docs,
+      # /zero-tvm.html -> /zero-tvm, /share.html -> /share), so curl must follow
+      # redirects (without -L, --fail still exits 0 on a 3xx and the body has no
+      # marker), and Pages rolls out per file, so retry across the rollout
+      # window instead of failing on the first mismatch.
       - name: Production smoke test
         if: steps.revision.outputs.current == 'true' && steps.creds.outputs.ready == 'true' && steps.release.outputs.current == 'true'
         run: |
@@ -144,7 +145,7 @@ jobs:
           sha="$(git rev-parse --short HEAD)"
           check_page() {
             local path="$1" marker="$2" body
-            if ! body="$(curl --fail --silent --show-error --max-time 20 -H 'Cache-Control: no-cache' "https://zerotvm.com/${path}?sha=$sha")"; then
+            if ! body="$(curl --location --fail --silent --show-error --max-time 20 -H 'Cache-Control: no-cache' "https://zerotvm.com/${path}?sha=$sha")"; then
               return 1
             fi
             # Pure-bash substring: `printf | grep -q` under pipefail can fail
