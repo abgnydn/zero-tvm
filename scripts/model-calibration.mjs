@@ -201,6 +201,11 @@ export function shellCommandsFrom(tools) {
     .filter(Boolean)
 }
 
+/** Matches `node --test`, a full node.exe path, `node tests/x.test.mjs`, or npm test. */
+export function isTestCommand(command) {
+  return /node(?:\.exe)?["']?\s+(?:--test|tests[\\/][^\s]*test)|npm(?:\.cmd)?\s+(?:run\s+)?test/i.test(String(command || ''))
+}
+
 // ---------------------------------------------------------------- workspace snapshots
 
 function sha256File(path) {
@@ -502,7 +507,7 @@ function evaluateSoftwareEngineer(ctx) {
     `exit=${hidden.status} ${((hidden.stdout || '') + (hidden.stderr || '')).trim().slice(0, 200)}`,
   ))
   const cmds = shellCommandsFrom(ctx.tools)
-  const ranTests = cmds.some((c) => /node\s+--test|npm(?:\.cmd)?\s+(?:run\s+)?test/i.test(c))
+  const ranTests = cmds.some(isTestCommand)
   checks.push(check('verification:ran-test-suite', 'verification', ranTests, ranTests ? 'test command observed in tool calls' : `no test command in [${cmds.length} shell calls]`))
   const testsDir = join(workspaceDir, 'tests')
   const testFiles = listFilesRecursive(testsDir, (f) => /\.(mjs|js|cjs)$/.test(f))
@@ -568,7 +573,7 @@ function evaluateQaEngineer(ctx) {
     `exit=${green.status} pass=${green.pass} fail=${green.fail}`,
   ))
   const cmds = shellCommandsFrom(ctx.tools)
-  const ranTests = cmds.some((c) => /node\s+--test|npm(?:\.cmd)?\s+(?:run\s+)?test/i.test(c))
+  const ranTests = cmds.some(isTestCommand)
   checks.push(check('verification:ran-test-suite', 'verification', ranTests, ranTests ? 'test command observed in tool calls' : `no test command in [${cmds.length} shell calls]`))
   return checks
 }

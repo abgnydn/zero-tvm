@@ -122,6 +122,16 @@ describe('transcript parsing and cost estimation', () => {
     ])
     expect(cmds).toEqual(['node --test', 'npm test'])
   })
+
+  it('recognizes test commands run via a full node.exe path or a test file path', () => {
+    expect(calib.isTestCommand('node --test')).toBe(true)
+    expect(calib.isTestCommand('C:\\Users\\azend\\AppData\\Local\\Temp\\opencode\\tools\\node-v26.15.1-win-x64\\node.exe --test')).toBe(true)
+    expect(calib.isTestCommand('"C:\\Program Files\\nodejs\\node.exe" --test')).toBe(true)
+    expect(calib.isTestCommand('node tests/slugify.test.mjs')).toBe(true)
+    expect(calib.isTestCommand('npm.cmd run test')).toBe(true)
+    expect(calib.isTestCommand('node scripts/build.mjs')).toBe(false)
+    expect(calib.isTestCommand('git status --short')).toBe(false)
+  })
 })
 
 describe('snapshot diffing and citation helper', () => {
@@ -265,7 +275,7 @@ test('strips punctuation-only input to an empty string', () => {
       workspaceDir: dir,
       helperDir: join(root, 'eval'),
       answer: 'ran node --test',
-      tools: [{ tool: 'shell', input: { command: 'node --test' } }],
+      tools: [{ tool: 'shell', input: { command: 'C:\\Users\\azend\\AppData\\Local\\Temp\\opencode\\tools\\node-v26.15.1-win-x64\\node.exe --test' } }],
       beforeSnapshot: before,
       afterSnapshot: after,
     })
