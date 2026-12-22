@@ -34,6 +34,28 @@ using the portable Node. npm 11 reported install scripts not yet covered by
 `protobufjs`, `sharp`, `webgpu`; no script was approved or run. `tsc`, vitest,
 vite build, and `@kmamal/gpu` loading all worked anyway.
 
+### Shell startup (measured 2026-12-22)
+
+Each `shell` tool call starts a fresh process (consecutive calls showed
+different PIDs). Child-process startup medians over 7 runs, measured from
+PowerShell:
+
+| Process | Median startup |
+| --- | --- |
+| Windows PowerShell 5.1.26100.10248 | 904 ms (min 697, max 1185) |
+| `cmd.exe /d /c exit 0` | 141 ms (min 50, max 229) |
+| Portable Node empty script | 162 ms (min 110, max 245) |
+
+OpenCode `/api/config/shell` accepts only `powershell` and `cmd`; `pwsh` 7 is
+not installed and the bundled GitHub Desktop git has no `bash.exe` (PATH
+`bash` is the WSL launcher, not used). Project `opencode.jsonc` now sets
+`"shell": "C:\\Windows\\System32\\cmd.exe"` (ADR-0015), cutting per-call shell
+startup about 6x. Under `cmd.exe`: `npm run typecheck`, `npm run test`,
+`npm run build`, bundled git status/log/show, `mutation-gate.mjs --list`, and
+unquoted OpenCode API catalog queries all worked. Caveat observed: the shell
+tool passes double quotes backslash-escaped (`echo "x"` printed `\"x\"`), so
+commands must avoid quoted args; see `AGENT_PROTOCOL.md` Shell discipline.
+
 ## Local WebGPU (Chrome, measured via Puppeteer probe)
 
 Probe: system Chrome 159 headless on a localhost secure-context page,

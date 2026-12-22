@@ -220,3 +220,24 @@ exercise a distinct free fallback model (ZTVM-009).
   refusal/print-prompt/missing target); typecheck exit 0. ADR-0014 added.
 - **Decision**: keep one project-local instance per project; ZeroTVM's own
   `docs/engineering/MODEL_ROUTING_*` remains its instance.
+
+## 2026-12-22 — Session 1, phase 10: cmd.exe shell trial
+
+- **Measured**: fresh process per shell call (distinct PIDs); startup median
+  PowerShell 5.1 904 ms vs cmd.exe 141 ms vs portable Node 162 ms (7 runs).
+  OpenCode accepts only powershell and cmd; no pwsh 7, no Git Bash in bundled
+  git, WSL bash unused.
+- **Changed**: project `opencode.jsonc` `"shell": "C:\\Windows\\System32\\cmd.exe"`
+  (ADR-0015); AGENT_PROTOCOL tooling example and Shell discipline rewritten for
+  cmd syntax. Observed cmd quirks: shell tool backslash-escapes double quotes
+  (`echo "x"` -> `\"x\"`); `node -e` with parentheses/quoting fails. Workaround:
+  unquoted no-space tool paths, file-based `git commit -F`, Node scripts for
+  complex logic, `set PATH=...;%PATH% && ...` for Node/npm, URL-encoded API
+  queries pass `%5B`/`%5D` literally unquoted.
+- **Verified under cmd**: `npm run typecheck` exit 0; `npm run test` 1541 tests
+  passed; `npm run build` exit 0; bundled git status/log/show; mutation-gate
+  `--list`; OpenCode catalog API query returned providers.
+- **Uncertainty**: other PowerShell-specific commands in old docs/git history
+  are historical; live agent prompts rely on AGENT_PROTOCOL. Read-only agent
+  git permission probe under cmd not yet re-run (patterns match unquoted full
+  path by inspection).

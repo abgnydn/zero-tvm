@@ -50,12 +50,11 @@ the portable Node directory for the duration of a command:
 - OpenCode CLI: `C:\Users\azend\AppData\Local\Programs\ai.opencode.desktop\opencode-cli.exe`
 - System Chrome: `C:\Program Files\Google\Chrome\Application\chrome.exe`
 
-PowerShell example for any shell command that needs Node:
+`cmd.exe` example for any shell command that needs Node (the project shell
+is `C:\Windows\System32\cmd.exe`; see `opencode.jsonc` `shell`):
 
-```powershell
-$tools = "C:\Users\azend\AppData\Local\Temp\opencode\tools"
-$env:PATH = "$tools\node-v26.15.1-win-x64;$env:PATH"
-& "$tools\node-v26.15.1-win-x64\npm.cmd" run typecheck
+```cmd
+set PATH=C:\Users\azend\AppData\Local\Temp\opencode\tools\node-v26.15.1-win-x64;%PATH% && npm.cmd run typecheck
 ```
 
 Read `docs/engineering/ENVIRONMENT.md` for the measured local capability
@@ -63,20 +62,35 @@ matrix before claiming a GPU gate can or cannot run.
 
 ### Shell discipline (Windows)
 
-Every `shell` tool call starts a fresh PowerShell 5.1 process: measured
-startup median ~0.9 s (vs ~0.14 s `cmd.exe`, ~0.16 s portable Node), and
-consecutive calls showed different PIDs. That overhead is repeated on every
-small shell call. Therefore:
+Each `shell` tool call starts a fresh process. The project shell is `cmd.exe`
+(~0.14 s startup) instead of PowerShell 5.1 (~0.90 s measured); switching cut
+per-call startup ~6x. The overhead still repeats on every small call. Also,
+the shell tool passes double quotes to `cmd.exe` backslash-escaped (observed
+`echo "x"` → `\"x\"`), so quoted arguments do not work as written. Therefore:
 
 - Prefer in-process tools (`read`, `grep`, `glob`, `edit`, `write`) for file
   inspection and edits; do not shell out just to read a file or list names.
+- Write commands in **cmd syntax**, not PowerShell: no `$env:`, no `$var`, no
+  `&` call operator; chain with `&&`; prepend Node with
+  `set PATH=...;%PATH% && ...`. `set PATH=...;%PATH%` needs no quotes because
+  these tool paths contain no spaces.
+- Avoid double quotes in commands. Invoke everyday tools by full unquoted path
+  (portable Node, bundled `git.exe`, OpenCode CLI — none contain spaces); pass
+  multi-line text/messages via files (`git commit -F <file>`). For paths with
+  spaces or complex argv, use a small Node script with an argv array
+  (`spawnSync`) rather than shell quoting.
+- Read-only agents: invoke git by its full unquoted path directly (e.g.
+  `C:\Users\azend\AppData\Local\GitHubDesktop\app-3.7.0\resources\app\git\cmd\git.exe show --stat HEAD`);
+  the existing `*git.exe show*`-style allow rules match. Do not define
+  `$git`/`%GIT%` variables.
 - Batch related shell work (git status/log/diff, env setup, API queries) into
-  one PowerShell invocation instead of several calls.
+  one `cmd.exe` invocation. OpenCode API queries pass `%5B`/`%5D` through
+  literally, so the URL-encoded `location[directory]` query works unquoted.
 - For complex logic or repeated file/JSON work, write a small `.mjs` script
-  and run it once with portable Node.
-- Keep the project shell as PowerShell unless the owner explicitly approves
-  switching `opencode.jsonc` `shell` to `cmd.exe`; switching requires
-  rewriting the documented command syntax and agent habits.
+  and run it once with portable Node; avoid `node -e` with quotes or
+  parentheses in cmd.
+- Do not flip the project shell back per command; keep `cmd.exe` and use a
+  Node script if PowerShell-only features seem necessary.
 
 ## Reasoning effort and model routing
 

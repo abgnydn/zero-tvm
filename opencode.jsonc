@@ -8,6 +8,10 @@
   //
   // Roster lives in .opencode/agents/*.md and is merged with this file.
   "default_agent": "orchestrator",
+  // Windows shell: cmd.exe starts ~6x faster than PowerShell 5.1 per shell
+  // tool call (~0.14 s vs ~0.9 s measured; trial verified 2026-12-22). Commands
+  // in this repo must use cmd syntax; see AGENT_PROTOCOL "Shell discipline".
+  "shell": "C:\\Windows\\System32\\cmd.exe",
   "model": "opencode/deepseek-v4.1-flash-free",
   "small_model": "opencode/mimo-v2.6-flash-free",
   "instructions": ["docs/engineering/AGENT_PROTOCOL.md"],

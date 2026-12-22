@@ -274,3 +274,24 @@
   valid JSON config, overwrite refusal unless `--force`, `--print-prompt`
   no-write behavior, and missing-target rejection (4/4 pass); `npm run
   typecheck` exit 0.
+
+## ADR-0015 — Use cmd.exe as the project shell on Windows
+
+- **Date**: 2026-12-22
+- **Status**: Accepted (trial verified)
+- **Context**: Every shell tool call starts a fresh process, so PowerShell
+  5.1's ~904 ms startup was paid on every small call (measured medians:
+  PowerShell 904 ms, cmd.exe 141 ms, portable Node 162 ms; consecutive calls
+  had different PIDs). The user asked to try cmd.exe.
+- **Decision**: Set project-scoped `opencode.jsonc` `"shell":
+  "C:\\Windows\\System32\\cmd.exe"` and rewrite `AGENT_PROTOCOL.md` command
+  guidance for cmd syntax. Prefer in-process tools and batched commands still.
+- **Consequences**: Per-call shell startup drops ~6x. cmd quirks discovered:
+  the shell tool passes double quotes backslash-escaped (`echo "x"` prints
+  `\"x\"`), so use unquoted no-space tool paths, file-based commit messages
+  (`git commit -F`), and Node scripts for complex argv; no PowerShell syntax
+  (`$env:`, `$var`, `&` call operator). Read-only agents use the full unquoted
+  `git.exe` path (existing `*git.exe <subcommand>*` allow rules match).
+  Verified under cmd: `npm run typecheck`, `npm run test` (1541 tests),
+  `npm run build`, git status/log/show, mutation-gate `--list`, and OpenCode
+  API catalog queries.
