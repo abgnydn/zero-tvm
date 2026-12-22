@@ -570,15 +570,20 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
   `CI` run and `Deploy web → Cloudflare Pages` run (`gh run list -R
   abgnydn/zero-tvm`); once secrets exist, confirm
   `https://zerotvm.com/release-revision.txt` equals `git rev-parse main`.
-- **Status**: workflow done (`2a41cfb` + nit fixes `e85a241`); verified on
-  2026-12-22: CI run `51021556294` green (e2e-lavapipe 2m4s including
-  responsive-layout), deploy workflow run `51022719179` green with all
-  build/deploy steps skipped and notice emitted (secrets absent). Live deploy
-  pending owner adding `CF_API_TOKEN` (Cloudflare Pages: Edit) and
-  `CF_ACCOUNT_ID` repo secrets.
-- **Remaining uncertainty**: actual deploy through wrangler-action on an npm
-  repo, Pages propagation timing and the custom-domain revision check remain
-  unexercised until the secrets exist; `main` can move between the final
-  recheck and the wrangler upload (concurrency serializes deploys and the
-  revision poll fails loudly if superseded; marked acceptable); the
-  signaling worker in `workers/share-signal` still deploys manually.
+- **Status**: `done` (2026-12-22). Workflow commits `2a41cfb` + `e85a241`
+  (nits) + `ed97f2a`/`29275fb` (smoke `--location` for Pages 308 pretty-URL
+  redirects). Secrets set: `CF_ACCOUNT_ID` (from dashboard URL) and
+  `CF_API_TOKEN` (`cfat_…` Account API token with Pages Read + Pages Write).
+  Missing-secrets skip path verified earlier (run `51022719179`). Live deploy
+  verified end-to-end on the push-triggered path: CI run `51048472087`
+  (after `gh run rerun --failed` cleared a transient mutation-gate `npm ci`
+  timeout) → deploy run `51050299044` green (install 12s, build 4s, wrangler
+  upload 20s, revision verified at 11:52:21 UTC, smoke passed attempt 1);
+  `https://zerotvm.com/release-revision.txt` matched `29275fb…`, and the four
+  page markers plus the UI fixes (`toc-toggle` on `/docs`, chat
+  `grid-template-columns: minmax(0, 1fr)` on `/zero-tvm`) were confirmed live.
+- **Remaining uncertainty**: `workers/share-signal` still deploys manually;
+  one transient mutation-gate `npm ci` network timeout observed (rerun cleared
+  it; no retry added); accepted race window between the final recheck and the
+  wrangler upload; Pages serves canonical extensionless URLs and
+  308-redirects `.html` links.

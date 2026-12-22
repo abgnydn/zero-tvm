@@ -654,7 +654,7 @@ exercise a distinct free fallback model (ZTVM-009).
   git-integration auto-deploy broke on 2026-05-22; it triggers on CI
   completion, guards stale/fork runs, deploys with `wrangler-action@v4`, and
   verifies the public revision.
-- **Changes** (commits `2a41cfb`, nit fixes `e85a241`):
+- **Changes** (commits `2a41cfb`, nit fixes `e85a241`, smoke fixes `ed97f2a` + `29275fb`):
   - New `.github/workflows/deploy-web.yml` (`Deploy web → Cloudflare Pages`):
     `workflow_run` on `CI` completed for `main`; guards success +
     push/workflow_dispatch + same repo; concurrency `deploy-web-main`; checks
@@ -671,28 +671,43 @@ exercise a distinct free fallback model (ZTVM-009).
     `tests/e2e/responsive-layout.test.ts` (weightless geometry/touch checks,
     no pixel assertions) so layout regressions block the deploy gate.
   - `CLAUDE.md`: deploy section now documents the workflow and secrets.
-- **Verification**: local `js-yaml` parse of both workflow files exit 0
-  (re-checked after nit edits); smoke markers validated against live
-  `zerotvm.com` (4/4; `release-revision.txt` 404 before the first CI deploy);
-  GitHub Actions on `2a41cfb`: CI run `51021556294` green (all five jobs —
-  typecheck/unit/build 52s, room routing 37s, mutation gate 3m32s,
-  e2e-lavapipe 2m4s including the new responsive-layout test, kernels 5m48s)
-  and deploy workflow run `51022719179` `Deploy web → Cloudflare Pages`
-  completed success: checkout, still-main check and credential check passed,
-  all build/deploy steps skipped with notice `CF_API_TOKEN / CF_ACCOUNT_ID
-  secrets not set — skipping Cloudflare Pages deploy.` Reviewer
-  (`opencode-go/hy4-flash#high`; free quota blocked) approved with three
-  non-blocking nits (smoke-marker claim scoped, skip-path wording, poll
-  shell/strict + trailing sleep), fixed in `e85a241`.
-- **Owner action required**: add repo secrets `CF_API_TOKEN` (Cloudflare API
-  token with "Cloudflare Pages: Edit") and `CF_ACCOUNT_ID` (`wrangler whoami`
-  or the dashboard URL). Until then every green CI run triggers the workflow
-  but skips the build/deploy with the notice above.
-- **UNRUN**: actual deploy path, wrangler-action on an npm repo, Pages
-  propagation timing and the custom-domain revision check remain unexercised
-  until the secrets exist; `workers/share-signal` still deploys manually
-  (`npx wrangler deploy` in that directory). Accepted race window: `main` can
-  move between the last recheck and the wrangler upload; concurrency
-  (`deploy-web-main`, `cancel-in-progress: false`) serializes deploys so the
-  newest queued run wins, and the revision poll fails loudly if a superseded
-  build lands.
+  - Follow-up smoke fixes: `ed97f2a` retried page checks up to 12×5s after the
+    first live run failed on docs.html (initially misdiagnosed as rollout
+    timing); `29275fb` added `curl --location`, the actual root cause —
+    Cloudflare Pages 308-redirects legacy `.html` URLs (`/docs.html` →
+    `/docs`, `/zero-tvm.html` → `/zero-tvm`, `/share.html` → `/share`), and
+    `curl --fail` exits 0 on a 3xx body that has no marker.
+- **Verification (pre-secrets)**: local `js-yaml` parse exit 0; smoke markers
+  validated against live `zerotvm.com` (4/4); CI run `51021556294` green on
+  `2a41cfb` (e2e-lavapipe 2m4s including responsive-layout); deploy run
+  `51022719179` green with build/deploy skipped and notice emitted; reviewer
+  (`opencode-go/hy4-flash#high`; free quota blocked) approved with nits fixed
+  in `e85a241`.
+- **Activation + live deploy (owner + orchestrator, 2026-12-22 11:16–11:52 UTC)**:
+  - Secrets: orchestrator set `CF_ACCOUNT_ID` from the Cloudflare dashboard
+    URL (`41e136d9f4de064bed69b0e1c07ba984`); owner created a `cfat_…` Account
+    API token with Pages Read + Pages Write (current Account API tokens UI;
+    there is no "Edit Cloudflare Pages" template) and set `CF_API_TOKEN`.
+  - First live deploy: `workflow_dispatch` CI run `51045022054` green → deploy
+    run `51046195829` built, deployed and verified `release-revision.txt` =
+    `a865286…`; the smoke step failed on the `.html` 308 redirect. `ed97f2a`
+    deployed revision `ed97f2a…` in run `51047865063` but smoke still failed
+    on all 12 attempts until `29275fb` added `curl --location`.
+  - Push-triggered CI run `51048472087` (`29275fb`): first attempt failed
+    transiently in mutation-gate `npm ci` (`onnxruntime-node` postinstall
+    ETIMEDOUT; other four jobs green) and its deploy run `51049614266` was
+    correctly skipped by the conclusion guard; `gh run rerun --failed` made CI
+    green. Deploy run `51050299044` then passed every step: install 12s,
+    build 4s, wrangler upload 20s, revision verified at 11:52:21 UTC, smoke
+    passed attempt 1.
+  - Independent live checks: `https://zerotvm.com/release-revision.txt` =
+    `29275fb00ff65ebf3cea932bd6e26b5e7e7640f6`; the four markers are served
+    and the previously pending UI fixes are live (`/docs` has `toc-toggle`,
+    `/zero-tvm` has `grid-template-columns: minmax(0, 1fr)`).
+- **Remaining / notes**: `workers/share-signal` still deploys manually
+  (`npx wrangler deploy`); mutation-gate `npm ci` had one transient
+  `onnxruntime-node` download timeout (rerun cleared it; no retry added);
+  accepted race window remains (`main` can move between final recheck and
+  upload; concurrency serializes, revision poll fails loudly); Pages pretty-URL
+  redirects mean `.html` links 308 to extensionless canonical pages (`/docs`,
+  `/zero-tvm`, `/share`).
