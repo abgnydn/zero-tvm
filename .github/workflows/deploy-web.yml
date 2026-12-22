@@ -132,24 +132,36 @@ jobs:
 
       # release-revision.txt is the proof this deploy's commit is live. The
       # markers below are not revision-specific; they prove the four entry pages
-      # a visitor opens are still served and intact.
+      # a visitor opens are still served and intact. Pages rolls out per file,
+      # not atomically — the first real deploy served the new
+      # release-revision.txt while docs.html still had the previous build for a
+      # few seconds — so retry the page checks instead of failing on the first
+      # mismatch.
       - name: Production smoke test
         if: steps.revision.outputs.current == 'true' && steps.creds.outputs.ready == 'true' && steps.release.outputs.current == 'true'
         run: |
           set -euo pipefail
           sha="$(git rev-parse --short HEAD)"
-          check() {
+          check_page() {
             local path="$1" marker="$2" body
-            body="$(curl --fail --silent --show-error --max-time 20 -H 'Cache-Control: no-cache' "https://zerotvm.com/${path}?sha=$sha")"
+            if ! body="$(curl --fail --silent --show-error --max-time 20 -H 'Cache-Control: no-cache' "https://zerotvm.com/${path}?sha=$sha")"; then
+              return 1
+            fi
             # Pure-bash substring: `printf | grep -q` under pipefail can fail
             # with SIGPIPE on large pages (docs.html) once grep exits early.
-            if [[ "$body" != *"$marker"* ]]; then
-              echo "::error::https://zerotvm.com/$path missing expected marker: $marker"
-              exit 1
-            fi
-            echo "smoke ok: /$path"
+            [[ "$body" == *"$marker"* ]]
           }
-          check "" 'id="model-browser"'
-          check "docs.html" 'Zero TVM Documentation'
-          check "zero-tvm.html" 'Zero-TVM Chat'
-          check "share.html" 'id="share-root"'
+          for attempt in $(seq 1 12); do
+            failed=0
+            check_page "" 'id="model-browser"' || { echo "attempt $attempt: / marker missing"; failed=1; }
+            check_page "docs.html" 'Zero TVM Documentation' || { echo "attempt $attempt: /docs.html marker missing"; failed=1; }
+            check_page "zero-tvm.html" 'Zero-TVM Chat' || { echo "attempt $attempt: /zero-tvm.html marker missing"; failed=1; }
+            check_page "share.html" 'id="share-root"' || { echo "attempt $attempt: /share.html marker missing"; failed=1; }
+            if [ "$failed" = "0" ]; then
+              echo "smoke ok: /, docs.html, zero-tvm.html, share.html (attempt $attempt)"
+              exit 0
+            fi
+            if [ "$attempt" -lt 12 ]; then sleep 5; fi
+          done
+          echo "::error::production smoke test failed after 12 attempts"
+          exit 1
