@@ -34,7 +34,7 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
   ZTVM-005 changes then hit a provider error before verification, orchestrator
   verified and committed them (`e140dfc`). Note: the `opencode-go` provider
   deny was lifted later on 2026-12-22 at the workspace owner's request
-  (ADR-0011); roster pins stay free-only.
+  (ADR-0011); roster primaries stay free with OpenCode Go fallbacks (ADR-0012).
 - **Remaining uncertainty**: Distinct-model fallback dispatch exercise is
   tracked under ZTVM-009.
 
@@ -341,14 +341,24 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
   entry candidate.
 - **Hardware requirements**: GPU (buffer creation/destroy behaviour) or a fake
   device in vitest.
-- **Status**: `in_progress` — leak fix in `c9462ea` (added `specTopkU`,
-  `optSlotIds`, `optTranslateU`, `optStaging`, `ckptResidual/Hidden/Conv/Recur`
-  to destroy(); wrapped `readMoeTrace` in `guard()`). Typecheck and existing
-  unit tests pass. The derived `track()` ownership refactor and behavioural
-  post-destroy test remain open.
-- **Remaining uncertainty**: No automated test yet proves post-destroy
-  `readMoeTrace()` throws or counts destroyed buffers; needs a fake-device or
-  GPU engine build.
+- **Status**: `done` (2026-12-22). `c9462ea` fixed the immediate leak list and
+  wrapped `readMoeTrace` in `guard()`. Commit `6cb18bd` replaces the hand list
+  with derived ownership: `ownedBuffers` Set + tracked `makeBuf`/`uniformBuf`
+  shadows inside `buildDecodeEngine`; persistent raw `device.createBuffer`
+  sites wrapped in `track()`; transient buffers (tune probe, bench scratch,
+  per-call readbacks/profile/staging) use raw allocations destroyed at their
+  call sites; `destroy()` drains the set (idempotent); redundant
+  `chunkPrefill.destroy()` removed. New `tests/unit/engine-ownership.test.ts`
+  builds real PHI3 engines on a fake WebGPU device (subgroups on so chunk
+  prefill builds) and asserts every build-created buffer is destroyed exactly
+  once, caller KV/weights survive, destroy is idempotent, and post-destroy
+  `forwardLogits`/`readMoeTrace`/`generate` throw the guard error. Test teeth:
+  removing the `readMoeTrace` guard or `makeBuf` tracking each turns the test
+  red. Gates: typecheck 0; full test 61 files / 1537 tests; build 0.
+- **Remaining uncertainty**: GPU-backed destroy semantics remain exercised via
+  fake device only; lazily created buffers (logits/hidden readback, GDN rewind
+  ring) are covered structurally by the tracked allocators but not individually
+  exercised in this test. A mutation-gate entry was not added.
 
 ## ZTVM-014 — Verify suspected MoE tune-probe shape bug and stale comments
 

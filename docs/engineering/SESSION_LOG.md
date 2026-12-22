@@ -157,3 +157,18 @@ exercise a distinct free fallback model (ZTVM-009).
   (still pinned free), `/api/provider` still lists `opencode-go` enabled. A real
   Go fallback dispatch and free fallback exercise remain to be recorded under
   ZTVM-009.
+
+## 2026-12-22 — Session 1, phase 6: ZTVM-013 derived buffer ownership closed
+
+- **Commit `6cb18bd`**: `buildDecodeEngine` now tracks every engine-owned buffer
+  in an `ownedBuffers` Set (tracked `makeBuf`/`uniformBuf` shadows + explicit
+  `track()` on persistent raw `device.createBuffer` sites); transient buffers
+  use raw allocation and call-site destroy. `destroy()` drains the set
+  (idempotent); `readMoeTrace` guard from `c9462ea` now covered by test.
+- **New test**: `tests/unit/engine-ownership.test.ts` (fake WebGPU device,
+  PHI3 scalar + subgroups so chunk prefill builds). Passes 2/2; two mutations
+  (remove readMoeTrace guard; remove makeBuf tracking) each turn it red. Gates:
+  `npm run typecheck` 0; `npm run test` 61 files / 1537 tests; `npm run build` 0.
+- **Still open under ZTVM-013**: GPU-backed buffer destroy semantics not run
+  (fake device only); lazy readback/rewind buffers covered by construction, not
+  individually asserted; no mutation-gate entry.

@@ -144,6 +144,30 @@ for this session live in the temp workspace
   without user-provided existing credentials (and Kaggle remains unverified for
   WebGPU); local Intel Vulkan + CI lavapipe remain the verified surfaces.
 
+## E-012 — Derived engine buffer ownership + fake-device destroy test (2026-12-22)
+
+- **Change (commit `6cb18bd`)**: replaced `destroy()`'s hand-maintained buffer
+  list with an `ownedBuffers` Set inside `buildDecodeEngine`; `makeBuf` /
+  `uniformBuf` are shadowed with tracked wrappers so every build-time or lazy
+  closure allocation registers automatically; remaining persistent raw
+  `device.createBuffer` sites are wrapped with `track()`; transient allocations
+  (tuning probe, bench scratch, per-call readback/staging/profile buffers) use
+  raw helpers and are destroyed at their call sites.
+- **Test**: `tests/unit/engine-ownership.test.ts` builds PHI3 (`subgroups: true`,
+  `chunkGemm: 'matvec'`, so chunk prefill constructs) against a fake WebGPU
+  device. Assertions: all buffers created during build (including `c.inputIds`,
+  `c.residual`) have `destroyCount === 1` after `destroy()`; the 32 caller KV
+  page buffers and weight buffers have `destroyCount === 0`; second `destroy()`
+  leaves counts at 1; `forwardLogits([1])`, `readMoeTrace()`, and
+  `generate([1], 0, 1, cb)` throw `/destroyed/` after destroy.
+- **Raw results**: `vitest run tests/unit/engine-ownership.test.ts` → 2/2
+  passed. Mutation checks (temporarily restored from backup): removing the
+  `readMoeTrace` guard → 1 failed | 1 passed (exit 1); removing `track()` from
+  the inner `makeBuf` → 1 failed | 1 passed (exit 1). `npm run typecheck` exit
+  0; `npm run test` 61 files / 1537 tests passed (80.31s); `npm run build` exit 0.
+- **Implication**: ownership can no longer drift from allocation sites without
+  the new test going red; the old `c9462ea` list is superseded.
+
 ## E-011 — OpenCode Go visibility before/after removing project provider deny (2026-12-22)
 
 - **Trigger**: server log error `AI.Error: Free usage limit reached. This
