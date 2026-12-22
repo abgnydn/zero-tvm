@@ -32,14 +32,44 @@ import gpu from '@kmamal/gpu'
 export const BU = gpu.GPUBufferUsage
 export const MM = gpu.GPUMapMode
 
+const DAWN_FLAGS = ['enable-dawn-features=allow_unsafe_apis']
+
+/** Dawn backend candidates, in preference order.
+ *
+ *  On Windows Dawn defaults to D3D12, and the adapter there (measured on an
+ *  Intel Gen12 integrated GPU, driver 32.0.101.7088) exposes NEITHER
+ *  `shader-f16` nor `subgroups` — so `run.mjs` fails at the adapter check
+ *  before running a single kernel. The same pinned Dawn with
+ *  `backend=vulkan` exposes both (shader-f16 and subgroups, subgroup size 16
+ *  on that machine; 32-lane `_sg` kernels still skip loudly). Prefer the
+ *  first candidate that has shader-f16, falling back to the first adapter
+ *  found so callers report the real missing feature. Other platforms keep
+ *  the single default candidate (Metal on macOS, Vulkan on Linux CI). */
+const BACKEND_CANDIDATES = process.platform === 'win32'
+  ? [[...DAWN_FLAGS, 'backend=vulkan'], DAWN_FLAGS]
+  : [DAWN_FLAGS]
+
 /** Request a Dawn device, opting into shader-f16 and subgroups when the
  *  adapter has them. `subgroups` is what the engine's `_sg` shader variants
  *  need; lavapipe in CI may lack it, so callers must gate on the flag. */
 export async function getDevice() {
-  const instance = gpu.create(['enable-dawn-features=allow_unsafe_apis'])
-  const adapter = await instance.requestAdapter()
-  if (!adapter) throw new Error('no WebGPU adapter (is a Vulkan ICD visible?)')
-  const features = new Set(adapter.features)
+  const seen = []
+  let chosen = null
+  for (const flags of BACKEND_CANDIDATES) {
+    const instance = gpu.create(flags)
+    let adapter = null
+    try { adapter = await instance.requestAdapter() } catch { adapter = null }
+    if (!adapter) { try { gpu.destroy(instance) } catch {} ; continue }
+    const candidate = { instance, adapter, features: new Set(adapter.features ?? []) }
+    seen.push(candidate)
+    if (candidate.features.has('shader-f16')) { chosen = candidate; break }
+  }
+  if (!chosen) chosen = seen.shift() ?? null
+  if (!chosen) throw new Error('no WebGPU adapter (is a Vulkan ICD visible?)')
+  for (const other of seen) {
+    if (other !== chosen) { try { gpu.destroy(other.instance) } catch {} }
+  }
+  const { adapter, features } = chosen
   const f16 = features.has('shader-f16')
   const subgroups = features.has('subgroups')
   const requiredFeatures = []
