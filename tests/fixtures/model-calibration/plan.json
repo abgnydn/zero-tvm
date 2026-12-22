@@ -26,6 +26,18 @@
           "notes": "free fallback while workspace free quota permits"
         },
         {
+          "label": "free-savant-max",
+          "model": "opencode/subq-savant-1.4-free#max",
+          "price": { "input": 0, "output": 0, "cacheRead": 0 },
+          "notes": "known-working free fallback (E-014/E-015)"
+        },
+        {
+          "label": "free-lightning",
+          "model": "opencode/nemotron-3.5-lightning-free",
+          "price": { "input": 0, "output": 0, "cacheRead": 0 },
+          "notes": "known-working free fallback (E-014)"
+        },
+        {
           "label": "alt-muse-max",
           "model": "opencode-go/muse-ember-1.1#max",
           "price": { "input": 0.07, "output": 0.35, "cacheRead": 0.002 },
@@ -47,6 +59,12 @@
           "model": "opencode/subq-savant-1.4-free#max",
           "price": { "input": 0, "output": 0, "cacheRead": 0 },
           "notes": "free primary"
+        },
+        {
+          "label": "free-lightning",
+          "model": "opencode/nemotron-3.5-lightning-free",
+          "price": { "input": 0, "output": 0, "cacheRead": 0 },
+          "notes": "known-working free fallback (E-014)"
         },
         {
           "label": "go-flash-max",
@@ -78,6 +96,18 @@
           "notes": "free primary"
         },
         {
+          "label": "free-savant-max",
+          "model": "opencode/subq-savant-1.4-free#max",
+          "price": { "input": 0, "output": 0, "cacheRead": 0 },
+          "notes": "known-working free fallback (E-014/E-015)"
+        },
+        {
+          "label": "free-lightning",
+          "model": "opencode/nemotron-3.5-lightning-free",
+          "price": { "input": 0, "output": 0, "cacheRead": 0 },
+          "notes": "known-working free fallback (E-014)"
+        },
+        {
           "label": "go-flash-max",
           "model": "opencode-go/deepseek-v4.1-flash#max",
           "price": { "input": 0.15, "output": 0.6, "cacheRead": 0.003 },
@@ -105,6 +135,18 @@
           "model": "opencode/mimo-v2.6-flash-free",
           "price": { "input": 0, "output": 0, "cacheRead": 0 },
           "notes": "free primary"
+        },
+        {
+          "label": "free-savant-max",
+          "model": "opencode/subq-savant-1.4-free#max",
+          "price": { "input": 0, "output": 0, "cacheRead": 0 },
+          "notes": "known-working free fallback (E-014/E-015)"
+        },
+        {
+          "label": "free-lightning",
+          "model": "opencode/nemotron-3.5-lightning-free",
+          "price": { "input": 0, "output": 0, "cacheRead": 0 },
+          "notes": "known-working free fallback (E-014)"
         },
         {
           "label": "go-mimo",
@@ -136,6 +178,18 @@
           "notes": "free primary"
         },
         {
+          "label": "free-savant-max",
+          "model": "opencode/subq-savant-1.4-free#max",
+          "price": { "input": 0, "output": 0, "cacheRead": 0 },
+          "notes": "known-working free fallback (E-014/E-015)"
+        },
+        {
+          "label": "free-lightning",
+          "model": "opencode/nemotron-3.5-lightning-free",
+          "price": { "input": 0, "output": 0, "cacheRead": 0 },
+          "notes": "known-working free fallback (E-014)"
+        },
+        {
           "label": "go-hy4-high",
           "model": "opencode-go/hy4-flash#high",
           "price": { "input": 0.07, "output": 0.281, "cacheRead": 0.003 },
@@ -165,6 +219,12 @@
           "notes": "free primary"
         },
         {
+          "label": "free-savant-max",
+          "model": "opencode/subq-savant-1.4-free#max",
+          "price": { "input": 0, "output": 0, "cacheRead": 0 },
+          "notes": "known-working free fallback (E-014/E-015)"
+        },
+        {
           "label": "go-flash-high",
           "model": "opencode-go/deepseek-v4.1-flash#high",
           "price": { "input": 0.15, "output": 0.6, "cacheRead": 0.003 },
@@ -192,6 +252,18 @@
           "model": "opencode/nemotron-3.5-super-vl-free#low",
           "price": { "input": 0, "output": 0, "cacheRead": 0 },
           "notes": "free primary"
+        },
+        {
+          "label": "free-savant-max",
+          "model": "opencode/subq-savant-1.4-free#max",
+          "price": { "input": 0, "output": 0, "cacheRead": 0 },
+          "notes": "known-working free fallback (E-014/E-015)"
+        },
+        {
+          "label": "free-lightning",
+          "model": "opencode/nemotron-3.5-lightning-free",
+          "price": { "input": 0, "output": 0, "cacheRead": 0 },
+          "notes": "known-working free fallback (E-014)"
         },
         {
           "label": "go-flash-low",
