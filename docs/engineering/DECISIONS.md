@@ -223,3 +223,27 @@
   model+variant used for each dispatch remains recorded in the validation log /
   session notes. No payment method, subscription change, or balance top-up is
   authorized by this decision.
+
+## ADR-0013 — Daily model-fit review automation (guarded, online + local evidence)
+
+- **Date**: 2026-12-22
+- **Status**: Accepted
+- **Context**: The user asked whether online resources plus our own decisions
+  can update the best-fit model daily once to optimize routing. Roster choices
+  are currently heuristic + smoke-validated (ZTVM-015), and the catalog can
+  change (free models removed/paid, variants changed, new models).
+- **Decision**: Run one project-scoped OpenCode automation daily (cron
+  `0 9 * * *`, server local timezone by default) that follows
+  `MODEL_ROUTING_OPTIMIZER.md`: verify the authoritative `/api/provider` +
+  `/api/model` catalog for this repo, check primary sources and optional
+  leaderboards as weak evidence, read our validation/experiment/fallback logs,
+  run at most two tiny read-only probes if free quota permits, then update
+  `AGENT_ROUTING.md` / `.opencode/agents/*.md` only on clear evidence and log
+  every decision in `MODEL_ROUTING_LOG.md`. Local commits only; no payment,
+  subscription, or global config changes.
+- **Consequences**: Catalog breakage (missing model/variant, no-longer-free
+  primary) is fixed automatically with evidence; leaderboard hype alone cannot
+  churn the roster. The job uses the creating session's selected model, so it
+  is free or Go according to that session and free-first fallback rules apply.
+  Automations only fire while the OpenCode service is running; missed runs may
+  be late/skipped per the automation scheduler and are not fabricated as run.

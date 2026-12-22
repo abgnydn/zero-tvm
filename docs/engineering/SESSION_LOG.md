@@ -189,3 +189,18 @@ exercise a distinct free fallback model (ZTVM-009).
 - **Calibration backlog**: added ZTVM-015 (per-role model suitability
   calibration) after the user asked how a model is known to be best; current
   roster is heuristic role fit + one smoke task, not measured.
+
+## 2026-12-22 — Session 1, phase 8: daily model-fit review automation
+
+- **User request**: use online resources plus recorded decisions to update the
+  best-fit model once daily to optimize routing.
+- **Created**: `MODEL_ROUTING_OPTIMIZER.md` (guardrails: free-first, zero
+  payment changes, project isolation, local commits only, evidence thresholds,
+  max two tiny probes only if free quota permits) and `MODEL_ROUTING_LOG.md`
+  (dated decision log). Added ADR-0013 and README index entries.
+- **Scheduled**: OpenCode project automation `aut_29c354934001t5miCVhpzygIzA`
+  "ZeroTVM daily model-fit review", cron `0 9 * * *` in `Asia/Bangkok`, next
+  due `2026-12-23T09:00:00+07:00`, prompt action to the creating session
+  directing it to follow the playbook. Requires the OpenCode service running at
+  trigger time; missed runs are not back-filled as fabricated.
+- **First run**: expected 2026-12-23 09:00 +07; no model pin changes made now.

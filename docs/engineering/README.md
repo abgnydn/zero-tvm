@@ -15,6 +15,8 @@ tracked in the repository.
 | `DECISIONS.md` | Architecture/process decisions (ADRs) |
 | `EXPERIMENTS.md` | Measured experiments with exact commands and raw observations |
 | `SESSION_LOG.md` | Chronological log of autonomous sessions |
+| `MODEL_ROUTING_OPTIMIZER.md` | Playbook for the daily model-fit review automation |
+| `MODEL_ROUTING_LOG.md` | Dated decisions/output of the daily model-routing review |
 
 ## Non-negotiables
 
