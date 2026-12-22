@@ -17,9 +17,12 @@ Free fallbacks are tried while quota permits; fallback-provider models are
 used when free quota is exhausted, a free model is unavailable, or it is
 unsuitable. Read-only agents stay read-only.
 
-| Role | Free fallback 1 | Free fallback 2 | Fallback-provider model |
-| --- | --- | --- | --- |
-| (fill per role) | | | |
+| Role | Free fallback 1 | Free fallback 2 | Fallback-provider model | Fallback cost (in/out per 1M) |
+| --- | --- | --- | --- | --- |
+| (fill per role) | | | | |
+
+Prefer the lowest-cost fallback-plan model that meets the role's suitability
+bar; record catalog prices and re-check them in the daily review.
 
 ## Validation log
 

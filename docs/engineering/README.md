@@ -31,6 +31,8 @@ automations are project-scoped; adopt the kit per project (ADR-0014).
   role's `opencode-go/*` fallback on the active Go plan
   (ADR-0011/ADR-0012). Never enter payment details or start/upgrade a
   subscription, and never use paid per-token `opencode` provider models.
+  Pricing is a first-class factor: among Go candidates prefer the lowest-cost
+  model that meets the role's suitability bar (ADR-0017).
 - Project isolation. All project agent/model/routing/MCP/skill config lives
   under this repository (`opencode.jsonc`, `.opencode/`). The owner installed
   a global orchestrator profile at `~/.config/opencode` on 2026-12-22

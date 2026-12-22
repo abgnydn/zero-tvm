@@ -17,7 +17,10 @@ this repository. Follow it together with `CLAUDE.md` and `docs/VERIFICATION.md`.
   payment details, start or upgrade a subscription, or enable balance/paid
   usage beyond the existing Go plan, and never use paid per-token models on the
   `opencode` provider; if no permitted model is available, stop and report the
-  task blocked.
+  task blocked. Pricing is a first-class routing factor: among Go candidates
+  prefer the lowest-cost model that meets the role's suitability bar, and
+  record price tradeoffs when choosing a costlier one (pricing snapshot in
+  `AGENT_ROUTING.md`, ADR-0017).
 - Project isolation. Configuration is scoped to this repository
   (`opencode.jsonc`, `.opencode/`). The owner installed a global orchestrator
   profile at `~/.config/opencode` on 2026-12-22 (ADR-0016); autonomous sessions

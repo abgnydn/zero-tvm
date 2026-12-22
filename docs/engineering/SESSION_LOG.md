@@ -281,3 +281,28 @@ exercise a distinct free fallback model (ZTVM-009).
 - **Scope**: OpenCode automations remain project-scoped; no global automation
   was created. Kit docs still describe project-local adoption; global profile
   is machine config outside the repo.
+
+## 2026-12-22 — Session 1, phase 13: price-aware routing policy
+
+- **User request**: consider model pricing when judging the "best" model for
+  the orchestrator and fallbacks.
+- **Catalog snapshot** (live `/api/model` for this repo, USD per 1M in/out):
+  orchestrator pin `opencode-go/deepseek-v4.1-flash-fast#max` 0.30/1.20;
+  half-price same-family `opencode-go/deepseek-v4.1-flash#max` 0.15/0.60 (same
+  1M ctx/384k out); cheaper candidates `muse-ember-1.1#max` 0.07/0.35,
+  `claude-haiku-5-5#max` 0.10/0.50 (432k ctx), `qwen3.8-flash#xhigh` 0.15/0.47,
+  `glm-5.3-flash#max` 0.15/0.50; premium `deepseek-v4-pro#max` 0.66/1.98,
+  `qwen4-max#xhigh` 1.50/4.50, `glm-5.4#max` 1.40/4.40,
+  `kimi-k3.1-pro#max` 2/10. Specialist free primaries cost 0/0; Go fallbacks
+  chosen include hy4-flash 0.07/0.281, mimo-v2.6-flash 0.14/0.28,
+  deepseek-v4.1-flash 0.15/0.60.
+- **Changed**: `AGENT_ROUTING.md` pricing section + snapshot + price-aware
+  fallback rule; `MODEL_ROUTING_OPTIMIZER.md` and portable kit
+  `PLAYBOOK.md`/`ROUTING.md` price-aware guardrails, catalog cost capture, and
+  price tie-breaker; global `AGENTS.md` and global orchestrator prompt updated
+  with the same policy (owner-requested); ADR-0017 added. Orchestrator pin
+  left unchanged (owner-selected; half-price alternative documented for an
+  explicit decision).
+- **Verification**: prices read from live API; docs/global config only;
+  `npm run typecheck` exit 0; targeted scaffold tests run; no model pin
+  changed.

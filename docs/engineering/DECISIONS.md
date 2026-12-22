@@ -334,3 +334,38 @@
   and all six specialist agents; the config document reports `shell =
   C:\Windows\System32\cmd.exe`, `default_agent = orchestrator`, and the same
   model object. Global `AGENTS.md` was loaded live by the OpenCode service.
+
+## ADR-0017 — Price-aware model routing
+
+- **Date**: 2026-12-22
+- **Status**: Accepted
+- **Context**: After the orchestrator was pinned to
+  `opencode-go/deepseek-v4.1-flash-fast#max`, the owner noted that model
+  pricing must also be considered when choosing the "best" orchestrator and
+  fallbacks. The catalog exposes `cost.input`/`cost.output` and cache prices per
+  model (USD per 1M tokens).
+- **Decision**: Make pricing a first-class routing factor: free models first;
+  among Go models choose the lowest-cost model that meets the role's suitability
+  bar; require role-relevant evidence before moving to a costlier model; capture
+  catalog prices in every daily catalog snapshot and record price changes.
+  Record the observed 2026-12-22 snapshot in `AGENT_ROUTING.md`, including the
+  orchestrator pin (`deepseek-v4.1-flash-fast#max`: 0.30/1.20), the half-price
+  same-family alternative (`deepseek-v4.1-flash#max`: 0.15/0.60, same 1M context
+  and 384k output), cheaper 1M-context candidates (`muse-ember-1.1#max`:
+  0.07/0.35; `qwen3.8-flash#xhigh`: 0.15/0.47; `glm-5.3-flash#max`:
+  0.15/0.50; `claude-haiku-5-5#max`: 0.10/0.50 with smaller 432k context), and
+  premium candidates (`deepseek-v4-pro#max`: 0.66/1.98; `qwen4-max#xhigh`:
+  1.50/4.50; `glm-5.4#max`: 1.40/4.40; `kimi-k3.1-pro#max`: 2/10). Keep the
+  orchestrator pin unchanged for now: the owner selected it, and its latency
+  premium vs suitability tradeoff is unmeasured (ZTVM-015). Update the daily
+  optimizer playbook and the portable kit playbook/routing template with the
+  same price-aware rules, and note the policy in the global `AGENTS.md` and
+  orchestrator prompt.
+- **Consequences**: Routing decisions now have an explicit cost tie-breaker and
+  the daily review logs price deltas; no payment details, subscription change,
+  or per-token `opencode` provider spending is authorized. Switching the
+  orchestrator to a cheaper (e.g. `deepseek-v4.1-flash#max`) or costlier
+  candidate remains an explicit owner decision after calibration.
+- **Verification**: Catalog snapshot pulled from live `GET /api/model` for this
+  repo (prices/contexts recorded in `AGENT_ROUTING.md`); docs/global protocol
+  updates only, `npm run typecheck` exit 0; no model pin changed.

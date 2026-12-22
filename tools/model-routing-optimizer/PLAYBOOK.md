@@ -16,6 +16,11 @@ It is a **proposal-and-apply-when-clear** loop, not a leaderboard chaser.
 - Free-first: keep agent primaries on zero-cost models while a suitable free
   model exists. Free fallbacks are tried while quota permits; the fallback
   provider is for quota exhaustion, unavailability, or unsuitability.
+- Price-aware: read `cost.input`, `cost.output`, and cache prices from the
+  catalog for every roster/fallback model and candidate. Among fallback-plan
+  models prefer the lowest-cost option that meets the role's suitability bar;
+  do not move to a costlier model without role-relevant evidence, and record
+  price changes even when no pin changes.
 - Project isolation: edit only this project and approved temp workspace. Never
   edit global OpenCode config, global environment variables, OS settings, other
   projects, or system tools. Never push, deploy, publish, or force-push; local
@@ -45,6 +50,9 @@ It is a **proposal-and-apply-when-clear** loop, not a leaderboard chaser.
      primary and fallback model exists, is enabled/active, has the named
      variant, and that free models have `cost.input == 0` and
      `cost.output == 0`.
+   - Record catalog prices (`cost.input`, `cost.output`, cache read/write) for
+     fallback-plan models and candidates; compare against the routing doc's
+     pricing notes when present.
    - Record provider availability. A missing, disabled, no-longer-free model
      or lost variant is automatic-update evidence.
 3. **External signals (weak-to-moderate evidence)**
@@ -90,8 +98,15 @@ It is a **proposal-and-apply-when-clear** loop, not a leaderboard chaser.
   free/fallback model has strong authoritative role-relevant evidence **and**
   a micro-probe confirms basic suitability. Update only the affected role; keep
   the displaced model as a fallback where useful.
+- **Price tie-breaker**: if two models both clear the role's suitability bar
+  for evidence, prefer the lower catalog cost (input, output, cache); if a
+  costlier fallback-plan model is chosen for a quality/latency reason, record
+  the reason and price multiple in the log. A price change alone does not churn
+  a working incumbent, but a free model becoming paid is still a must-update
+  and large fallback-plan price changes must be recorded and reviewed.
 - **Do not update**: a leaderboard rank changed, a model is new/hyped without
   role-relevant evidence, or the only evidence is one noisy run. Record the
   candidate and leave the roster stable.
 - Keep fallback ordering sensible: suitable free models before fallback-plan
-  models; never silently switch to an unlisted paid model.
+  models; among fallback-plan models prefer the cheapest suitable option; never
+  silently switch to an unlisted paid model.

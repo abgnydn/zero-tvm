@@ -23,8 +23,11 @@ Operating rules:
    free model is unavailable, or it is unsuitable, fall back to the role's
    `opencode-go/*` model in `docs/engineering/AGENT_ROUTING.md` (existing Go
    plan). Never enter payment details, never start or upgrade a subscription,
-   and never use paid per-token models on the `opencode` provider. Record the
-   actual model and variant used for every delegated task.
+   and never use paid per-token models on the `opencode` provider. Consider
+   catalog pricing when choosing fallbacks: prefer the lowest-cost Go model
+   that meets the role's suitability bar (pricing snapshot in
+   `docs/engineering/AGENT_ROUTING.md`). Record the actual model and variant
+   used for every delegated task.
 3. Verify before you commit. A green check that does not exercise the changed
    behavior is not verification (see `docs/VERIFICATION.md`). Run the relevant
    typecheck, unit, and (when hardware allows) GPU gates yourself.

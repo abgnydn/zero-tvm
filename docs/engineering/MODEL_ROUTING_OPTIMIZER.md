@@ -22,9 +22,15 @@ It is a **proposal-and-apply-when-clear** loop, not a leaderboard chaser.
   subscription, never enable paid balance/usage. Use existing
   `opencode/*-free` models first, then existing `opencode-go/*` plan models.
   Never pin an agent primary to a paid per-token `opencode` provider model.
-- Free-first: keep every agent primary pinned to `opencode/*-free` while a
-  suitable free model exists. Free fallbacks are tried while quota permits;
-  `opencode-go/*` is the fallback, not the default.
+- Free-first: keep every specialist agent primary pinned to `opencode/*-free`
+  while a suitable free model exists. Free fallbacks are tried while quota
+  permits; `opencode-go/*` is the fallback, not the default. (The main
+  orchestrator is the owner-selected Go pin in ADR-0016/ADR-0017.)
+- Price-aware: read `cost.input`, `cost.output`, and cache prices from the
+  catalog for every roster/fallback model and candidate. Among Go models prefer
+  the lowest-cost option that meets the role's suitability bar; do not move a
+  role to a costlier model without role-relevant evidence, and record price
+  changes even when no pin changes.
 - Project isolation: edit only this repository and approved temp workspace.
   Never edit `~/.config/opencode`, global environment variables, OS settings,
   other repos, or system tools. Never push, deploy, publish, or force-push;
@@ -45,8 +51,11 @@ It is a **proposal-and-apply-when-clear** loop, not a leaderboard chaser.
      `GET /api/provider?location[directory]=<repo>` and
      `GET /api/model?location[directory]=<repo>`.
    - Verify every model in the roster table and fallback matrix exists,
-     is enabled/active, has the named variant, and that every primary and
-     free fallback has `cost.input == 0` and `cost.output == 0`.
+     is enabled/active, has the named variant, and that every specialist
+     primary and free fallback has `cost.input == 0` and `cost.output == 0`.
+   - Record catalog prices (`cost.input`, `cost.output`, cache read/write)
+     for the orchestrator pin, Go fallbacks, and any candidate models; compare
+     against the pricing snapshot in `AGENT_ROUTING.md`.
    - Record provider availability (`opencode`, `opencode-go`, `openai`).
    - If a free model disappeared, became paid, was disabled, or lost a
      variant, that is automatic-update evidence (see Decision rules).
@@ -100,9 +109,15 @@ It is a **proposal-and-apply-when-clear** loop, not a leaderboard chaser.
   free/Go model has strong authoritative role-relevant evidence **and** a
   micro-probe confirms basic suitability. Update the affected role only; keep
   the displaced model as a fallback where useful.
+- **Price tie-breaker**: if two models both clear the role's suitability bar
+  for evidence, prefer the lower catalog cost (input, output, cache); if a
+  costlier Go model is chosen for a quality/latency reason, record the reason
+  and its price multiple in the log. A price change alone does not churn a
+  working incumbent, but a free model becoming paid is still a must-update and
+  large Go price changes must be recorded and reviewed.
 - **Do not update**: a leaderboard rank changed, a model is new/hyped without
   role-relevant evidence, or the only evidence is one noisy run. Record the
   candidate in the log and leave the roster stable.
-- Keep fallback ordering sensible: suitable free models before Go models; keep
-  at least one working fallback per role; never silently switch to an unlisted
-  paid model.
+- Keep fallback ordering sensible: suitable free models before Go models; among
+  Go fallbacks prefer the cheapest suitable model; keep at least one working
+  fallback per role; never silently switch to an unlisted paid model.

@@ -1,8 +1,9 @@
 # Agent routing and model roster
 
-All models below are verified zero-cost in the OpenCode model catalog at setup
-time (`cost.input = 0` and `cost.output = 0`) and remain the pins in every agent
-config and in the autonomous fallback matrix. Note the precise scope: the
+All specialist primary models below are verified zero-cost in the OpenCode
+model catalog at setup time (`cost.input = 0` and `cost.output = 0`) and remain
+the pins in every specialist agent config and in the autonomous fallback
+matrix. The main orchestrator is the owner-selected Go model noted below; the
 `opencode` provider itself also lists paid models and OpenCode V2 has no
 model-level policy action, so zero-cost inside the repo rests on agent config
 pins plus protocol (audited in `DECISIONS.md` ADR-0002). The project policy
@@ -34,6 +35,38 @@ agent (`orchestrator`) and default model (object form:
 `opencode-go/deepseek-v4.1-flash-fast` with `#max` variant). The same default
 and global agent roster are installed in `~/.config/opencode` for all projects
 (ADR-0016).
+
+## Pricing (catalog snapshot 2026-12-22)
+
+Costs are from `GET /api/model` (`cost`, USD per 1M tokens, input / output) for
+provider `opencode-go`; free models are 0 / 0. Pricing is a first-class routing
+factor: use free models first; among Go models pick the lowest-cost model that
+meets the role's suitability bar; do not escalate to a costlier model without
+role-relevant evidence (ZTVM-015 calibration). Re-check `cost` in every daily
+catalog snapshot and log changes; a free model becoming paid is automatic-update
+evidence.
+
+| Role / candidate | Model | In / out | Context / out max | Notes |
+| --- | --- | --- | --- | --- |
+| orchestrator (current pin) | `opencode-go/deepseek-v4.1-flash-fast#max` | 0.30 / 1.20 | 1M / 384k | Fast premium; cache read 0.006 |
+| orchestrator (half-price same family) | `opencode-go/deepseek-v4.1-flash#max` | 0.15 / 0.60 | 1M / 384k | Same variants low/high/max; latency tradeoff unmeasured |
+| orchestrator (budget candidate) | `opencode-go/muse-ember-1.1#max` | 0.07 / 0.35 | 1.05M / 270k | Cheapest 1M-ctx candidate; role suitability unmeasured |
+| orchestrator (budget candidate) | `opencode-go/claude-haiku-5-5#max` | 0.10 / 0.50 | 432k / 128k | Smaller context window |
+| orchestrator (budget candidate) | `opencode-go/qwen3.8-flash#xhigh` | 0.15 / 0.47 | 1M / 131k | Cache write 0.20 |
+| orchestrator (premium candidate) | `opencode-go/deepseek-v4-pro#max` | 0.66 / 1.98 | 1M / 384k | 2.2x / 1.65x current price |
+| orchestrator (premium candidate) | `opencode-go/qwen4-max#xhigh` | 1.50 / 4.50 | 1M / 262k | 5x / 3.75x current price |
+| orchestrator (premium candidate) | `opencode-go/glm-5.4#max` | 1.40 / 4.40 | 1M / 131k | 4.7x / 3.7x current price |
+| architect | `opencode/subq-savant-1.4-free#max` (Go fallback `opencode-go/deepseek-v4.1-flash#max`) | 0 / 0 (0.15 / 0.60) | 4.19M / 4.19M | Free primary |
+| gpu-engineer | `opencode/deepseek-v4.1-flash-free#max` (Go fallback `opencode-go/deepseek-v4.1-flash#max`) | 0 / 0 (0.15 / 0.60) | 200k / 32k | Free primary |
+| software-engineer | `opencode/mimo-v2.6-flash-free` (Go fallback `opencode-go/mimo-v2.6-flash`) | 0 / 0 (0.14 / 0.28) | 200k / 32k (1.05M / 131k) | Cheap Go fallback |
+| reviewer | `opencode/hy4-flash-free#high` (Go fallback `opencode-go/hy4-flash#high`) | 0 / 0 (0.07 / 0.281) | 1.05M / 65k | Cheapest Go fallback; read-only |
+| qa-engineer | `opencode/nemotron-3.5-lightning-free` (Go fallback `opencode-go/deepseek-v4.1-flash#high`, alt `opencode-go/mimo-v2.6-flash`) | 0 / 0 (0.15 / 0.60) | 262k / 262k | Free primary |
+| researcher | `opencode/nemotron-3.5-super-vl-free#low` (Go fallback `opencode-go/deepseek-v4.1-flash#low`, alt `opencode-go/qwen3.8-flash#low`) | 0 / 0 (0.15 / 0.60) | 1.05M / 131k | Free primary; read-only |
+
+Free fallbacks (orchestrator/architect `opencode/muse-ember-1.1-free#max`,
+`opencode/deepseek-v4.1-flash-free#max`, and the rest in the matrix) all cost
+0 / 0 while quota permits. The orchestrator pin is owner-selected; switching it
+to a cheaper or heavier candidate requires an explicit decision (ADR-0017).
 
 ## Verified free catalog (observed 2026-12-22)
 
@@ -75,7 +108,9 @@ unsuitable for the task, try the free fallback(s) while free quota permits,
 then re-dispatch the same task to the role's `opencode-go/*` fallback on the
 existing Go plan (ADR-0012). Record the actual model+variant for every attempt.
 Free models are preferred whenever the workspace free quota is available and
-the model is suitable; Go models are the fallback, not the default.
+the model is suitable; Go models are the fallback, not the default. When
+choosing among Go fallbacks, compare the pricing snapshot above and prefer the
+lowest-cost model that meets the role's suitability bar.
 
 | Role failure | Free fallback 1 (quota permitting) | Free fallback 2 (quota permitting) | OpenCode Go fallback (free quota exhausted/unavailable/unsuitable) |
 | --- | --- | --- | --- |
