@@ -39,7 +39,7 @@
 // This is the cheap always-runnable half.
 
 import { describe, expect, it } from 'vitest'
-import { SHIPPED_MODELS, specForParam, paramForSpec, modelBranding, quantLabel, opfsDirFor, kvBytesPerTokenShown } from '../../src/zero-tvm/model-registry.ts'
+import { SHIPPED_MODELS, specForParam, paramForSpec, specWithCtx, modelBranding, quantLabel, opfsDirFor, kvBytesPerTokenShown } from '../../src/zero-tvm/model-registry.ts'
 import { PHI3 } from '../../src/compiler/model-spec.ts'
 
 /** Chat templates a renderer actually branches on. `toolDialectFor` defaults to
@@ -101,6 +101,15 @@ describe.each(entries)('?model=$label', ({ param, spec }) => {
     // the one above, a host serves one checkpoint while its links boot
     // another — silently, on someone else's machine.
     expect(paramForSpec(spec)).toBe(param)
+  })
+
+  it('resolves a ?ctx=-resized spec (same id, new object)', () => {
+    // `?ctx=` rebuilds the spec through specWithCtx -> makeModelSpec, which
+    // returns a NEW object carrying the same id. Matching the registry by
+    // object identity made share.ts throw on every explicit ?ctx= host after
+    // weights had already booted (and made every ctx link un-hostable).
+    const resized = specWithCtx(spec, spec.pageSize)
+    expect(paramForSpec(resized)).toBe(param)
   })
 
   it('has its OWN branding, not the Phi-3 fallback', () => {

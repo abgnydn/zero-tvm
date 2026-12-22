@@ -91,9 +91,14 @@ export function specForParam(model: string | null): ModelSpec {
  *  or the next hop boots whatever the default is that month instead of the
  *  model actually running here. */
 export function paramForSpec(spec: ModelSpec): string {
-  const hit = SHIPPED_MODELS.find((m) => m.spec === spec)
-  if (!hit) throw new Error(`paramForSpec: unshipped spec ${spec.id}`)
-  return hit.param
+  // Match by id, not object identity: `specWithCtx` rebuilds the spec through
+  // makeModelSpec (a fresh object carrying the same id), and ?ctx= does that
+  // on every hosting surface. An identity match rejected every ctx-resized
+  // spec AFTER weights had booted (share.ts: paramForSpec in hostRoom).
+  // Ids are unique across SHIPPED_MODELS (registry-disposition.test.ts pins it).
+  const hits = SHIPPED_MODELS.filter((m) => m.spec.id === spec.id)
+  if (hits.length !== 1) throw new Error(`paramForSpec: ${hits.length === 0 ? 'unshipped' : 'ambiguous'} spec ${spec.id}`)
+  return hits[0].param
 }
 
 /**
