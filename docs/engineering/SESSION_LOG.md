@@ -241,3 +241,13 @@ exercise a distinct free fallback model (ZTVM-009).
   are historical; live agent prompts rely on AGENT_PROTOCOL. Read-only agent
   git permission probe under cmd not yet re-run (patterns match unquoted full
   path by inspection).
+
+## 2026-12-22 — Session 1, phase 11: optional Windows shell guidance in portable kit
+
+- Added `WINDOWS_SHELL.md` (cmd.exe rationale, project-scoped config, cmd
+  syntax/no-quote caveats, verification checklist) and
+  `cmd.shell.example.jsonc` to `tools/model-routing-optimizer/`.
+- `scaffold.mjs` now copies both into the target's `docs/model-routing/`;
+  `README.md` adoption steps mention merging the snippet into the target
+  project's `opencode.jsonc` only (never global). Test updated and passing 4/4;
+  `npm run typecheck` exit 0.

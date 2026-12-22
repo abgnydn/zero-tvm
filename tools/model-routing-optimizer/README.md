@@ -20,6 +20,8 @@ project opts in with its own project-scoped automation.
 | `PLAYBOOK.md` | Generic daily review procedure, guardrails, and decision thresholds |
 | `ROUTING.md` | Starter routing/roster/fallback/validation doc for the target project |
 | `LOG.md` | Starter dated decision log |
+| `WINDOWS_SHELL.md` | Optional Windows cmd.exe shell switch guidance and caveats (project-scoped) |
+| `cmd.shell.example.jsonc` | Optional `"shell"` snippet to merge into the target project's `opencode.jsonc` |
 | `config.example.json` | Project-local configuration (paths, providers, schedule, sources) |
 | `scaffold.mjs` | Copies the kit into a target project's `docs/model-routing/` with placeholders filled |
 
@@ -48,6 +50,10 @@ to overwrite existing files unless `--force` is given. After scaffolding:
    review discover agents from `.opencode/agents/*.md` and update it).
 3. Keep the automation prompt free-first: free models first, fallback provider
    only when free quota is exhausted, unavailable, or unsuitable.
+4. Optional on Windows: if the target's commands are cmd-compatible, merge
+   `docs/model-routing/cmd.shell.example.jsonc` into that project's
+   `opencode.jsonc` after reading `docs/model-routing/WINDOWS_SHELL.md` (it cuts
+   shell startup ~6x; keep it project-scoped and never edit global config).
 
 ## Baseline run in the target project
 

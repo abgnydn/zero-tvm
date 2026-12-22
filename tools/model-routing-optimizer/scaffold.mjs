@@ -84,6 +84,8 @@ const files = [
   { from: 'PLAYBOOK.md', to: 'OPTIMIZER.md', text: true },
   { from: 'ROUTING.md', to: 'ROUTING.md', text: true },
   { from: 'LOG.md', to: 'LOG.md', text: false },
+  { from: 'WINDOWS_SHELL.md', to: 'WINDOWS_SHELL.md', text: true },
+  { from: 'cmd.shell.example.jsonc', to: 'cmd.shell.example.jsonc', text: false },
   { from: 'config.example.json', to: 'config.json', json: true },
 ]
 
