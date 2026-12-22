@@ -468,3 +468,28 @@ exercise a distinct free fallback model (ZTVM-009).
   should be avoided. Recorded in `AGENT_ROUTING.md` pricing section and
   `MODEL_ROUTING_LOG.md`; awaiting owner choice between existing Go routing and
   an explicit policy/billing change.
+
+## 2026-12-22 — Session 1, phase 20: Console audit "anthropic vendor settings" traced and prevented
+
+- **Owner question**: Console audit showed `Created anthropic Vendor settings`
+  at Dec 22, 2026, 13:44:32 GMT+7, `Changed by System`, `Source System`,
+  `Event 20285469`; owner asked whether the agent created it.
+- **Trace**: yes, indirectly, as a side effect of the ZTVM-015 calibration run
+  `2026-12-22T06-44-01-432Z`. The only Anthropic-family request was
+  `orchestrator / alt-haiku-max` (`opencode-go/claude-haiku-5-5#max`, provider
+  package `@opencode/ai/providers/anthropic`), whose transcript first event is
+  06:44:33.608Z = 13:44:33.608 GMT+7 and which timed out after 300s
+  (cache read 320,132 / cache write 75,878 / output 3,761 tokens). The other
+  orchestrator candidates (deepseek-v4.1-flash, free deepseek, muse-ember-1.1)
+  completed before 06:44:30Z. No manual vendor-settings edit, API key, payment
+  data, or billing action was performed by the agent; OpenCode Console logged
+  the record as System-created when the Anthropic model was first invoked.
+- **Prevention**: removed `alt-haiku-max` from the default calibration plan and
+  replaced it with `alt-qwen38-xhigh` (`opencode-go/qwen3.8-flash#xhigh`, 0.15/
+  0.47, allowance $30, cache write 0.20); documented in `plan.json` notes and
+  `MODEL_CALIBRATION.md`. Historical E-014 results still record the Haiku
+  timeout. The existing Console audit record itself is workspace metadata
+  outside the repo and was not modified by the agent (no Console access).
+- **Verification**: `node scripts/model-calibration.mjs --list` shows the
+  replacement candidate and still validates the plan; calibration unit tests /
+  typecheck rerun (see final gates).

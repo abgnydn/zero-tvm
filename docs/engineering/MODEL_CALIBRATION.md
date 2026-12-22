@@ -139,3 +139,11 @@ errors, 1 Go timeout (`claude-haiku-5-5#max` orchestrator, 300s).
 - Open fixture ambiguity: the gpu-engineer task accepts either the host or
   shader fix; models disagree on which side is authoritative. A later round
   should name the authoritative side if that distinction is scored.
+- **Default plan avoids Anthropic-family candidates**: `alt-haiku-max`
+  (`opencode-go/claude-haiku-5-5#max`) was removed and replaced by
+  `alt-qwen38-xhigh` (`opencode-go/qwen3.8-flash#xhigh`). Besides timing out,
+  invoking that Anthropic-family model caused OpenCode Console to auto-create
+  an `anthropic` vendor-settings audit entry (Changed by System, 2026-12-22
+  13:44:32 GMT+7; model request started 13:44:33 GMT+7). No keys, payment, or
+  manual vendor settings were entered; the slot is now a non-Anthropic Go
+  candidate.
