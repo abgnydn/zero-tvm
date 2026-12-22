@@ -609,7 +609,7 @@ footer li a:hover { color: var(--accent); }
 /* ENTER. */
 #models .cs-enter { grid-area: enter; display: flex; justify-content: center; padding: 4px 0 2px; z-index: 1; }
 #models .cs-enter .mb-cta {
-  min-width: 340px; text-align: center; letter-spacing: 0.14em; text-transform: uppercase;
+  min-width: min(340px, 100%); text-align: center; letter-spacing: 0.14em; text-transform: uppercase;
   font-weight: 700; font-size: var(--step-0); padding: 0.95rem 1.4rem;
   border-radius: 4px; position: relative; overflow: hidden;
   color: #0b0d10;
@@ -679,8 +679,11 @@ footer li a:hover { color: var(--accent); }
   .cs-fog i, .cs-dust, #models .mb-pedestal::after { animation: none !important; }
 }
 
-/* Phones: stage first, roster as a strip, sheet, enter. */
-@media (max-width: 900px) {
+/* Phones and tablets: stage first, roster as a strip, sheet, enter.
+   The breakpoint is 1120px, not 900px: at 1024px the three desktop columns
+   left the stage 124px wide and the 340px ENTER slab overlapped the roster,
+   because the side columns take 430 + 340px before the middle gets a pixel. */
+@media (max-width: 1120px) {
   #models .cs-root {
     grid-template-columns: 1fr;
     /* The two verbs follow the character directly. They used to sit fifth,
@@ -983,7 +986,7 @@ footer li a:hover { color: var(--accent); }
 @media (prefers-reduced-motion: reduce) {
   .cs-backring, .cs-splash-ring { animation: none; }
 }
-@media (max-width: 900px) {
+@media (max-width: 1120px) {
   .cs-col { display: none; }
   .cs-spires { height: 26vh; opacity: 0.6; }
   .cs-backring { width: min(78vw, 380px); top: 40%; }
@@ -1026,7 +1029,7 @@ footer li a:hover { color: var(--accent); }
 #models .mb-stats dt { padding-right: 12px; }
 /* Chips wrap on the same 8px rhythm. */
 #models .mb-variants, #models .mb-modes { gap: 8px; }
-@media (max-width: 900px) {
+@media (max-width: 1120px) {
   /* This block re-declares .cs-root AFTER the stacking query at the top of the
      file, so its three desktop columns won a specificity tie and pinned every
      stacked row to 280px on a phone — the roster then wrapped its 168px cards
@@ -1039,6 +1042,27 @@ footer li a:hover { color: var(--accent); }
   #models .cs-enter { grid-column: 1; justify-self: stretch; }
   #models .mb-info { padding-top: 0; }
   #models .mb-roster { margin-top: 0; }
+}
+
+/* Laptop widths 1121–1439: the side columns used to take their 430 + 340px
+   maximum before the stage column got anything, leaving the title wrapped and
+   the stage 360px wide at 1280. Size the rails with the viewport instead, keep
+   the middle column >= 420px, and never wrap the nameplate on desktop. */
+@media (min-width: 1121px) and (max-width: 1439px) {
+  #models .cs-root {
+    grid-template-columns: minmax(300px, min(400px, 29vw)) minmax(0, 1fr) minmax(250px, min(320px, 24vw));
+    gap: 8px 16px;
+    padding-left: max(20px, 2.5vw);
+    padding-right: max(20px, 2.5vw);
+  }
+  #models .cs-corner-l { left: max(20px, 2.5vw); }
+  #models .cs-corner-r { right: max(20px, 2.5vw); }
+}
+@media (min-width: 1121px) {
+  #models .mb-name {
+    white-space: nowrap;
+    font-size: clamp(1.75rem, 2.7vw, 2.75rem);
+  }
 }
 
 /* ══ ROUND 15: THE PARTY READS AS CLASSES ══ */
@@ -1788,7 +1812,7 @@ footer li a:hover { color: var(--accent); }
   text-underline-offset: 3px; text-decoration-color: #ffffff30;
 }
 #models .cs-verbs-split-btn:hover { text-decoration-color: currentColor; }
-@media (max-width: 900px) {
+@media (max-width: 1120px) {
   #models .cs-verbs { flex-direction: column; }
   #models .cs-verbs .mb-cta, #models .cs-verbs .btn-room { width: 100%; }
 }
@@ -1803,11 +1827,12 @@ footer li a:hover { color: var(--accent); }
    chamber to the viewport (the nav is sticky IN FLOW, 60px + border) and let
    the panel that grew scroll inside it. Same height, same reason.
 
-   Column layout ONLY. Under 900px the scene is a single stack — plate, stage,
-   roster, sheet, enter — with no flexible cell to give the leftover height to,
-   and pinning it there crushed every row into the same 800px (caught in the
-   browser, at 390x844). The phone scrolls the page, as it already did. */
-@media (min-width: 901px) {
+   Column layout ONLY. At or under 1120px the scene is a single stack — plate,
+   stage, roster, sheet, enter — with no flexible cell to give the leftover
+   height to, and pinning it there crushed every row into the same 800px
+   (caught in the browser, at 390x844). The phone scrolls the page, as it
+   already did. */
+@media (min-width: 1121px) {
   /* The scene is one screen. The roster already scrolled inside itself, but
      the sheet did not — so on a character with many rows (the 35B carries
      variants, stats, abilities, context AND a memory build) the left column
@@ -2024,4 +2049,48 @@ footer li a:hover { color: var(--accent); }
      (CSS.supports false), which left the mirror pass running — on phones and
      in chat mode (line ~1367) alike. */
   #models .mb-mascot { -webkit-box-reflect: initial; }
+}
+
+/* Touch targets: the measured phone controls were 21px-tall text links and
+   27px-tall variant chips. Grow the hit areas on coarse pointers without
+   changing the visual type scale. */
+@media (hover: none) and (pointer: coarse) {
+  .nav a { display: inline-flex; align-items: center; min-height: 40px; }
+  .nav-links a { padding-left: 6px; padding-right: 6px; }
+  /* Footer links are real navigation, but they rendered 15px tall on phones
+     (11 remaining sub-40px targets in the audit). Give them the same floor;
+     horizontal padding widens short words ("Chat", "Docs") past 40px, and the
+     negative margin keeps the text aligned with the column heading. */
+  footer a {
+    display: inline-flex; align-items: center; min-height: 40px;
+    padding: 0 8px; margin-left: -8px;
+  }
+  #models .mb-variant {
+    display: inline-flex; align-items: center;
+    min-height: 40px; padding-top: 4px; padding-bottom: 4px;
+  }
+  #models .cs-verbs-split-btn {
+    display: inline-flex; align-items: center; min-height: 40px; padding: 6px 4px;
+  }
+  #models .mb-cta-room {
+    display: inline-flex; align-items: center; min-height: 40px; padding: 8px 12px;
+  }
+  #models .mb-arrow { min-width: 40px; min-height: 44px; }
+  #models .cs-chat-tool { min-height: 40px; }
+}
+
+/* Short landscape phones: shrink the character and drop the lore line so the
+   plate, mascot and verbs sit closer to one screen instead of pushing the
+   actions far below the fold. */
+@media (max-width: 1120px) and (max-height: 500px) and (orientation: landscape) {
+  #models .cs-root {
+    --cs-char-h: min(21dvh, 120px); gap: 4px;
+    /* The nav is sticky IN FLOW (60px + border), so .cs-root already starts
+       below it. calc(var(--nav-h) + 2px) added a second nav-height of dead
+       space; on a 375px-tall landscape phone that put the ENTER slab ~7px
+       below the fold. */
+    padding-top: 4px;
+  }
+  #models .cs-lore { display: none; }
+  #models .mb-plate { padding-bottom: 2px; }
 }

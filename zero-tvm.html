@@ -43,6 +43,7 @@
     /* ─────────── Layout ─────────── */
     .app {
       display: grid;
+      grid-template-columns: minmax(0, 1fr);
       grid-template-rows: auto 1fr auto;
       height: 100vh;
       max-height: 100dvh;
@@ -86,7 +87,7 @@
     .model-switch[aria-expanded="true"] .chev { opacity: 1; transform: rotate(180deg); }
     .model-menu {
       position: absolute; top: calc(100% + 8px); left: 0; z-index: 60;
-      min-width: 258px; padding: 5px;
+      min-width: min(258px, calc(100vw - 24px)); max-width: calc(100vw - 24px); padding: 5px;
       background: #14161b; border: 1px solid #2a2e37; border-radius: 10px;
       box-shadow: 0 12px 32px rgba(0,0,0,.55);
     }
@@ -119,7 +120,7 @@
     .header-btn.active { color: var(--accent); border-color: var(--accent); }
     .samp-menu {
       position: absolute; top: calc(100% + 6px); right: 0; z-index: 40;
-      width: 300px; padding: 12px; display: flex; flex-direction: column; gap: 12px;
+      width: min(300px, calc(100vw - 24px)); padding: 12px; display: flex; flex-direction: column; gap: 12px;
       background: var(--panel); border: 1px solid var(--border-2); border-radius: 10px;
       box-shadow: 0 12px 32px rgba(0,0,0,.35); font-size: 12px;
     }
@@ -557,6 +558,42 @@
       #badge-text { display: none; }
       .model-info h1 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 42vw; }
       .stats { display: none; }
+      /* The implicit grid column was max-content, so a 444px header/composer
+         min-content made the whole app 444px inside a 390px viewport (body
+         overflow-x hidden clipped the right-hand controls). Constrain the
+         column, let the model block shrink, and give every header control a
+         40px touch target. */
+      .app-header {
+        gap: 0.4rem; padding: 0.5rem 0.6rem;
+        backdrop-filter: none; -webkit-backdrop-filter: none; background: var(--bg);
+      }
+      .model-info { flex: 1 1 auto; min-width: 0; }
+      .model-switch { max-width: 100%; min-height: 40px; }
+      .header-spacer { display: none; }
+      .back-link { width: 40px; height: 40px; flex: none; }
+      .header-btn {
+        flex: none; min-width: 40px; min-height: 40px;
+        justify-content: center; padding: 6px;
+      }
+      .badge { flex: none; }
+      .dm-change {
+        display: inline-flex; align-items: center; min-height: 40px; padding: 6px 0;
+      }
+    }
+
+    /* Touch pointers, tablets included: the 640px query above is layout, and
+       at 768px the same header controls still measured 15–29px tall. Grow
+       hit areas to 40px without collapsing the labels. */
+    @media (hover: none) and (pointer: coarse) {
+      .back-link { width: 40px; height: 40px; flex: none; }
+      .model-switch { min-height: 40px; }
+      .header-btn {
+        min-width: 40px; min-height: 40px;
+        justify-content: center; padding: 6px 8px;
+      }
+      .dm-change { display: inline-flex; align-items: center; min-height: 40px; padding: 6px 0; }
+      .dialog-models .dm-chip { min-height: 40px; justify-content: center; }
+      .dialog-btn, .samp-btn { min-height: 40px; }
     }
   </style>
 </head>

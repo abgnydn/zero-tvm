@@ -1001,11 +1001,20 @@ function render(): void {
     for (const d of root.querySelectorAll<HTMLElement>('.mb-dot')) {
       const on = Number(d.dataset.i) === gi
       d.setAttribute('aria-selected', String(on))
-      // The rail scrolls, so the arrows could walk the stage onto a character
-      // whose card was below the fold — the roster then showed no selection at
-      // all and the model on stage looked like one the roster did not carry.
-      // 'nearest' scrolls only when the card is actually out of view.
-      if (on) d.scrollIntoView({ block: 'nearest' })
+      // Keep the selected card visible INSIDE the roster rail only. The old
+      // d.scrollIntoView({ block: 'nearest' }) also scrolled the WINDOW on a
+      // short viewport (phone landscape): the page loaded scrolled past the
+      // nameplate and character to reach the selected roster card.
+      if (on) {
+        const rail = d.closest<HTMLElement>('.mb-roster')
+        if (rail) {
+          const dr = d.getBoundingClientRect(), rr = rail.getBoundingClientRect()
+          if (dr.left < rr.left) rail.scrollLeft -= rr.left - dr.left
+          else if (dr.right > rr.right) rail.scrollLeft += dr.right - rr.right
+          if (dr.top < rr.top) rail.scrollTop -= rr.top - dr.top
+          else if (dr.bottom > rr.bottom) rail.scrollTop += dr.bottom - rr.bottom
+        }
+      }
       // ANY variant counts: the user who downloaded the 3-bit 35B has the
       // group ready even though variants[0] is the 4-bit — keying the badge
       // to variants[0] alone hid exactly the downloads worth showing.

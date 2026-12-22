@@ -135,7 +135,7 @@ export async function stopHarness(): Promise<void> {
   viteProc = null
 }
 
-export async function newPage(path: string): Promise<Page> {
+export async function newPage(path: string, opts: { waitForGate?: boolean } = {}): Promise<Page> {
   if (!browser) throw new Error('harness not started')
   const page = await browser.newPage()
   // Surface page-side errors so a crash inside the engine isn't silently
@@ -155,6 +155,7 @@ export async function newPage(path: string): Promise<Page> {
     if (process.env.ZTVM_PAGE_LOG === '1' || t.startsWith('[T]')) console.log(`[page] ${t}`)
   })
   await page.goto(`${BASE}${path}`, { waitUntil: 'domcontentloaded', timeout: 30_000 })
+  if (opts.waitForGate === false) return page
   // The download gate's #start-btn appears either statically (compiler-chat,
   // validate) or injected by chat.ts after the SW + OPFS-sentinel probe.
   // When OPFS already has the weight manifest (returning visitor / cache-shared
