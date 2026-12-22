@@ -172,3 +172,20 @@ exercise a distinct free fallback model (ZTVM-009).
 - **Still open under ZTVM-013**: GPU-backed buffer destroy semantics not run
   (fake device only); lazy readback/rewind buffers covered by construction, not
   individually asserted; no mutation-gate entry.
+
+## 2026-12-22 — Session 1, phase 7: real Go fallback verified; calibration item added
+
+- **Fallback exercise**: reviewer free attempt (`opencode/hy4-flash-free#high`,
+  child session `ses_d63d071baffe753JZn11KUvhyJ`) errored with the free-quota
+  message; re-dispatched the same child session with
+  `opencode-go/hy4-flash#high` per ADR-0012 → PASS, no blocking defect on
+  ZTVM-013 (`6cb18bd`) / routing docs (`5516be1`). Recorded in AGENT_ROUTING
+  validation log and EXPERIMENTS E-013; ZTVM-009 notes the Go half exercised,
+  free-fallback half pending quota.
+- **Orchestrator alignment**: commit `2e87504` updates
+  `.opencode/agents/orchestrator.md` rules 2/6 and the protocol/routing notes
+  to free-first then role-specific Go fallback via the subagent `model`
+  override.
+- **Calibration backlog**: added ZTVM-015 (per-role model suitability
+  calibration) after the user asked how a model is known to be best; current
+  roster is heuristic role fit + one smoke task, not measured.

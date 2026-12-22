@@ -223,8 +223,12 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
   issue #7602. One real provider failure occurred: software-engineer
   `mimo-v2.6-flash-free` hit "OpenCode Go is active. Switch to an OpenCode Go
   model to keep going." after writing its patch; paid model was NOT selected,
-  and the orchestrator took over verification/commit. A distinct fallback
-  MODEL dispatch is still unexercised).
+  and the orchestrator took over verification/commit. On 2026-12-22 the
+  free-first → OpenCode Go fallback was exercised for real: reviewer's free
+  attempt errored with the quota message, and the same child session was
+  re-dispatched with `opencode-go/hy4-flash#high` and returned PASS — see
+  `EXPERIMENTS.md` E-013. The free-fallback half of the acceptance criteria
+  remains pending while the workspace free quota is exhausted).
 - **Remaining uncertainty**: Whether a thin project-local `opencode run`
   wrapper with ordered free models is worth adding; whether the third-party
   plugin is compatible with 2.6.6 and safe.
@@ -393,3 +397,33 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
 - **Remaining uncertainty**: Real qwen36/qwen36q3 boot tuning output is UNRUN
   (no weights); the timing effect of the old wrong-shape probe on real
   hardware is unmeasured.
+
+## ZTVM-015 — Per-role model suitability calibration
+
+- **Priority**: P2
+- **Evidence**: User question 2026-12-22 ("how do you know if that model is the
+  best for it"). Validation log records one smoke task per agent; no paired
+  comparison against alternative free or Go models; roster/fallback choice is
+  heuristic role fit, not measured suitability.
+- **Affected modules**: `docs/engineering/AGENT_ROUTING.md`,
+  `docs/engineering/EXPERIMENTS.md`, optional calibration script/harness.
+- **Dependencies**: Free quota for free candidates; existing Go plan for Go
+  candidates; deterministic task fixtures.
+- **Expected benefit**: Replace heuristic roster/fallback choices with measured
+  per-role winners; detect regressions and catalog changes; justify "best"
+  claims with evidence.
+- **Acceptance criteria**: Fixed per-role task suite with objective checks and
+  rubric (correctness, verification discipline, scope/permission compliance,
+  false positives/misses, efficiency); paired runs across primary + at least
+  two alternatives (free first, Go when quota exhausted); scores recorded in
+  `EXPERIMENTS.md`; roster/fallback updated from results; limitations
+  (sample size, variance, model updates) documented.
+- **Verification commands**: Run the calibration harness (to be written) on
+  the same repo snapshot; compare pass/fail and rubric scores; record actual
+  model+variant per run.
+- **Hardware requirements**: None for text/code tasks; GPU tasks only where
+  the suite includes them and local hardware allows.
+- **Status**: `open` (proposed from user question 2026-12-22; no calibration
+  runs yet).
+- **Remaining uncertainty**: Statistical power with small samples; free-quota
+  limits on trial count; whether model outputs drift across catalog updates.

@@ -144,6 +144,28 @@ for this session live in the temp workspace
   without user-provided existing credentials (and Kaggle remains unverified for
   WebGPU); local Intel Vulkan + CI lavapipe remain the verified surfaces.
 
+## E-013 — Real free-first → OpenCode Go fallback dispatch (2026-12-22)
+
+- **Free attempt**: subagent `reviewer` with pinned primary
+  `opencode/hy4-flash-free#high`, child session
+  `ses_d63d071baffe753JZn11KUvhyJ`, task: read-only review of commits `6cb18bd`
+  and `5516be1` → background result `state: error`, message "OpenCode Go is
+  active. Switch to an OpenCode Go model to keep going." No work produced.
+- **Go fallback**: re-dispatched the same child session with `model:
+  opencode-go/hy4-flash#high` (reviewer row of the AGENT_ROUTING fallback
+  matrix) → completed **PASS**, no blocking defect. Reviewer verified
+  `ownedBuffers` tracking, caller-owned KV/weights bypassing tracked allocators,
+  guarded methods incl. `readMoeTrace`, and the four test invariants. Its
+  limitations: `git show` was denied by the read-only shell allow-list (so it
+  reviewed the post-commit working tree, not a byte diff), and tests were not
+  executed (read-only role).
+- **Implication**: the free-first fallback mechanism works operationally
+  without a native fallback chain; free quota exhaustion produces the
+  documented error; a Go fallback model can be selected on the existing plan.
+  This is availability evidence, not a model-quality comparison (see
+  ZTVM-015). The free-fallback exercise half of ZTVM-009 remains pending until
+  free quota is available.
+
 ## E-012 — Derived engine buffer ownership + fake-device destroy test (2026-12-22)
 
 - **Change (commit `6cb18bd`)**: replaced `destroy()`'s hand-maintained buffer
