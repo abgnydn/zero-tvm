@@ -173,24 +173,22 @@ export function resolveInt8Mode(
  * preventive rather than a third incident. The mutation gate reinstates the
  * pre-quarantine version of this function and the unit test must go red.
  *
- * `maxChunkCap` is a per-spec QUARANTINE, not tuning. Chunked prefill has never
- * been bit-equal to per-token; what it is held to is empirical TOKEN IDENTITY,
- * and on qwen38 that fails at ~16k (correct per-token and at 256, invents tool
- * names at 1024, loses the task at 4096). It clamps the DEFAULT only — an
- * explicit cap is honoured as asked, because the sweep that located the
- * threshold has to be able to cross it, and silently clamping a diagnostic is
- * how an A/B ends up measuring the same code twice.
+ * `maxChunkCap` is a per-spec emergency ceiling, not tuning. Chunked prefill
+ * has never been bit-equal to per-token; what it is held to is empirical TOKEN
+ * IDENTITY. On qwen38 that failed at ~16k (correct per-token and at 256,
+ * invents tool names at 1024, loses the task at 4096) until 2026-09-28, when
+ * the mechanism was found: the dense chunk FFN epilogue recorded n * ffn/256
+ * workgroups in grid x (69632 at n=1024, past the 65535 limit), poisoning
+ * every later pass while each kernel's numerics stayed exact. The dispatch now
+ * folds across z (foldGridX), qwen38's quarantine was lifted, and no shipped
+ * spec sets maxChunkCap. The clamp remains for a future quarantine: it clamps
+ * the DEFAULT only — an explicit cap is honoured as asked, because the sweep
+ * that locates a threshold has to be able to cross it, and silently clamping
+ * a diagnostic is how an A/B ends up measuring the same code twice.
  *
- * It is not free. The cap sweep CLOSEST to this configuration (BENCH.md,
- * llama32, 4,096-token prompt, medians of 3 — there are two earlier ones at 800
- * tokens) reads 844.7 tok/s at 256 against 972.1 at 1024, so the clamp costs
- * about 13% of prefill on THAT spec at THAT length; qwen38's own cost is
- * unmeasured. It also cuts the GDN rewind ring's lookback, 4 x CHUNK_CAP, from
- * ~4k tokens to ~1k. What that ring buys was measured on a different spec — a
- * qwen36q3 agent session, 392.50s cold to 12.76s (CHANGELOG) and 26.30s on the
- * turns after (BENCH.md) —
- * and qwen36q3 is not quarantined, so its lookback is untouched. qwen38's reuse
- * cost under the clamp is unmeasured too.
+ * The clamp is not free: it costs prefill throughput and cuts the GDN rewind
+ * ring's lookback (4 x CHUNK_CAP). Measured only while qwen38 carried it; see
+ * BENCH.md and docs/engineering for the history.
  */
 export function resolveChunkCap(
   opts: { chunkCap?: number },
@@ -3386,10 +3384,11 @@ export async function buildDecodeEngine(
       total += b.positions.length
     }
     if (total === 0) return branches.map(() => [])
-    // A hybrid cannot pack: its DeltaNet layers carry a recurrent state
-    // through the chunk, so branch tokens would leak into each other through
-    // the recurrence no matter how attention is masked. Branches run one at a
-    // time off a SNAPSHOT of the state's recurrent state instead.
+    // Hybrids pack too (gdn_conv_seq_packed / gdn_recur_packed restart every
+    // branch from the prefix's ring and recurrent state, writing nothing).
+    // Only where packing is unavailable (int8 KV, pooled experts, or no
+    // chunk-prefill instance) does a hybrid fall back to the rewind path:
+    // branches run one at a time off a SNAPSHOT of the recurrent state.
     if (hybrid && !(chunkPrefill && chunkPrefill.packedOK) && gdnRewind.slotCount > 0) {
       return forwardHiddenBranchesRewind(state, branches, total)
     }
@@ -3809,17 +3808,19 @@ export async function buildDecodeEngine(
   // that path was never measured at these caps.
   //
   // Read the token-identity claim above with its DOMAIN attached: three specs,
-  // 2,600-token prompts, and qwen38 did not exist yet. It fails at ~16k, where
-  // cap 1024 invents tool names that cap 256 and the per-token path get right.
-  // A spec may therefore carry `maxChunkCap` — a quarantine that clamps the
-  // DEFAULT here. An explicit chunkCap is still honoured exactly as asked,
-  // because the sweep that found the threshold has to be able to cross it and
-  // silently clamping a diagnostic is how an A/B measures the same code twice;
-  // it warns instead.
+  // 2,600-token prompts, and qwen38 did not exist yet. It failed at ~16k, where
+  // cap 1024 invented tool names that cap 256 and the per-token path got right;
+  // the cause was an unfolded cSiluMul workgroup grid past 65535, fixed by
+  // foldGridX on 2026-09-28, and qwen38's quarantine was lifted. A spec may
+  // still carry `maxChunkCap` as an emergency ceiling that clamps the DEFAULT
+  // here. An explicit chunkCap is still honoured exactly as asked, because the
+  // sweep that finds a threshold has to be able to cross it and silently
+  // clamping a diagnostic is how an A/B measures the same code twice; it warns
+  // instead.
   if (opts.chunkCap != null && opts.chunkCap > (S.maxChunkCap ?? Infinity)) {
     console.warn(`[chunk] cap ${opts.chunkCap} is above ${S.id}'s maxChunkCap ${S.maxChunkCap}. `
-      + 'Honouring it because it was asked for explicitly, but chunked prefill is KNOWN to corrupt '
-      + 'this spec above that cap at long context — treat the output as suspect.')
+      + 'Honouring it because it was asked for explicitly, but this spec is quarantined above '
+      + 'that cap — treat the output as suspect.')
   }
   const CHUNK_CAP = resolveChunkCap(opts, S, sgmatAvail)
   const CHUNK_MIN = 8    // below this, the per-token path is not worth the uniform churn
