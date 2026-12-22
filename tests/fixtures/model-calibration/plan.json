@@ -1,7 +1,7 @@
 {
   "version": 1,
   "snapshotDate": "2026-12-22",
-  "notes": "Prices are catalog USD per 1M tokens for provider opencode-go (free models are 0/0). Verify live /api/model costs in the daily routing review before changing a pin. claude-haiku-5-5 has a context tier: 0.10/0.50 at <=100k input, 0.50/2.50 above 100k; the figure below is the base tier.",
+  "notes": "Prices are catalog USD per 1M tokens for provider opencode-go (free models are 0/0). Verify live /api/model and the official Go models endpoint (https://opencode.ai/inference/go/v1/models) costs in the daily routing review before changing a pin: the CLI response omits peak multipliers and monthly allowances. deepseek-v4.1-flash/-fast/v4-pro carry a x2 multiplier Mon-Fri 01:00-04:00 and 06:00-10:00 UTC; the estimate below uses base prices. claude-haiku-5-5 has a context tier: 0.10/0.50 at <=100k input, 0.50/2.50 above 100k. Go monthly usage allowances: deepseek-v4.1-flash $100, hy4-flash $100, muse-ember-1.1 $60, mimo-v2.6-flash $60, qwen3.8-flash $30, claude-haiku-5-5 $15, deepseek-v4.1-flash-fast $20.",
   "rubric": [
     "correctness",
     "verification_discipline",

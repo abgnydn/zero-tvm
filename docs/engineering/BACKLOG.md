@@ -228,7 +228,11 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
   attempt errored with the quota message, and the same child session was
   re-dispatched with `opencode-go/hy4-flash#high` and returned PASS — see
   `EXPERIMENTS.md` E-013. The free-fallback half of the acceptance criteria
-  remains pending while the workspace free quota is exhausted).
+  remains pending; E-014 round 1 (2026-12-22) showed free availability is
+  model-specific rather than uniformly exhausted: `subq-savant-1.4-free#max`
+  (architect) and `nemotron-3.5-lightning-free` (qa-engineer) ran and passed
+  their full checks at $0 while four other free candidates returned the
+  `provider.go-active` quota error).
 - **Remaining uncertainty**: Whether a thin project-local `opencode run`
   wrapper with ordered free models is worth adding; whether the third-party
   plugin is compatible with 2.6.6 and safe.
@@ -427,9 +431,17 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
   built 2026-12-22: `scripts/model-calibration.mjs`, fixtures +
   `plan.json` under `tests/fixtures/model-calibration/`,
   `tests/unit/model-calibration.test.ts`, protocol in
-  `docs/engineering/MODEL_CALIBRATION.md`; unit tests green (15/15),
-  end-to-end reviewer pilot passed 4/4 on `opencode-go/hy4-flash#high`. Full
-  round 1 recorded in `EXPERIMENTS.md` E-014.
-- **Remaining uncertainty**: Statistical power with small samples; free-quota
-  availability for free-primary comparisons; whether model outputs drift across
-  catalog updates.
+  `docs/engineering/MODEL_CALIBRATION.md`; unit tests green (16/16),
+  end-to-end reviewer pilot passed 4/4 on `opencode-go/hy4-flash#high`.
+  Round 1 (all 7 roles, 28 runs) recorded in `EXPERIMENTS.md` E-014: 22 PASS
+  (including 2 free primaries), 5 free-quota errors, 1 Haiku timeout; harness
+  full-path `node.exe --test` false negative fixed in `733bd0d` and the
+  candidate re-ran PASS. No fallback/primary pin was displaced by one-task
+  evidence; uniform `deepseek-v4.1-flash` Go fallbacks with per-role efforts
+  passed 7/7 roles but carry ~2.1x (off-peak) to ~4.2x (peak) price versus
+  hy4/muse and await an owner tradeoff decision (`MODEL_ROUTING_LOG.md`).
+- **Remaining uncertainty**: Statistical power with small samples (n=1 per
+  role/candidate; repeat rounds needed); free-vs-Go quality comparison is
+  open because only 2 free models ran (others hit `provider.go-active`);
+  gpu-engineer fixture accepts either fix side; whether model outputs drift
+  across catalog updates.

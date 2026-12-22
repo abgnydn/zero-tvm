@@ -46,29 +46,50 @@ ADR-0019); ZeroTVM overlays its project files, including the project-only
 ## Pricing (catalog snapshot 2026-12-22)
 
 Costs are from `GET /api/model` (`cost`, USD per 1M tokens, input / output) for
-provider `opencode-go`; free models are 0 / 0. Pricing is a first-class routing
-factor: use free models first; among Go models pick the lowest-cost model that
-meets the role's suitability bar; do not escalate to a costlier model without
-role-relevant evidence (ZTVM-015 calibration). Re-check `cost` in every daily
-catalog snapshot and log changes; a free model becoming paid is automatic-update
-evidence.
+`opencode-go`, supplemented by the official Go models endpoint
+(`https://opencode.ai/inference/go/v1/models`) for peak multipliers and monthly
+usage allowances that `/api/model` omits; free models are 0 / 0. Pricing is a
+first-class routing factor: use free models first; among Go models pick the
+lowest-cost model that meets the role's suitability bar; do not escalate to a
+costlier model without role-relevant evidence (ZTVM-015 calibration). Re-check
+`cost` in every daily catalog snapshot and log changes; a free model becoming
+paid is automatic-update evidence.
 
 | Role / candidate | Model | In / out | Context / out max | Notes |
 | --- | --- | --- | --- | --- |
-| orchestrator (current pin) | `opencode-go/deepseek-v4.1-flash#max` | 0.15 / 0.60 | 1M / 384k | Half-price standard tier; variants low/high/max |
-| orchestrator (fast alternate) | `opencode-go/deepseek-v4.1-flash-fast#max` | 0.30 / 1.20 | 1M / 384k | Fast premium (2x); cache read 0.006; latency gain unmeasured |
-| orchestrator (budget candidate) | `opencode-go/muse-ember-1.1#max` | 0.07 / 0.35 | 1.05M / 270k | Cheapest 1M-ctx candidate; role suitability unmeasured |
-| orchestrator (budget candidate) | `opencode-go/claude-haiku-5-5#max` | 0.10 / 0.50 | 432k / 128k | Smaller context window |
-| orchestrator (budget candidate) | `opencode-go/qwen3.8-flash#xhigh` | 0.15 / 0.47 | 1M / 131k | Cache write 0.20 |
+| orchestrator (current pin) | `opencode-go/deepseek-v4.1-flash#max` | 0.15 / 0.60 (×2 peak) | 1M / 384k | Half-price standard tier; variants low/high/max; ×2 Mon–Fri 01:00–04:00 & 06:00–10:00 UTC; Go monthly usage $100 |
+| orchestrator (fast alternate) | `opencode-go/deepseek-v4.1-flash-fast#max` | 0.30 / 1.20 (×2 peak) | 1M / 384k | Fast premium (2x); cache read 0.006; latency gain unmeasured; ×2 peak; Go allowance $20 |
+| orchestrator (budget candidate) | `opencode-go/muse-ember-1.1#max` | 0.07 / 0.35 | 1.05M / 270k | Cheapest 1M-ctx candidate; variants minimal..max; Go allowance $60; passed orchestrator triage in E-014 |
+| orchestrator (budget candidate) | `opencode-go/claude-haiku-5-5#max` | 0.10 / 0.50 (0.50 / 2.50 >100k) | 432k / 128k | Smaller context window; tiered >100k input; Go allowance $15; timed out on E-014 orchestrator triage (300s) |
+| orchestrator (budget candidate) | `opencode-go/qwen3.8-flash#xhigh` | 0.15 / 0.47 | 1M / 131k | Cache write 0.20; Go allowance $30; variants none/low/medium/xhigh |
 | orchestrator (premium candidate) | `opencode-go/deepseek-v4-pro#max` | 0.66 / 1.98 | 1M / 384k | 2.2x / 1.65x current price |
 | orchestrator (premium candidate) | `opencode-go/qwen4-max#xhigh` | 1.50 / 4.50 | 1M / 262k | 5x / 3.75x current price |
 | orchestrator (premium candidate) | `opencode-go/glm-5.4#max` | 1.40 / 4.40 | 1M / 131k | 4.7x / 3.7x current price |
 | architect | `opencode/subq-savant-1.4-free#max` (Go fallback `opencode-go/deepseek-v4.1-flash#max`) | 0 / 0 (0.15 / 0.60) | 4.19M / 4.19M | Free primary |
 | gpu-engineer | `opencode/deepseek-v4.1-flash-free#max` (Go fallback `opencode-go/deepseek-v4.1-flash#max`) | 0 / 0 (0.15 / 0.60) | 200k / 32k | Free primary |
 | software-engineer | `opencode/mimo-v2.6-flash-free` (Go fallback `opencode-go/mimo-v2.6-flash`) | 0 / 0 (0.14 / 0.28) | 200k / 32k (1.05M / 131k) | Cheap Go fallback |
-| reviewer | `opencode/hy4-flash-free#high` (Go fallback `opencode-go/hy4-flash#high`) | 0 / 0 (0.07 / 0.281) | 1.05M / 65k | Cheapest Go fallback; read-only |
-| qa-engineer | `opencode/nemotron-3.5-lightning-free` (Go fallback `opencode-go/deepseek-v4.1-flash#high`, alt `opencode-go/mimo-v2.6-flash`) | 0 / 0 (0.15 / 0.60) | 262k / 262k | Free primary |
-| researcher | `opencode/nemotron-3.5-super-vl-free#low` (Go fallback `opencode-go/deepseek-v4.1-flash#low`, alt `opencode-go/qwen3.8-flash#low`) | 0 / 0 (0.15 / 0.60) | 1.05M / 131k | Free primary; read-only |
+| reviewer | `opencode/hy4-flash-free#high` (Go fallback `opencode-go/hy4-flash#high`) | 0 / 0 (0.07 / 0.281) | 1.05M / 65k | Cheapest Go fallback; read-only; Go allowance $100 |
+| qa-engineer | `opencode/nemotron-3.5-lightning-free` (Go fallback `opencode-go/deepseek-v4.1-flash#high`, alt `opencode-go/mimo-v2.6-flash`) | 0 / 0 (0.15 / 0.60) | 262k / 262k | Free primary; free `lightning-free` passed E-014 (50s) |
+| researcher | `opencode/nemotron-3.5-super-vl-free#low` (Go fallback `opencode-go/deepseek-v4.1-flash#low`, alt `opencode-go/qwen3.8-flash#low`) | 0 / 0 (0.15 / 0.60) | 1.05M / 131k | Free primary; read-only; Go qwen3.8 allowance $30 |
+
+**Observed 2026-12-22 via the official Go endpoint**
+(`https://opencode.ai/inference/go/v1/models`, 06:49 UTC) and public docs —
+fields the CLI `/api/model` response does not carry: `deepseek-v4.1-flash`,
+`deepseek-v4.1-flash-fast`, and `deepseek-v4-pro` have a **×2 multiplier
+Mon–Fri 01:00–04:00 and 06:00–10:00 UTC** (Bangkok 08:00–11:00 and 13:00–17:00).
+Go monthly usage allowances: `deepseek-v4.1-flash` $100, `hy4-flash` $100,
+`muse-ember-1.1` $60, `mimo-v2.6-flash` $60, `qwen3.8-flash` $30,
+`claude-haiku-5-5` and `gpt-6-luna` $15, `deepseek-v4.1-flash-fast` $20.
+`claude-haiku-5-5` costs $0.50/$2.50 above 100k input; `gpt-6-luna`
+$0.20/$0.75 above 272k. Zero-cost models on both providers:
+`subq-savant-1.4-free` (beta), `beam-contributor`, `iceman-contributor-free`
+(contributor/stealth models may train on data; check before use). Free
+availability in calibration round 1 was model-specific: `subq-savant-1.4-free#max`
+and `nemotron-3.5-lightning-free` ran and passed; `hy4-flash-free`,
+`nemotron-3.5-super-vl-free`, `deepseek-v4.1-flash-free`, and
+`mimo-v2.6-flash-free` returned `provider.go-active` (HTTP 429). No discount
+field exists for `deepseek-v4.1-flash` in the Go catalog; its list price
+remains above `hy4-flash`/`muse-ember-1.1`. See `EXPERIMENTS.md` E-014.
 
 Free fallbacks (orchestrator/architect `opencode/muse-ember-1.1-free#max`,
 `opencode/deepseek-v4.1-flash-free#max`, and the rest in the matrix) all cost
@@ -155,3 +176,4 @@ trusted. Record: date, agent, actual model+variant, task, result, notes.
 | 2026-12-22 | qa-engineer | `opencode/nemotron-3.5-lightning-free` | independent typecheck, targeted mutation-gate test, kernel-adaptor check | PASS — typecheck exit 0; `mutation-gate-config.test.ts` 22/22; kernel suite ran after the ZTVM-004 working-tree fix (adapter f16 true, subgroups 16, 33/33 correct, 23 subgroup>=32 skips). Could not run the one-off old-vs-new CRLF script (shell escaping); red state had been observed by orchestrator pre-fix |
 | 2026-12-22 | software-engineer | `opencode/mimo-v2.6-flash-free` | portable mutation-gate lock + Windows spawn fix (ZTVM-005) | PARTIAL / provider failure — wrote `scripts/gate-lock.mjs`, `scripts/mutation-gate.mjs` edits and `tests/unit/gate-lock.test.ts`, then the model run ended with harness error "OpenCode Go is active. Switch to an OpenCode Go model to keep going." (paid model refused; zero-cost preserved). Orchestrator reviewed, verified and committed the work as `e140dfc`: targeted tests 31/31, typecheck 0, real `think-block` gate 1/1 without holes |
 | 2026-12-22 | reviewer (Go fallback) | `opencode-go/hy4-flash#high` (free primary `opencode/hy4-flash-free#high` failed: quota error) | read-only review of ZTVM-013 derived ownership (`6cb18bd`) + docs (`5516be1`) | PASS — no blocking defect; confirmed `ownedBuffers` tracking, caller KV/weights never tracked, guarded methods incl. `readMoeTrace`, test invariants (exact-once destroy, KV/weights survive, idempotent destroy, post-destroy throws). Notes: `git show` denied by read-only shell rules (reviewed post-commit working tree), tests not run (read-only role). Free attempt in same child session errored with "OpenCode Go is active. Switch to an OpenCode Go model to keep going." before any work |
+| 2026-12-22 | all 7 roles (calibration round 1) | free + Go candidates per `tests/fixtures/model-calibration/plan.json` | fixed per-role tasks in `EXPERIMENTS.md` E-014 | 22/28 runs PASS (2 free: `subq-savant-1.4-free#max` architect, `nemotron-3.5-lightning-free` qa-engineer; 20/21 Go); 5 free `provider.go-active` quota errors; `claude-haiku-5-5#max` timed out on orchestrator at 300s; harness `node.exe --test` regex fixed in `733bd0d` and candidate re-ran PASS |

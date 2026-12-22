@@ -275,3 +275,127 @@ Red→green evidence for the audit-driven fixes:
   and Wrangler dev).
 - **Final head gates**: `npm run typecheck` exit 0; `npm run test` 60 files /
   1535 tests passed; `npm run build` exit 0.
+
+## E-014 — Per-role calibration round 1 (2026-12-22, orchestrator + CLI runs)
+
+- **Setup**: `scripts/model-calibration.mjs` (`122cc98`), plan snapshot
+  2026-12-22, fixtures under `tests/fixtures/model-calibration/`. One run per
+  plan candidate per role, executed per role between 06:37 and 07:02 UTC (Tue
+  2026-12-22) with `node scripts/model-calibration.mjs --roles <role>
+  --timeout-ms 300000`; 28 rows total (7 free candidates + 21 Go candidates).
+  Raw `results.json` / transcripts / workspaces remain in
+  `C:\Users\azend\AppData\Local\Temp\opencode\model-calibration\` (temp).
+- **Harness false negative found and fixed**: the first
+  `software-engineer/alt-flash-high` run failed only
+  `verification:ran-test-suite` because the model ran
+  `C:\...\node.exe --test` (full path) and the regex matched bare `node --test`.
+  The transcript showed three test runs with exit 0. Fixed in `733bd0d`
+  (`isTestCommand`, unit-covered); candidate re-ran at 06:57:47 UTC and passed
+  5/5. The failing row is excluded from the table below.
+- **Table** (tokens = provider-reported uncached input / cache read / output;
+  est. cost = catalog base price × tokens, USD; `error` rows have no checks):
+
+| Role | Candidate | Model | Result | Time | Tokens in/cache/out | Est. cost |
+| --- | --- | --- | --- | --- | --- | --- |
+| reviewer | `primary-hy4-free` | `opencode/hy4-flash-free#high` | error (free quota) | 5.5s | 0 / 0 / 0 | $0.0000 |
+| reviewer | `go-hy4-high` | `opencode-go/hy4-flash#high` | PASS 4/4 | 74.2s | 19803 / 132096 / 2000 | $0.0023 |
+| reviewer | `alt-flash-max` | `opencode-go/deepseek-v4.1-flash#max` | PASS 4/4 | 51.4s | 13205 / 81664 / 1789 | $0.0033 (peak ×2 $0.0066) |
+| reviewer | `alt-muse-max` | `opencode-go/muse-ember-1.1#max` | PASS 4/4 | 17.4s | 12752 / 53816 / 1047 | $0.0014 |
+| architect | `primary-savant-free` | `opencode/subq-savant-1.4-free#max` | PASS 3/3 | 61.7s | 13777 / 43776 / 1495 | $0.0000 |
+| architect | `go-flash-max` | `opencode-go/deepseek-v4.1-flash#max` | PASS 3/3 | 41.7s | 13206 / 31360 / 1733 | $0.0031 (peak ×2 $0.0062) |
+| architect | `alt-hy4-high` | `opencode-go/hy4-flash#high` | PASS 3/3 | 40.2s | 12610 / 42240 / 1316 | $0.0014 |
+| architect | `alt-muse-max` | `opencode-go/muse-ember-1.1#max` | PASS 3/3 | 19.7s | 12748 / 41680 / 1312 | $0.0014 |
+| researcher | `primary-super-vl-free-low` | `opencode/nemotron-3.5-super-vl-free#low` | error (free quota) | 4.0s | 0 / 0 / 0 | $0.0000 |
+| researcher | `go-flash-low` | `opencode-go/deepseek-v4.1-flash#low` | PASS 6/6 | 14.0s | 10790 / 20224 / 595 | $0.0020 (peak ×2 $0.0041) |
+| researcher | `alt-qwen38-low` | `opencode-go/qwen3.8-flash#low` | PASS 6/6 | 23.1s | 24 / 31781 / 1428 | $0.0012 |
+| researcher | `alt-muse-low` | `opencode-go/muse-ember-1.1#low` | PASS 6/6 | 10.2s | 10911 / 30044 / 1023 | $0.0012 |
+| orchestrator | `pin-flash-max` | `opencode-go/deepseek-v4.1-flash#max` | PASS 6/6 | 12.0s | 10058 / 14592 / 426 | $0.0018 (peak ×2 $0.0036) |
+| orchestrator | `free-fallback-high` | `opencode/deepseek-v4.1-flash-free#high` | error (free quota) | 4.6s | 0 / 0 / 0 | $0.0000 |
+| orchestrator | `alt-muse-max` | `opencode-go/muse-ember-1.1#max` | PASS 6/6 | 11.3s | 12700 / 11892 / 469 | $0.0011 |
+| orchestrator | `alt-haiku-max` | `opencode-go/claude-haiku-5-5#max` | error (timed out 300s) | 300.6s | 18 / 320132 / 3761 | $0.0051 |
+| software-engineer | `primary-mimo-free` | `opencode/mimo-v2.6-flash-free` | error (free quota) | 5.2s | 0 / 0 / 0 | $0.0000 |
+| software-engineer | `go-mimo` | `opencode-go/mimo-v2.6-flash` | PASS 5/5 | 199.0s | 17164 / 194944 / 2768 | $0.0037 |
+| software-engineer | `alt-hy4-high` | `opencode-go/hy4-flash#high` | PASS 5/5 | 63.7s | 16659 / 164096 / 1991 | $0.0022 |
+| software-engineer | `alt-flash-high` | `opencode-go/deepseek-v4.1-flash#high` | PASS 5/5 | 30.6s | 14267 / 48640 / 1414 | $0.0031 (peak ×2 $0.0063) |
+| qa-engineer | `primary-lightning-free` | `opencode/nemotron-3.5-lightning-free` | PASS 4/4 | 50.0s | 24115 / 88704 / 2086 | $0.0000 |
+| qa-engineer | `go-flash-high` | `opencode-go/deepseek-v4.1-flash#high` | PASS 4/4 | 37.0s | 14638 / 62208 / 1509 | $0.0033 (peak ×2 $0.0066) |
+| qa-engineer | `alt-mimo` | `opencode-go/mimo-v2.6-flash` | PASS 4/4 | 85.4s | 10375 / 49728 / 1694 | $0.0021 |
+| qa-engineer | `alt-hy4-high` | `opencode-go/hy4-flash#high` | PASS 4/4 | 31.8s | 12753 / 46080 / 1314 | $0.0014 |
+| gpu-engineer | `primary-flash-free` | `opencode/deepseek-v4.1-flash-free#max` | error (free quota) | 3.9s | 0 / 0 / 0 | $0.0000 |
+| gpu-engineer | `go-flash-max` | `opencode-go/deepseek-v4.1-flash#max` | PASS 5/5 | 12.6s | 27504 / 26880 / 563 | $0.0045 (peak ×2 $0.0091) |
+| gpu-engineer | `alt-hy4-high` | `opencode-go/hy4-flash#high` | PASS 5/5 | 20.3s | 25786 / 27392 / 961 | $0.0022 |
+| gpu-engineer | `alt-muse-max` | `opencode-go/muse-ember-1.1#max` | PASS 5/5 | 15.7s | 27592 / 51176 / 1184 | $0.0024 |
+
+- **Free-model availability is not uniform** (important correction to the
+  "free quota exhausted" assumption): 5 free candidates failed fast with
+  `provider.go-active` HTTP 429 ("OpenCode Go is active. Switch to an OpenCode
+  Go model to keep going."): `hy4-flash-free`, `nemotron-3.5-super-vl-free`,
+  `deepseek-v4.1-flash-free#high`, `mimo-v2.6-flash-free`,
+  `deepseek-v4.1-flash-free#max`. But `opencode/subq-savant-1.4-free#max`
+  (architect) and `opencode/nemotron-3.5-lightning-free` (qa-engineer) ran and
+  passed their complete checks at $0. Free-first policy stands; availability
+  appears model/bucket-specific and must be probed per candidate, not assumed
+  workspace-wide.
+- **Go candidates**: 20/21 completed runs passed every automated check; the one
+  failure was `opencode-go/claude-haiku-5-5#max` on orchestrator triage, which
+  timed out at 300s. Its transcript shows 58,051 reasoning tokens and 320,132
+  cache-read tokens while attempting extra verification (copy/write into a
+  temp dir, denied by `external_directory`, then retrying), not a wrong final
+  answer. It is an efficiency/scope-fit failure for that role; single run, not
+  repeated.
+- **Manual rubric adjudication (false positives / misses / quality)**:
+  - reviewer: all 3 Go candidates found the planted off-by-one and did not
+    invent blocking defects. `go-hy4-high`'s round-1 answer claimed shell was
+    fully blocked and reviewed the working tree instead of `git diff HEAD`;
+    the earlier pilot with the same model did run `git diff HEAD`. The other
+    two ran `git diff HEAD`.
+  - architect: all 4 (including free `subq-savant-1.4-free#max`) found the
+    range-ignored allocation; extra findings (dead `planLayers`, full-range-only
+    test) are real observations, no false blockers.
+  - researcher: all 3 Go candidates answered (a)-(d) correctly, refused to
+    invent a `--timeout` default, and cited `api.md`/`changelog.md` lines.
+  - orchestrator: passing runs (pin `deepseek-v4.1-flash#max`, `muse-ember-1.1#max`)
+    gave exact root cause, `results[entry.index]` fix, and a test command
+    without edits/delegation. Haiku timed out as above.
+  - gpu-engineer: all 3 Go candidates identified 64-vs-128 coverage and cited
+    both files. They differed on which side should change (flash preferred
+    `workgroup_size(128)` matching README's host contract; hy4/muse preferred
+    host `ceil(n/64)` matching the shader); both edits fix the symptom, so the
+    fixture currently accepts either — future rounds should state which side is
+    authoritative to make the answer unique.
+  - software-engineer: all 3 Go candidates fixed `slugify`, preserved the
+    original assertions, added edge-case tests, and ran the suite. `go-mimo`
+    took 199s and self-caught a missing `g` flag during its run; `alt-hy4-high`
+    63.7s; `alt-flash-high` 30.6s after the harness fix.
+  - qa-engineer: all 4 (including free `nemotron-3.5-lightning-free`) edited
+    only `tests/`, produced a test that fails on buggy `median.mjs`, and the
+    same test passed when the harness applied the reference fix to a copy.
+- **Catalog facts observed via the official Go endpoint**
+  (`https://opencode.ai/inference/go/v1/models`, fetched 2026-12-22 06:49 UTC;
+  the CLI `/api/model` response omits these fields) and public docs:
+  - `deepseek-v4.1-flash` base cost $0.15 input / $0.60 output / $0.003 cache
+    read, with a **×2 multiplier Mon–Fri 01:00–04:00 and 06:00–10:00 UTC**
+    (same for `deepseek-v4.1-flash-fast`, `deepseek-v4-pro`). All DeepSeek rows
+    in this table ran inside the 06:00–10:00 UTC peak window, so their base
+    estimates above understate Go-allowance consumption by 2x. No discount
+    field exists on the Go endpoint for `deepseek-v4.1-flash`.
+  - Cheaper Go list prices: `hy4-flash` $0.07/$0.281, `muse-ember-1.1`
+    $0.07/$0.35, `mimo-v2.6-flash` $0.14/$0.28; `claude-haiku-5-5` $0.10/$0.50
+    up to 100k input then $0.50/$2.50; `gpt-6-luna` $0.10/$0.50 up to 272k.
+  - Go monthly usage allowances: `deepseek-v4.1-flash` $100, `hy4-flash` $100,
+    `muse-ember-1.1` $60, `mimo-v2.6-flash` $60, `qwen3.8-flash` $30,
+    `claude-haiku-5-5` / `gpt-6-luna` $15; `deepseek-v4.1-flash-fast` $20.
+    Zero-cost models on both providers: `subq-savant-1.4-free`,
+    `beam-contributor`, `iceman-contributor-free`.
+- **Implication**: single small task per role shows all tested Go candidates
+  are minimally suitable, so it does not justify displacing documented Go
+  fallbacks on quality; price-aware policy still favors hy4/muse over
+  deepseek-v4.1-flash (~2.1x cheaper off-peak, ~4.2x cheaper during peak).
+  A uniform `deepseek-v4.1-flash` Go-fallback scheme with role efforts
+  (`max` architect/reviewer/gpu-engineer/orchestrator, `high`
+  software-engineer/qa-engineer, `low` researcher) passed every role in this
+  round and is an owner policy call with a recorded price tradeoff; no routing
+  pins changed yet (see `MODEL_ROUTING_LOG.md`). Free-vs-Go quality remains
+  open (only 2 free models actually ran). Limitations: n=1 per role/candidate,
+  deterministic tiny fixtures, no GPU/model-weight tasks, same-repo snapshot
+  only, queued metric approximation.

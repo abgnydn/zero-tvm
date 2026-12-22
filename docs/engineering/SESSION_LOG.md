@@ -404,3 +404,47 @@ exercise a distinct free fallback model (ZTVM-009).
   author e-mails; push them as-is unless the owner asks to rewrite history.
 - **Verification**: see ADR-0020; `npm run typecheck`, scaffold tests, and live
   config reload checked below.
+
+## 2026-12-22 — Session 1, phase 18: push main, ZTVM-015 calibration suite, round 1, and live pricing check
+
+- **Pushed `main`**: after verifying `gh auth status` = `abgnydn` and remote
+  `github.com/abgnydn/zero-tvm.git`, re-ran `npm run typecheck` (exit 0) and
+  `npm run test` (62 files / 1541 tests passed), then pushed
+  `0372074..2f523e6` (25 commits) to `origin/main`.
+- **ZTVM-015 suite built** (`122cc98`): `scripts/model-calibration.mjs`
+  (plan validation incl. no paid `opencode`-provider candidates, per-role
+  isolated fixture workspaces, transcript/token/cost accounting, objective
+  checks, results JSON), fixtures + `plan.json` for all 7 roles under
+  `tests/fixtures/model-calibration/`, `tests/unit/model-calibration.test.ts`
+  (15 tests green; 63 files / 1556 unit tests), and
+  `docs/engineering/MODEL_CALIBRATION.md`; BACKLOG ZTVM-015 → in_progress.
+- **Harness false negative fixed** (`733bd0d`): full-path `node.exe --test`
+  was not matched by the test-command regex; `isTestCommand` centralized and
+  unit-covered (16 calibration tests), first `software-engineer/alt-flash-high`
+  run excluded and candidate re-ran PASS 5/5.
+- **Round 1 run** (06:37–07:02 UTC): 28 runs across 7 roles (7 free + 21 Go) →
+  22 PASS, 5 free `provider.go-active` errors (`hy4-flash-free#high`,
+  `nemotron-3.5-super-vl-free#low`, `deepseek-v4.1-flash-free#high` on
+  orchestrator, `mimo-v2.6-flash-free`, `deepseek-v4.1-flash-free#max` on
+  gpu-engineer), 1 timeout (`claude-haiku-5-5#max` orchestrator 300s, 58k
+  reasoning tokens). Free `subq-savant-1.4-free#max` (architect) and
+  `nemotron-3.5-lightning-free` (qa-engineer) ran and passed at $0. Recorded
+  in `EXPERIMENTS.md` E-014 with manual false-positive/miss notes.
+- **Live pricing check (owner asked whether `deepseek-v4.1-flash` is cheapest
+  and should back all subagents with role efforts)**: official Go endpoint
+  fetched 06:49 UTC + docs (`opencode.ai/docs/console/go`,
+  `opencode.ai/inference/go/v1/models`) show `deepseek-v4.1-flash` $0.15/$0.60
+  base with a **×2 multiplier Mon–Fri 01:00–04:00 & 06:00–10:00 UTC** (active
+  during round 1), no discount field; `hy4-flash` $0.07/$0.281 and
+  `muse-ember-1.1` $0.07/$0.35 are cheaper (~2.1x off-peak, ~4.2x in peak);
+  Go allowances: $100 deepseek/hy4, $60 muse/mimo, $30 qwen3.8, $15
+  haiku/luna; zero-cost Go models `subq-savant-1.4-free`, `beam-contributor`,
+  `iceman-contributor-free`. All 7 deepseek-v4.1-flash role-variant runs
+  passed round 1, but one-task results do not prove superiority; **no routing
+  pin changed** pending owner's price-tradeoff decision. Pricing snapshot,
+  limitations, routing log, backlog, and playbook updated.
+- **Verification**: `npm run typecheck` exit 0; full unit suite 63 files /
+  1556 tests passed; calibration unit tests 16/16; gpu-engineer repo-mode run
+  verified clean before/after (`git status --short` empty). Round-1 raw
+  transcripts/results remain in temp
+  `C:\Users\azend\AppData\Local\Temp\opencode\model-calibration\`.

@@ -106,5 +106,36 @@ node scripts/model-calibration.mjs --roles all --timeout-ms 300000
   temp fixtures (project instructions load in repo mode), which can affect
   token counts and efficiency comparisons.
 - Catalog prices are a snapshot (2026-12-22); `claude-haiku-5-5` has a context
-  tier above 100k input (0.50/2.50) and the estimate uses its base tier; cache
-  write prices are not included in the estimate.
+  tier above 100k input (0.50/2.50), `gpt-6-luna` above 272k (0.20/0.75), and
+  the estimate uses the base tier; cache write prices are not included. The
+  DeepSeek family (`deepseek-v4.1-flash`, `-fast`, `v4-pro`) has a ×2
+  multiplier Mon–Fri 01:00–04:00 and 06:00–10:00 UTC exposed only by the
+  official Go models endpoint, not the CLI `/api/model`; round-1 DeepSeek rows
+  ran during the peak window, so their base-price estimates understate Go
+  allowance use ~2x.
+
+## Round 1 (2026-12-22)
+
+Full per-run table, manual false-positive/miss notes, harness false-negative
+fix (`733bd0d`, full-path `node.exe --test`) and catalog checks are in
+`EXPERIMENTS.md` E-014. Summary: 28 runs (7 free candidates + 21 Go
+candidates) across all seven roles; 22 PASS, 5 free `provider.go-active` quota
+errors, 1 Go timeout (`claude-haiku-5-5#max` orchestrator, 300s).
+
+- Free availability is per-model, not workspace-wide: `subq-savant-1.4-free#max`
+  (architect, 61.7s) and `nemotron-3.5-lightning-free` (qa-engineer, 50.0s)
+  ran and passed 100% of checks at $0; `hy4-flash-free`,
+  `nemotron-3.5-super-vl-free`, `deepseek-v4.1-flash-free` and
+  `mimo-v2.6-flash-free` returned the quota error.
+- All 21 Go candidate runs except the Haiku timeout passed every automated
+  check; one-task results cannot rank quality among passing models. Under
+  price-aware policy, `hy4-flash`/`muse-ember-1.1` remain cheaper than
+  `deepseek-v4.1-flash` (~2.1x off-peak, ~4.2x in peak hours).
+- A uniform `deepseek-v4.1-flash` Go-fallback scheme with role effort levels
+  (`max` architect/reviewer/gpu-engineer/orchestrator, `high`
+  software-engineer/qa-engineer, `low` researcher) passed all seven roles in
+  this round; standardizing on it is an owner price-tradeoff decision recorded
+  in `MODEL_ROUTING_LOG.md`, not yet applied.
+- Open fixture ambiguity: the gpu-engineer task accepts either the host or
+  shader fix; models disagree on which side is authoritative. A later round
+  should name the authoritative side if that distinction is scored.
