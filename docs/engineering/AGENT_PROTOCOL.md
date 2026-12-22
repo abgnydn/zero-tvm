@@ -1,0 +1,95 @@
+# ZeroTVM agent protocol
+
+This file is loaded as a project instruction for every OpenCode session in
+this repository. Follow it together with `CLAUDE.md` and `docs/VERIFICATION.md`.
+
+## Mission boundaries
+
+- Zero additional spend. Use only zero-cost models (`opencode/*-free`).
+  The project policy denies `opencode-go` so paid Go models cannot be selected.
+  Never enter payment details or switch to a paid model; if every free option
+  is unavailable, stop and report the task blocked.
+- Project isolation. Configuration is scoped to this repository only
+  (`opencode.jsonc`, `.opencode/`). Never modify `~/.config/opencode`, global
+  environment variables, OS settings, other repositories, or system-wide tools.
+  Do not install WSL.
+- Local commits only. Never `git push`, deploy, publish, rewrite shared history,
+  or force-push. Pushes/deploys need explicit human approval outside the session.
+- Preserve existing user work. Do not revert or overwrite unrelated changes.
+- Do not publish file, kernel, or line counts in user-facing docs/reports.
+
+## Verification doctrine (`docs/VERIFICATION.md`)
+
+1. Something that looks like a check is not a check.
+2. Write the test that matters before the fix when possible; confirm it fails on
+   the old code, then passes after.
+3. Ask of any gate: at what scale does it run vs ship; does it assert the
+   subject or a proxy; is the value compared or only produced; under which
+   configuration was it true?
+4. Never report UNRUN/SKIPPED as PASS. State the exact command, exit code, and
+   relevant output. Do not weaken tolerances or skip GPU gates to get green.
+5. Hardware without the needed capability (subgroup-matrix, weights mirror,
+   Apple Silicon, cloud GPU) is an honest blocker, not an invitation to fake.
+
+## Autonomous tooling on this machine
+
+Node, npm, and git are not on the default PATH. Use absolute paths or prepend
+the portable Node directory for the duration of a command:
+
+- Portable Node (project-external, temp only):
+  `C:\Users\azend\AppData\Local\Temp\opencode\tools\node-v26.15.1-win-x64\node.exe`
+  and `...\npm.cmd` (npm scripts require `npm.cmd`, not `npm.ps1`).
+- Git: `C:\Users\azend\AppData\Local\GitHubDesktop\app-3.7.0\resources\app\git\cmd\git.exe`
+- OpenCode CLI: `C:\Users\azend\AppData\Local\Programs\ai.opencode.desktop\opencode-cli.exe`
+- System Chrome: `C:\Program Files\Google\Chrome\Application\chrome.exe`
+
+PowerShell example for any shell command that needs Node:
+
+```powershell
+$tools = "C:\Users\azend\AppData\Local\Temp\opencode\tools"
+$env:PATH = "$tools\node-v26.15.1-win-x64;$env:PATH"
+& "$tools\node-v26.15.1-win-x64\npm.cmd" run typecheck
+```
+
+Read `docs/engineering/ENVIRONMENT.md` for the measured local capability
+matrix before claiming a GPU gate can or cannot run.
+
+## Reasoning effort and model routing
+
+The roster and per-role model/variant are in `docs/engineering/AGENT_ROUTING.md`
+and `.opencode/agents/*.md`. Reasoning effort is selected per task:
+
+- routine / docs / simple lookup -> lowest supported variant (`low` or model default);
+- standard implementation / tests -> closest supported level to medium;
+- complex debugging / infra / architecture / verification / numerical or GPU
+  correctness -> highest supported variant (`max`, or `high` if `max` is absent).
+
+If a model fails, is rate-limited, or is unavailable, use the fallback free model
+listed in `AGENT_ROUTING.md`. Never substitute a paid model.
+
+## Workflow
+
+1. Check `docs/engineering/BASELINE.md`, `BACKLOG.md`, `DECISIONS.md`, and
+   `SESSION_LOG.md` before starting work; avoid duplicating existing items.
+2. Keep changes focused and consistent with surrounding code. Add or update a
+   test that fails without the fix whenever testable without a GPU.
+3. Verify with the cheapest relevant gates first (`npm run typecheck`, targeted
+   vitest), then broader gates (`npm run test`, `npm run build`, kernel/e2e
+   gates when hardware allows).
+4. Commit locally with a message stating problem, mechanism, solution, and
+   verification. One logical change per commit.
+5. Update the relevant `docs/engineering/` files with facts, decisions,
+   measurements, and remaining uncertainty.
+
+## Reporting format
+
+Final and task reports use:
+
+- **Task** — what was undertaken and why.
+- **Findings** — evidence-backed observations (file:line or command output).
+- **Changes** — files/commits changed.
+- **Verification** — commands run, results, and what remains UNRUN.
+- **Measurements** — only real observed numbers with device/command.
+- **Resources** — models/agents/tools used, including actual model+variant.
+- **Risks** — remaining uncertainty and blockers.
+- **Next task** — the single next highest-value step.

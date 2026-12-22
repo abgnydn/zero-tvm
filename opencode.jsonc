@@ -1,10 +1,99 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  // Project overlay on ~/.config/opencode/opencode.jsonc. Only the two MCP
-  // servers this repo's work actually needs: context7 for version-accurate
-  // WebGPU/wgpu/WebRTC docs, chrome-devtools for WebGPU perf traces.
+  // ZeroTVM project-scoped OpenCode configuration (V2 schema).
+  //
+  // Everything in this file applies ONLY to sessions started inside this
+  // repository. Global OpenCode configuration (~/.config/opencode) is
+  // intentionally never modified by the autonomous setup.
+  //
+  // Roster lives in .opencode/agents/*.md and is merged with this file.
+  "default_agent": "orchestrator",
+  "model": "opencode/deepseek-v4.1-flash-free",
+  "small_model": "opencode/mimo-v2.6-flash-free",
+  "instructions": ["docs/engineering/AGENT_PROTOCOL.md"],
+
+  // Zero-cost guarantee. Every role uses an opencode/*-free model (catalog
+  // cost input=0 / output=0). The subscription-backed OpenCode Go catalog is
+  // hard-denied at the provider level so no session can drift onto a paid
+  // model even by accident.
+  "policies": [
+    { "action": "provider.use", "resource": "opencode-go", "effect": "deny" }
+  ],
+
+  // Project guardrails. Ordered rules: broad allow first, restrictions last
+  // (the last matching rule wins). Agent-specific rules in .opencode/agents
+  // are appended after these and can only tighten them.
+  "permissions": [
+    { "action": "shell", "resource": "*", "effect": "allow" },
+
+    // Autonomy never pushes or deploys. Those need explicit human approval
+    // outside the agent session. Patterns match actual invocations (start of
+    // command or after a chain separator) so ordinary commands whose text
+    // happens to contain words like "push" are not blocked.
+    { "action": "shell", "resource": "git push*", "effect": "deny" },
+    { "action": "shell", "resource": "*&& git push*", "effect": "deny" },
+    { "action": "shell", "resource": "*; git push*", "effect": "deny" },
+    { "action": "shell", "resource": "*| git push*", "effect": "deny" },
+    { "action": "shell", "resource": "*$git push*", "effect": "deny" },
+    { "action": "shell", "resource": "*git.exe push*", "effect": "deny" },
+    { "action": "shell", "resource": "wrangler deploy*", "effect": "deny" },
+    { "action": "shell", "resource": "wrangler pages deploy*", "effect": "deny" },
+    { "action": "shell", "resource": "*&& wrangler deploy*", "effect": "deny" },
+    { "action": "shell", "resource": "*; wrangler deploy*", "effect": "deny" },
+    { "action": "shell", "resource": "*&& wrangler pages deploy*", "effect": "deny" },
+    { "action": "shell", "resource": "*; wrangler pages deploy*", "effect": "deny" },
+    { "action": "shell", "resource": "*npx wrangler deploy*", "effect": "deny" },
+    { "action": "shell", "resource": "*npx wrangler pages deploy*", "effect": "deny" },
+    { "action": "shell", "resource": "npm publish*", "effect": "deny" },
+    { "action": "shell", "resource": "*&& npm publish*", "effect": "deny" },
+    { "action": "shell", "resource": "*; npm publish*", "effect": "deny" },
+    { "action": "shell", "resource": "gh pr create*", "effect": "deny" },
+    { "action": "shell", "resource": "gh pr merge*", "effect": "deny" },
+    { "action": "shell", "resource": "*&& gh pr create*", "effect": "deny" },
+    { "action": "shell", "resource": "*&& gh pr merge*", "effect": "deny" },
+    { "action": "shell", "resource": "*; gh pr create*", "effect": "deny" },
+    { "action": "shell", "resource": "*; gh pr merge*", "effect": "deny" },
+
+    // No machine-wide installs or OS configuration changes.
+    { "action": "shell", "resource": "*npm install -g*", "effect": "deny" },
+    { "action": "shell", "resource": "*npm i -g*", "effect": "deny" },
+    { "action": "shell", "resource": "*pnpm add -g*", "effect": "deny" },
+    { "action": "shell", "resource": "winget *", "effect": "deny" },
+    { "action": "shell", "resource": "*&& winget *", "effect": "deny" },
+    { "action": "shell", "resource": "*; winget *", "effect": "deny" },
+    { "action": "shell", "resource": "choco *", "effect": "deny" },
+    { "action": "shell", "resource": "*&& choco *", "effect": "deny" },
+    { "action": "shell", "resource": "*; choco *", "effect": "deny" },
+    { "action": "shell", "resource": "wsl *", "effect": "deny" },
+    { "action": "shell", "resource": "*&& wsl *", "effect": "deny" },
+    { "action": "shell", "resource": "*; wsl *", "effect": "deny" },
+    { "action": "shell", "resource": "setx *", "effect": "deny" },
+    { "action": "shell", "resource": "*&& setx *", "effect": "deny" },
+    { "action": "shell", "resource": "*; setx *", "effect": "deny" },
+    { "action": "shell", "resource": "*SetEnvironmentVariable*", "effect": "deny" },
+    { "action": "shell", "resource": "reg add*", "effect": "deny" },
+    { "action": "shell", "resource": "*&& reg add*", "effect": "deny" },
+    { "action": "shell", "resource": "*; reg add*", "effect": "deny" },
+
+    // Keep file tools inside the repository.
+    { "action": "external_directory", "resource": "*", "effect": "deny" }
+  ],
+
+  // MCP servers, project-scoped only.
   "mcp": {
-    "context7": { "enabled": true },
-    "chrome-devtools": { "enabled": true }
+    "servers": {
+      // Version-accurate WebGPU / wgpu / WebRTC docs.
+      "context7": {
+        "type": "remote",
+        "url": "https://mcp.context7.com/mcp"
+      },
+      // WebGPU perf traces. Disabled until a project-local Node/npx is on the
+      // service PATH; see docs/engineering/ENVIRONMENT.md.
+      "chrome-devtools": {
+        "type": "local",
+        "command": ["npx", "-y", "chrome-devtools-mcp@latest"],
+        "disabled": true
+      }
+    }
   }
 }
