@@ -471,10 +471,27 @@ export function mascotParams(spec: ModelSpec, cached = false, poolFrac = 0): Flo
   return a
 }
 
+/** Frame-rate / pixel-ratio limits for a mascot canvas. Coarse-pointer devices
+ *  (phones/tablets) get a lighter profile: a raymarched SDF at DPR 2 x 60 fps is
+ *  a phone GPU's whole frame budget for a decorative character. */
+export function mascotRenderProfile(coarse: boolean): { maxDpr: number; maxFps: number } {
+  return coarse ? { maxDpr: 1.5, maxFps: 30 } : { maxDpr: 2, maxFps: 60 }
+}
+
+export interface MascotMountOptions {
+  /** Cap drawing-buffer DPR (default by pointer type: 1.5 coarse, 2 fine). */
+  maxDpr?: number
+  /** Cap rendered frames per second (default: 30 coarse, 60 fine). */
+  maxFps?: number
+  /** Start the continuous animation loop. Pass false for offscreen portrait
+   *  capture so no second RAF/WebGPU loop runs while snapshots are posed. */
+  animate?: boolean
+}
+
 /** Mount one continuously-animating character. The handle lets the browser
  *  re-point it at another model without rebuilding the pipeline. */
 export async function mountMascot(
-  canvas: HTMLCanvasElement, spec: ModelSpec,
+  canvas: HTMLCanvasElement, spec: ModelSpec, opts: MascotMountOptions = {},
 ): Promise<MascotHandle | null> {
   const device = await getDevice()
   const ctx = device ? canvas.getContext('webgpu') : null
@@ -509,14 +526,23 @@ export async function mountMascot(
   })
 
   const still = matchMedia('(prefers-reduced-motion: reduce)').matches
+  const coarse = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
+  const profile = mascotRenderProfile(coarse)
+  const maxDpr = opts.maxDpr ?? profile.maxDpr
+  const maxFps = opts.maxFps ?? profile.maxFps
+  const minFrameMs = maxFps > 0 ? 1000 / maxFps : 0
+  const running = opts.animate !== false && !still
   let hover = 0, t = 0, raf = 0, dead = false
   let beat = 0
   let mood = 0
   let gx = 0, gy = 0
+  let visible = true
+  let lastRenderAt = 0
+  let observer: IntersectionObserver | null = null
 
   let posing = false
   const renderPass = (): void => {
-    const dpr = Math.min(devicePixelRatio || 1, 2)
+    const dpr = Math.min(devicePixelRatio || 1, maxDpr)
     const w = Math.max(1, Math.round(canvas.clientWidth * dpr))
     const h = Math.max(1, Math.round(canvas.clientHeight * dpr))
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h }
@@ -542,18 +568,41 @@ export async function mountMascot(
     pass.setPipeline(pipeline); pass.setBindGroup(0, bind); pass.draw(3); pass.end()
     device.queue.submit([enc.finish()])
   }
-  const frame = (): void => {
+  const stopLoop = (): void => {
+    if (raf) { cancelAnimationFrame(raf); raf = 0 }
+    lastRenderAt = 0
+  }
+  const frame = (now: number): void => {
+    raf = 0
     if (dead) return
     // A posed portrait is being captured — the live loop must not present
     // over it between the pose render and the readback.
-    if (!posing) renderPass()
-    if (!still) { t += 1 / 60; raf = requestAnimationFrame(frame) }
+    if (!posing && (lastRenderAt === 0 || now - lastRenderAt >= minFrameMs - 1)) {
+      if (lastRenderAt !== 0) t += Math.min(0.1, (now - lastRenderAt) / 1000)
+      lastRenderAt = now
+      renderPass()
+    }
+    if (running && visible) raf = requestAnimationFrame(frame)
+  }
+  // Offscreen canvases (roster portraits, collapsed rooms) should not burn a
+  // GPU pass per frame; the observer stops the loop while the canvas is out of
+  // view and resumes it when it returns.
+  if (running && typeof IntersectionObserver !== 'undefined') {
+    observer = new IntersectionObserver((entries) => {
+      const next = entries.some((e) => e.isIntersecting)
+      if (next === visible) return
+      visible = next
+      if (visible) {
+        if (!dead && !raf) { lastRenderAt = 0; raf = requestAnimationFrame(frame) }
+      } else stopLoop()
+    })
+    observer.observe(canvas)
   }
   // Under prefers-reduced-motion there is no RAF loop, so a resize or
   // rotation would leave the last bitmap stretched — re-render on resize.
-  const onResize = (): void => { if (still && !dead) frame() }
+  const onResize = (): void => { if (still && !dead) frame(performance.now()) }
   window.addEventListener('resize', onResize)
-  frame()
+  frame(performance.now())
 
   return {
     pulse() { beat = 1 },
@@ -561,33 +610,36 @@ export async function mountMascot(
       const p = mascotParams(next, cached, poolFrac)
       p[2] = t
       params = p
-      if (still) frame()
+      if (still) frame(performance.now())
     },
     setHover(on) { hover = on ? 1 : 0 },
     setMood(m) {
       mood = m === 'talking' ? 2 : m === 'thinking' ? 1
         : m === 'sleepy' ? 3 : m === 'greet' ? 4 : 0
-      if (still) frame()
+      if (still) frame(performance.now())
     },
     setGaze(x, y) {
       gx = Math.max(-1, Math.min(1, x))
       gy = Math.max(-1, Math.min(1, y))
-      if (still) frame()
+      if (still) frame(performance.now())
     },
     async snapshot(posed = false) {
-      if (posed) {
-        posing = true
-        params[30] = 1     // pose.x — one frame, front-facing, eyes open
+      posing = true
+      if (posed) params[30] = 1     // pose.x — one frame, front-facing, eyes open
+      try {
         renderPass()
+        await device.queue.onSubmittedWorkDone()
+        return canvas.toDataURL('image/png')
+      } finally {
+        if (posed) params[30] = 0
+        posing = false
       }
-      await device.queue.onSubmittedWorkDone()
-      const url = canvas.toDataURL('image/png')
-      if (posed) { params[30] = 0; posing = false }
-      return url
     },
     destroy() {
       dead = true
-      cancelAnimationFrame(raf)
+      stopLoop()
+      observer?.disconnect()
+      observer = null
       window.removeEventListener('resize', onResize)
       // The uniform buffer outlives nothing — a room's guest mascots mount
       // and unmount per join, and each leaked ~128 B of GPU memory before.

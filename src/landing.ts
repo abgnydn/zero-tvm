@@ -651,7 +651,11 @@ function render(): void {
   {
     const splash = host.querySelector<HTMLElement>('.cs-splash')!
     const still2 = matchMedia('(prefers-reduced-motion: reduce)').matches
-    if (still2 || sessionStorage.getItem('zt-intro')) splash.remove()
+    // Phones and touch devices skip the 2.6s intro entirely: it holds a blurred,
+    // animating overlay over the page while the mascot and scene already start
+    // rendering underneath it.
+    const smallOrTouch = matchMedia('(max-width: 900px), (pointer: coarse)').matches
+    if (still2 || smallOrTouch || sessionStorage.getItem('zt-intro')) splash.remove()
     else {
       sessionStorage.setItem('zt-intro', '1')
       // Child animations (emblem, logo) bubble their animationend — only the
@@ -759,7 +763,7 @@ function render(): void {
     const off = document.createElement('canvas')
     off.style.cssText = 'position:absolute;left:-9999px;width:96px;height:96px'
     document.body.appendChild(off)
-    const m = await mountMascot(off, GROUPS[0].variants[0].spec)
+    const m = await mountMascot(off, GROUPS[0].variants[0].spec, { animate: false })
     if (!m) { off.remove(); return }
     for (let i = 0; i < GROUPS.length; i++) {
       const spec = GROUPS[i].variants[0].spec
@@ -1227,9 +1231,12 @@ function render(): void {
     mascot?.setHover(false)
   }, true)
 
-  // Depth: the fog and dust track the pointer at different rates — the cheap
-  // half of a camera. Skipped entirely under reduced motion.
-  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+  // Depth: the fog and dust track a fine pointer at different rates — the cheap
+  // half of a camera. Skipped under reduced motion AND on touch/coarse pointers:
+  // rewriting seven transforms on every touch pointermove is jank while
+  // scrolling, and there is no hover to track. Coalesced to one rAF per frame.
+  if (!matchMedia('(prefers-reduced-motion: reduce)').matches
+    && matchMedia('(hover: hover) and (pointer: fine)').matches) {
     const layers: [HTMLElement | null, number, number][] = [
       [root.querySelector('.cs-spires'), 6, 2],
       [root.querySelector('.cs-col-l'), 34, 8],
@@ -1239,16 +1246,21 @@ function render(): void {
       [root.querySelector('.cs-sigilbg'), 9, 4],
       [root.querySelector('.mb-art'), -7, -3],
     ]
+    let parX = 0, parY = 0, parRaf = 0
     root.addEventListener('pointermove', (e) => {
       const r = root.getBoundingClientRect()
-      const x = (e.clientX - r.left) / r.width - 0.5
-      const y = (e.clientY - r.top) / r.height - 0.5
-      for (const [n, fx, fy] of layers) {
-        if (n) n.style.transform = `translate(${x * fx}px, ${y * fy}px)`
-      }
-      // The character watches the hand — same normalized pointer the
-      // parallax reads, straight into the irises.
-      mascot?.setGaze(x * 2, y * 2)
+      parX = (e.clientX - r.left) / r.width - 0.5
+      parY = (e.clientY - r.top) / r.height - 0.5
+      if (parRaf) return
+      parRaf = requestAnimationFrame(() => {
+        parRaf = 0
+        for (const [n, fx, fy] of layers) {
+          if (n) n.style.transform = `translate(${parX * fx}px, ${parY * fy}px)`
+        }
+        // The character watches the hand — same normalized pointer the
+        // parallax reads, straight into the irises.
+        mascot?.setGaze(parX * 2, parY * 2)
+      })
     })
   }
 

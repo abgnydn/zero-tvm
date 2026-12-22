@@ -1364,7 +1364,7 @@ footer li a:hover { color: var(--accent); }
     grid-template-areas: 'plate' 'stage' 'chat';
     --cs-char-h: 110px;
   }
-  #models .cs-chatting .mb-mascot, #models .cs-deciding .mb-mascot { -webkit-box-reflect: none; }
+  #models .cs-chatting .mb-mascot, #models .cs-deciding .mb-mascot { -webkit-box-reflect: initial; }
   #models .cs-chatting .cs-lore, #models .cs-deciding .cs-lore { display: none; }
   #models .cs-chatting .mb-plate, #models .cs-deciding .mb-plate { padding-bottom: 4px; }
   #models .cs-chatting .mb-name, #models .cs-deciding .mb-name { font-size: 1.3rem; }
@@ -1972,4 +1972,47 @@ footer li a:hover { color: var(--accent); }
   #models .cs-swarm .mb-panel.cs-in > .sw-row,
   #models .sw-arc[data-lit] { animation: none; }
   #models .sw-arc { transition: none; }
+}
+
+/* ══ PHONE / TOUCH RENDERING WEIGHT ════════════════════════════════════════
+   Feedback: the entrance was heavy on a phone. The scene's atmosphere was
+   built desktop-first: two 90vw x 34vh blobs with filter: blur(30px) drifting
+   under transform, a full-screen background-position dust animation, a rotating
+   masked ring, ten rising motes, a 60fps raymarched WebGPU mascot (also
+   rendered with a box-reflect mirror pass), a translucent nav with backdrop-
+   filter over the scrolling page, and a glass panel/card with its own
+   backdrop-filter. All of it is decorative; on phones and touch devices we keep
+   the static look and drop the per-frame cost:
+   - blur/backdrop-filter layers -> opaque backgrounds / no blur (the fog is a
+     radial gradient already; blur(30px) was redundant)
+   - infinite ambient animations -> static frames
+   - box-reflect and permanent will-change -> off
+   - the splash overlay is skipped in landing.ts (splash removed there), and
+     JS caps the mascot at 30fps / DPR 1.5 + pauses when offscreen (mascot.ts).
+   ─────────────────────────────────────────────────────────────────────────── */
+@media (max-width: 900px), (hover: none) and (pointer: coarse) {
+  /* Splash is also removed synchronously in landing.ts on this media. */
+  .cs-splash { display: none; }
+  .nav { backdrop-filter: none; -webkit-backdrop-filter: none; background: var(--bg); }
+  #models .mb-panel, #models .cs-chat { backdrop-filter: none; -webkit-backdrop-filter: none; }
+  .cs-root .cs-fog i { filter: none; opacity: 0.3; animation: none; }
+  .cs-dust { animation: none; opacity: 0.35; }
+  .cs-fog, .cs-dust, #models .mb-art { will-change: auto; }
+  .cs-aura i { animation: none; opacity: 0.28; transform: translateY(-7vh); }
+  .cs-comet { display: none; }
+  .cs-backring { animation: none; }
+  #models .mb-dot[data-cached]::before { animation: none; }
+  #models .mb-art[data-armed] .mb-pedestal::before,
+  #models .mb-art[data-swarm-armed] .mb-pedestal::before { animation: none; }
+  /* Resting floor ring stays lit but stops pulsing; transients (summoning /
+     thinking) keep their progress pulse because those rules are more specific
+     than this :not() chain when the class is present. */
+  #models .cs-root:not(.cs-summoning):not(.cs-thinking):not(.cs-generating) .mb-art.cs-in .mb-pedestal::after {
+    animation: none; opacity: 0.8;
+  }
+  #models .cs-root.cs-idle .mb-art { animation: none; }
+  /* `initial`, not `none`: Chromium rejects `-webkit-box-reflect: none`
+     (CSS.supports false), which left the mirror pass running — on phones and
+     in chat mode (line ~1367) alike. */
+  #models .mb-mascot { -webkit-box-reflect: initial; }
 }
