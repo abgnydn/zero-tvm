@@ -50,7 +50,7 @@ function makeBuf(device: GPUDevice, size: number, label: string): GPUBuffer {
   return createBuf(device, size, storage(), label)
 }
 
-function uniformBuf(device: GPUDevice, data: (number | ArrayBuffer)[]): GPUBuffer {
+function allocUniformBuf(device: GPUDevice, data: (number | ArrayBuffer)[]): GPUBuffer {
   const parts: ArrayBuffer[] = data.map(d =>
     d instanceof ArrayBuffer ? d : (() => { const a = new ArrayBuffer(4); new DataView(a).setUint32(0, d, true); return a })()
   )
@@ -808,6 +808,26 @@ export async function buildDecodeEngine(
   kv: GPUBuffer[] | { pages: GPUBuffer[]; scales?: GPUBuffer[] },
   opts: DecodeEngineOptions = {},
 ): Promise<DecodeEngine> {
+  // Derived buffer ownership (ZTVM-013). Every GPU buffer this engine owns —
+  // allocated here or lazily by a closure built here (rewind ring, readback
+  // buffers, spec scratch, chunk buffers) — passes through the tracked
+  // allocators below and lands in `ownedBuffers`; destroy() drains the set.
+  // Caller-owned buffers (`weights`, `kvPages`/`kvScales`) never pass through
+  // these helpers and stay the caller's. Transient buffers (per-call
+  // readbacks, timing probes, benchmark scratch) are allocated with the raw
+  // helpers (`createBuf` / `allocUniformBuf`) and destroyed at the call site.
+  const ownedBuffers = new Set<GPUBuffer>()
+  const track = <B extends GPUBuffer | null | undefined>(b: B): B => {
+    if (b != null) ownedBuffers.add(b)
+    return b
+  }
+  // Shadow the module-level allocators for the rest of this function so a new
+  // allocation site cannot silently drift out of destroy().
+  const makeBuf = (dev: GPUDevice, size: number, label: string): GPUBuffer =>
+    track(createBuf(dev, size, storage(), label))
+  const uniformBuf = (dev: GPUDevice, data: (number | ArrayBuffer)[]): GPUBuffer =>
+    track(allocUniformBuf(dev, data))
+
   const variants = opts.variants ?? SCALAR_VARIANTS
   const fused = opts.fused ?? false
   const int8Mode = resolveInt8Mode(variants, opts.spec ?? PHI3)
@@ -1429,9 +1449,9 @@ export async function buildDecodeEngine(
   // part of the slot, layer L+1's predicted ids after. Two copies, one map.
   const MOE_READ_BYTES = MOE_ID_BYTES + (speculate ? SPEC_ID_BYTES : 0)
   const moeIdRing: GPUBuffer[] = pooling
-    ? [0, 1].map((i) => device.createBuffer({
+    ? [0, 1].map((i) => track(device.createBuffer({
         size: MOE_READ_BYTES, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST, label: `moeIdsRead_${i}`,
-      }))
+      })))
     : []
   let moeIdCursor = 0
   /** Slot ids on their way back to B.moeIds — one buffer, rewritten per layer. */
@@ -1463,10 +1483,10 @@ export async function buildDecodeEngine(
     for (let L = 0; L < S.layers; L++) {
       const inRange = L >= L0 && L < L1
       const lp = inRange ? layerPools[L - L0] : null
-      optStaging.push(lp ? device.createBuffer({
+      optStaging.push(lp ? track(device.createBuffer({
         size: MOE_ID_BYTES, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
         label: `optIdsRead_${L}`,
-      }) : null)
+      })) : null)
       ckptResidual.push(inRange ? makeBuf(device, S.d * 2, `ckptResidual_${L}`) : null)
       ckptHidden.push(inRange ? makeBuf(device, S.d * 2, `ckptHidden_${L}`) : null)
       if (inRange && gdnConvState[L]) {
@@ -1489,7 +1509,7 @@ export async function buildDecodeEngine(
   const moeTraceBuf = (opts.traceMoe && S.moe)
     ? makeBuf(device, traceStride * TRACE_CAP, 'moeTrace') : null
   const moeTraceRead = moeTraceBuf
-    ? device.createBuffer({ size: traceStride * TRACE_CAP, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+    ? track(device.createBuffer({ size: traceStride * TRACE_CAP, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }))
     : null
 
   const ffnDnU = uniformBuf(device, [u32(FFN_DN_K_PACKED), u32(FFN_DN_SCALES), u32(S.d)])
@@ -1624,7 +1644,7 @@ export async function buildDecodeEngine(
   // {L, R, T, scale} — T is rewritten per token at byte offset 8, beside the
   // existing nnzPages write, because the cache grows by one row per position.
   const mlaScoresU = MLA ? (() => {
-    const b = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, label: 'mlaScoresU' })
+    const b = track(device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, label: 'mlaScoresU' }))
     const init = new ArrayBuffer(16); const dv = new DataView(init)
     dv.setUint32(0, MLA.kvLoraRank, true); dv.setUint32(4, MLA.qkRopeHeadDim, true)
     dv.setUint32(8, 0, true); dv.setFloat32(12, SM_SCALE, true)
@@ -1641,11 +1661,11 @@ export async function buildDecodeEngine(
 
   // Attention uniform (f16-KV mode): 9 fields, 36 bytes, padded to 48.
   // nnz_pages at offset 8 is the only per-token field; the rest are constant.
-  const attnU = device.createBuffer({
+  const attnU = track(device.createBuffer({
     size: 48,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     label: 'attnU',
-  })
+  }))
   {
     const init = new ArrayBuffer(48)
     const dv = new DataView(init)
@@ -1668,11 +1688,11 @@ export async function buildDecodeEngine(
   let attnSkU: GPUBuffer | null = null
   let combineU: GPUBuffer | null = null
   if (splitK) {
-    attnSkU = device.createBuffer({
+    attnSkU = track(device.createBuffer({
       size: 48,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
       label: 'attnSkU',
-    })
+    }))
     const init = new ArrayBuffer(48)
     const dv = new DataView(init)
     dv.setInt32(0, 1, true)                    // B
@@ -1692,7 +1712,7 @@ export async function buildDecodeEngine(
   // 40 bytes, padded to 48.
   let attnI8U: GPUBuffer | null = null
   if (int8Mode) {
-    attnI8U = device.createBuffer({ size: 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, label: 'attnI8U' })
+    attnI8U = track(device.createBuffer({ size: 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, label: 'attnI8U' }))
     const tmpl = new ArrayBuffer(48)
     const dv = new DataView(tmpl)
     dv.setInt32(0, 1, true)                    // B
@@ -1712,19 +1732,19 @@ export async function buildDecodeEngine(
   const sampleCounterScratch = new Uint32Array(1)  // reused per token for samplerU.counter
 
   // Residual hand-off readback (pipeline stages that do not end the model).
-  const residualReadBuf = L1 === S.layers ? null : device.createBuffer({
+  const residualReadBuf = L1 === S.layers ? null : track(device.createBuffer({
     size: S.d * 2,
     usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
     label: 'residualHandoff',
-  })
+  }))
 
   // Token readback buffer for the blocking path — allocated once, reused
   // every decode step.
-  const readBuf = device.createBuffer({
+  const readBuf = track(device.createBuffer({
     size: 4,
     usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
     label: 'tokenReadback',
-  })
+  }))
 
   // ── GDN state-position tracker (hybrid specs) ─────────────────────────────
   // Number of tokens the persistent GDN state (conv rings + recurrent S)
@@ -3057,11 +3077,11 @@ export async function buildDecodeEngine(
     await decodeToken(tokenId, position)
 
     if (!logitsReadBuf) {
-      logitsReadBuf = device.createBuffer({
+      logitsReadBuf = track(device.createBuffer({
         size: S.vocab * 4,
         usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
         label: 'logitsReadback',
-      })
+      }))
     }
     const enc = device.createCommandEncoder()
     enc.copyBufferToBuffer(B.logits, 0, logitsReadBuf, 0, S.vocab * 4)
@@ -3263,11 +3283,11 @@ export async function buildDecodeEngine(
     for (let i = 0; i < promptIds.length; i++) await decodeToken(promptIds[i], i)
 
     if (!hiddenReadBuf) {
-      hiddenReadBuf = device.createBuffer({
+      hiddenReadBuf = track(device.createBuffer({
         size: S.d * 2,
         usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
         label: 'hiddenReadback',
-      })
+      }))
     }
     const enc = device.createCommandEncoder()
     enc.copyBufferToBuffer(B.hidden1, 0, hiddenReadBuf, 0, S.d * 2)
@@ -3815,10 +3835,10 @@ export async function buildDecodeEngine(
   const PIPELINE_DEPTH = 2
   const readRing: GPUBuffer[] = []
   for (let i = 0; i < PIPELINE_DEPTH; i++) {
-    readRing.push(device.createBuffer({
+    readRing.push(track(device.createBuffer({
       size: 4,
       usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
-    }))
+    })))
   }
   let readCursor = 0
 
@@ -3906,10 +3926,9 @@ export async function buildDecodeEngine(
      *  chunk-wide twin of B.hidden1, which forwardHiddenAt reads rows from
      *  before the next chunk overwrites them. */
     hidden1: GPUBuffer
-    /** These buffers are CHUNK_CAP times the width of the decode ones, so on a
-     *  hybrid spec they are the largest thing the engine allocates for itself —
-     *  worth freeing, and only reachable from inside this closure. */
-    destroy(): void
+    /* Buffers are CHUNK_CAP times the width of the decode ones. They are
+     * allocated through the engine's tracked allocators, so destroy() drains
+     * them with every other engine-owned buffer. */
   }
 
   let chunkGemmUsed = 'matvec'
@@ -4024,9 +4043,11 @@ export async function buildDecodeEngine(
       if (probe && probeMs.length) {
         const { n: probeN, weights: probeWts, scales: probeScales, biases: probeBiases } = probe
         const probeMmax = Math.max(...probeMs)
-        const probeIn = makeBuf(device, probeMmax * S.d * 2, 'c.tuneIn')
-        const probeOut = makeBuf(device, probeMmax * probeN * 2, 'c.tuneOut')
-        const probeU = uniformBuf(device, [u32(S.dPacked), u32(S.d / QGROUP), u32(probeN), u32(0)])
+        // Transient probe buffers: raw allocation, destroyed right below, so
+        // they never enter the engine's ownership set.
+        const probeIn = createBuf(device, probeMmax * S.d * 2, storage(), 'c.tuneIn')
+        const probeOut = createBuf(device, probeMmax * probeN * 2, storage(), 'c.tuneOut')
+        const probeU = allocUniformBuf(device, [u32(S.dPacked), u32(S.d / QGROUP), u32(probeN), u32(0)])
         const probePipes: Record<string, GPUComputePipeline | null> = {
           e5: e5Pipes, sgmat: sgmatPipes, matvec: matvecPipe,
         }
@@ -4140,11 +4161,11 @@ export async function buildDecodeEngine(
           /** Pooled chunks only: the whole chunk's expert ids, read back once
            *  per MoE layer so the CPU can resolve the union and write slot
            *  ids before the expert matmuls run. */
-          idsRead: pooling ? device.createBuffer({
+          idsRead: pooling ? track(device.createBuffer({
             size: C * S.moeSlots * 4,
             usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
             label: 'c.idsRead',
-          }) : null,
+          })) : null,
         }
       : null
 
@@ -4548,9 +4569,6 @@ export async function buildDecodeEngine(
       cap: C,
       packedOK,
       hidden1: CB.hidden1,
-      destroy() {
-        for (const buf of [...Object.values(CB), ...Object.values(cU), ...Object.values(CM ?? {})]) buf?.destroy()
-      },
     }
   }
 
@@ -5206,9 +5224,11 @@ export async function buildDecodeEngine(
     // actually dispatches for this K (identical to R.matmul on Phi-3).
     const tiledPipeline = isFfnDown ? R.matmulFfnDown : R.matmulOProj
 
-    const inBuf  = makeBuf(device, M * K * 2, 'batchedBench.in')
-    const outBuf = makeBuf(device, M * N * 2, 'batchedBench.out')
-    const tiledOutBuf = makeBuf(device, N * 2, 'batchedBench.tiledOut')
+    // Bench scratch is transient (destroyed at the end of this call): raw
+    // allocation, not engine-owned.
+    const inBuf  = createBuf(device, M * K * 2, storage(), 'batchedBench.in')
+    const outBuf = createBuf(device, M * N * 2, storage(), 'batchedBench.out')
+    const tiledOutBuf = createBuf(device, N * 2, storage(), 'batchedBench.tiledOut')
 
     const inf16 = new Uint16Array(M * K)
     for (let i = 0; i < inf16.length; i++) inf16[i] = 0x2a00 | (i & 0x03ff)
@@ -5385,15 +5405,14 @@ export async function buildDecodeEngine(
   // Teardown
   // ============================================================
 
-  // THE OWNERSHIP LINE, and the reason destroy() is a list rather than "free
-  // everything reachable": `weights` and `kvPages`/`kvScales` came in as
+  // THE OWNERSHIP LINE: `weights` and `kvPages`/`kvScales` came in as
   // arguments and are the caller's. They are also routinely SHARED —
   // model-smoke.html builds engine after engine over one `weights`, and a
   // pipeline split runs two stages off it — so an engine cannot tell whether it
   // is the last reader. Freeing a shared weight buffer here would leave a live
   // sibling dispatching against destroyed memory, which is not an error the
-  // caller sees, it is wrong logits. Everything below this line was allocated
-  // by THIS call and by nothing else.
+  // caller sees, it is wrong logits. Those buffers never pass through the
+  // tracked allocators, so they never enter `ownedBuffers`.
   //
   // Pipelines, shader modules and bind groups take no part: WebGPU gives them
   // no destroy(), and they go when the engine object becomes unreachable.
@@ -5404,36 +5423,12 @@ export async function buildDecodeEngine(
   function destroy(): void {
     if (destroyed) return
     destroyed = true
-    // Add a buffer above, add it here. `B` and the chunk-prefill closure carry
-    // their own members by construction; the uniforms have to be named.
-    const owned: (GPUBuffer | null)[] = [
-      // The rewind ring, per its own rule above. It is allocated LAZILY, so
-      // these arrays are empty on an engine that never chunked — flat() over
-      // nothing, rather than a special case.
-      ...gdnRewind.buffers(),
-      ...Object.values(B), ...gdnStateBufs, ...readRing, ffnGateUp,
-      // Optimistic recorder + spec-decode scratch: allocated in this function
-      // and previously omitted here, so destroy() leaked them.
-      specTopkU, optSlotIds, optTranslateU,
-      ...optStaging, ...ckptResidual, ...ckptHidden, ...ckptConv, ...ckptRecur,
-      qkvU, oProjU, ffnDnU, ffnGateUpU, ffnSiluU, lmHdU, embU, normU, ffnU, argmaxU,
-      samplerU, samplePartials, ropeU, ropeFreqs, kvAppU, qkNormU, qkFuseU,
-      qkvFusedU, qkvFusedScratchU, kvQuantU,
-      moeRouterU, moeTopkU, moeGateU, moeDownU, moeSiluU, moeCombU,
-      gdnProjU, gdnOutU, cAttnU, gdnConvU, gdnGatesU, gdnRecurU, gdnNormU,
-      gatedSplitU, attnGateU,
-      mlaQU, mlaKvaU, mlaSplitU, mlaWriteU, mlaProjKU, mlaProjVU, mlaNarrowU,
-      mlaScoresU, mlaCombineU,
-      attnU, attnSkU, combineU, attnI8U,
-      residualReadBuf, readBuf, logitsReadBuf, hiddenReadBuf,
-      moeTraceBuf, moeTraceRead, ...moeIdRing,
-      specLogits, specIds, specScores,
-      // NOT the pool buffers: they are the loader's, they arrived inside
-      // `weights`, and two engines over one weight load share them — the same
-      // reason this frees no other weight buffer.
-    ]
-    for (const b of owned) b?.destroy()
-    chunkPrefill?.destroy()
+    // Single source of truth: every engine-owned buffer registered through
+    // track()/makeBuf()/uniformBuf() (including lazily allocated rewind-ring,
+    // readback and chunk-prefill buffers) is drained here. There is no
+    // hand-maintained list to drift from the allocation sites.
+    for (const b of ownedBuffers) b.destroy()
+    ownedBuffers.clear()
   }
 
   // A dispatch against destroyed buffers is a Dawn validation error raised
