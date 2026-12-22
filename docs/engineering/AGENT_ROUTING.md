@@ -2,8 +2,10 @@
 
 All models below are verified zero-cost in the OpenCode model catalog at setup
 time (`cost.input = 0` and `cost.output = 0`). The project policy denies the
-`opencode-go` provider outright, so only the `opencode` provider's free models
-are reachable inside this repository.
+`opencode-go` provider outright. Note the precise scope: the `opencode`
+provider itself also lists paid models and OpenCode V2 has no model-level
+policy action, so zero-cost inside the repo rests on the provider deny plus
+every agent config pinning a free model (audited in `DECISIONS.md` ADR-0002).
 
 ## Roster
 
@@ -78,10 +80,10 @@ trusted. Record: date, agent, actual model+variant, task, result, notes.
 
 | Date | Agent | Model + variant | Validation task | Result |
 | --- | --- | --- | --- | --- |
-| 2026-12-22 | orchestrator | `opencode/deepseek-v4.1-flash-free#max` | setup + baseline (this session) | IN PROGRESS |
-| 2026-12-22 | architect | `opencode/subq-savant-1.4-free#max` | engine-core invariant audit (bounded) | PENDING |
-| 2026-12-22 | reviewer | `opencode/hy4-flash-free#high` | review CRLF fix + project config isolation | PENDING |
-| 2026-12-22 | researcher | `opencode/nemotron-3.5-super-vl-free#low` | free cloud GPU + fallback research | PENDING |
-| 2026-12-22 | gpu-engineer | `opencode/deepseek-v4.1-flash-free#max` | local WebGPU/Dawn f16 gap investigation | PENDING |
-| 2026-12-22 | qa-engineer | `opencode/nemotron-3.5-lightning-free` | verify CRLF fix + baseline gates | PENDING |
-| 2026-12-22 | software-engineer | `opencode/mimo-v2.6-flash-free` | small verified change (assigned after audit) | PENDING |
+| 2026-12-22 | orchestrator | `opencode/deepseek-v4.1-flash-free#max` | setup, baseline, triage, implement/verify fixes (this session) | PASS — local commits through `c9462ea`; full test 60 files / 1535 tests; mutation gate `think-block` real run 1/1 caught |
+| 2026-12-22 | architect | `opencode/subq-savant-1.4-free#max` | read-only audit of engine/compiler invariants (bounded) | PASS — 4 concrete findings with file:line evidence (identity keyed `paramForSpec`, stage state allocation, destroy ownership drift, `?sg=0` chunk GEMM reach) + 3 open questions; all promoted to ZTVM-011..014 and fixed/verified |
+| 2026-12-22 | reviewer | `opencode/hy4-flash-free#high` | read-only review of CRLF fix, V2 config, agent permissions, isolation claims | PASS (found real defects) — verdict "request changes": read-only agents could run `git branch` and `git log --output`; zero-cost and tightening claims overstated; bundled-git invocation unmatched. Fixed in `ef4281f` + `5b49da4`; follow-up probe: `git status --short`, bundled `git.exe log`, bundled `git.exe status` ALLOWED; `git.exe log --output=notes.txt`, `git branch -D probe-branch` DENIED; no notes.txt created; edit tool denied; verdict "no blocking findings" |
+| 2026-12-22 | researcher | `opencode/nemotron-3.5-super-vl-free#low` | free cloud GPU from CLI + native OpenCode fallback (dated primary sources) | PASS — GHA hosted runners (lavapipe CI) viable/zero-payment; Kaggle token-based but unverified for WebGPU; Colab unreliable unattended; HF ZeroGPU not general GPU; Modal requires card on file. No native fallback chain in OpenCode v2.6.6 (docs + issue #7602 closed not planned); community plugin only |
+| 2026-12-22 | gpu-engineer | `opencode/deepseek-v4.1-flash-free#max` | diagnose local Dawn D3D12 f16/subgroup gap | PASS — root cause: Dawn defaults to D3D12 on Windows which reports neither feature; same Dawn with `backend=vulkan` exposes `shader-f16` and `subgroups` (size 16). Fix implemented in `dc0d653` |
+| 2026-12-22 | qa-engineer | `opencode/nemotron-3.5-lightning-free` | independent typecheck, targeted mutation-gate test, kernel-adaptor check | PASS — typecheck exit 0; `mutation-gate-config.test.ts` 22/22; kernel suite ran after the ZTVM-004 working-tree fix (adapter f16 true, subgroups 16, 33/33 correct, 23 subgroup>=32 skips). Could not run the one-off old-vs-new CRLF script (shell escaping); red state had been observed by orchestrator pre-fix |
+| 2026-12-22 | software-engineer | `opencode/mimo-v2.6-flash-free` | portable mutation-gate lock + Windows spawn fix (ZTVM-005) | PARTIAL / provider failure — wrote `scripts/gate-lock.mjs`, `scripts/mutation-gate.mjs` edits and `tests/unit/gate-lock.test.ts`, then the model run ended with harness error "OpenCode Go is active. Switch to an OpenCode Go model to keep going." (paid model refused; zero-cost preserved). Orchestrator reviewed, verified and committed the work as `e140dfc`: targeted tests 31/31, typecheck 0, real `think-block` gate 1/1 without holes |

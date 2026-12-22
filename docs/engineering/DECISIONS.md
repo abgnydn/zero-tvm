@@ -86,3 +86,85 @@
   (`4f6ff99`), after observing red (before) and green (22/22 targeted, 1491
   full suite).
 - **Consequences**: Windows/CRLF checkouts are green; Linux behavior unchanged.
+
+## ADR-0006 — Windows Dawn kernel harness prefers Vulkan candidate over D3D12
+
+- **Date**: 2026-12-22
+- **Status**: Accepted
+- **Context**: `@kmamal/gpu` Dawn on Windows defaults to D3D12, where this
+  machine's Intel adapter exposes neither `shader-f16` nor `subgroups`; the
+  same Dawn with `backend=vulkan` exposes both (EXPERIMENTS.md E-005).
+- **Decision**: In `tests/kernels/gpu.mjs:getDevice()`, try
+  `['enable-dawn-features=allow_unsafe_apis', 'backend=vulkan']` before the
+  default flags on `win32`, pick the first adapter with `shader-f16`, fall back
+  to the first adapter found (so missing features are reported honestly), and
+  destroy rejected instances. Other platforms keep the default candidate.
+- **Consequences**: Local f16/scalar kernel suites run on Windows Intel Vulkan;
+  32-lane `_sg` variants honestly skip (subgroup size 16). Untested on other
+  Windows GPU vendors; fallback order to default preserves prior behaviour if
+  Vulkan is unavailable.
+
+## ADR-0007 — E2E harness launches Vite through Node and ignores test state
+
+- **Date**: 2026-12-22
+- **Status**: Accepted
+- **Context**: `tests/e2e/harness.ts` spawned extensionless
+  `node_modules/.bin/vite`, which is ENOENT on Windows; after fixing that,
+  Vite's watcher crashed with EBUSY on Chrome's locked profile DB inside
+  `.tests-cache/chrome-profile` (EXPERIMENTS.md E-006).
+- **Decision**: Resolve `node_modules/vite/bin/vite.js` walking up from repo
+  root and spawn it with `process.execPath`; add
+  `server.watch.ignored: ['**/.tests-cache/**']` to `vite.config.ts`.
+- **Consequences**: Weightless browser e2e runs green on Windows with system
+  Chrome via `PUPPETEER_EXECUTABLE_PATH`; test state in `.tests-cache/` no
+  longer destabilizes the dev server on any platform.
+
+## ADR-0008 — No unattended zero-payment cloud GPU; stay on local Vulkan + CI lavapipe
+
+- **Date**: 2026-12-22
+- **Status**: Accepted
+- **Context**: Researcher survey (EXPERIMENTS.md E-007): GHA runners are CPU
+  lavapipe only, Kaggle needs token/possible phone verification and WebGPU is
+  undocumented, Colab is interactive, Modal requires a payment method, HF
+  ZeroGPU is not a general GPU box.
+- **Decision**: Do not pursue cloud GPU accounts or enter payment details.
+  Treat local Intel Vulkan (f16, subgroup size 16) and CI lavapipe as the
+  verified surfaces; mark hardware-only gates (32-lane subgroups, subgroup
+  matrix) as honest UNRUN/SKIP until real 32-lane hardware or a self-hosted
+  runner exists. Revisit only if the user supplies an existing Kaggle token
+  and explicitly asks for that experiment.
+- **Consequences**: E5/sgmat and Apple/Metal gates stay UNRUN locally; no
+  time spent on account setup or payment gates.
+
+## ADR-0009 — Stage-scoped runtime state and truthful `?sg=0`
+
+- **Date**: 2026-12-22
+- **Status**: Accepted
+- **Context**: Architect audit found pipeline stages allocated whole-model
+  KV/GDN state (and indexed KV by global attention ordinal) while
+  `?sg=0` left matrix-unit pipelines enabled because compiler.ts gated them on
+  device features alone.
+- **Decision**: `layerRangeBounds`/`stageKvIndex`/`stageGdnLayers` make stage
+  state stage-local; `allocKVPages`, `allocKVPagesInt8`, `allocKVFor` accept an
+  optional `layerRange` and stage callers pass it; `compile()` gates the
+  matrix-unit pipelines on `subgroups && device matrix feature` so `?sg=0`
+  reaches the chunk-GEMM ladder (falling back to matvec at cap 64).
+- **Consequences**: Split stages allocate only their slice; unit tests pin
+  allocation counts/ordinals and pipeline gating; split-serve e2e remains
+  weight/relay-gated and UNRUN locally.
+
+## ADR-0010 — Free-model provider failure: take over, never switch to paid
+
+- **Date**: 2026-12-22
+- **Status**: Accepted
+- **Context**: The software-engineer subagent (`opencode/mimo-v2.6-flash-free`)
+  wrote its ZTVM-005 patch and tests, then its run ended with the harness
+  message "OpenCode Go is active. Switch to an OpenCode Go model to keep going."
+- **Decision**: Do not switch to any paid/Go model. Orchestrator
+  (`opencode/deepseek-v4.1-flash-free#max`) reviewed the working-tree changes,
+  ran all verification gates, and committed them (`e140dfc`), recording the
+  partial validation in `AGENT_ROUTING.md`. Future provider failures follow
+  the documented free fallback matrix; the paid provider remains policy-denied.
+- **Consequences**: Zero additional spend preserved; the provider failure is
+  visible in the validation log and ZTVM-009 remains open for a distinct
+  fallback-model dispatch exercise.

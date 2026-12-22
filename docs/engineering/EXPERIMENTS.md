@@ -74,3 +74,134 @@ for this session live in the temp workspace
   - `title` hidden agent model resolved to `mimo-v2.6-flash-free`.
 - **Implication**: Project scoping and zero-cost provider denial work as
   configured; evidence that global config is untouched.
+
+## E-005 — Dawn backend probe + Vulkan fix (2026-12-22, gpu-engineer + orchestrator)
+
+- **Question**: Why does `@kmamal/gpu` Dawn report no `shader-f16`/`subgroups`
+  when system Chrome does, and can the kernel harness be unblocked?
+- **Probe results** (`%TEMP%\opencode\ztv\dawn-probe.mjs`, portable Node):
+  - default flags / `backend=d3d12` / `verbose=1` → `D3D12 driver version
+    32.0.101.7088`, features end at `texture-component-swizzle` (no f16, no
+    subgroups).
+  - `backend=vulkan` → `Intel Corporation: 101.7088`, features include
+    `shader-f16` and `subgroups`; f16 pipeline created, subgroup size probe 16.
+  - `backend=opengl` / `opengles` → no adapter.
+- **Fix (commit `dc0d653`)**: `tests/kernels/gpu.mjs` `getDevice()` tries
+  `backend=vulkan` first on `win32` and selects the first adapter with
+  `shader-f16`; other platforms keep the single default candidate.
+- **Post-fix commands / results**:
+  - `node tests/kernels/run.mjs`: exit 0, `33/33 kernels correct (23 skipped —
+    subgroup size 16 < 32)`.
+  - `node tests/kernels/int8-affine.mjs`: exit 0, `2 passed, 0 failed of 2`.
+  - `node scripts/compile-all-specs.mjs`: exit 0, `all 16 specs compile`.
+  - `node tests/kernels/compile-qwen.mjs`: exit 0, `18/18 Qwen3 kernels correct
+    (8 skipped)`.
+  - `node tests/kernels/mlx-repack.mjs`: exit 0, bf16 convert PASS, 2 skipped
+    (no local checkpoints under `.weights-local/`).
+- **Implication**: f16/scalar kernel numerics are now verified locally on real
+  hardware; 32-lane subgroup variants still honest-skip (hardware limit).
+
+## E-006 — Weightless browser e2e on local Windows Chrome (2026-12-22)
+
+- **Question**: Can the two weightless e2e suites run locally with system
+  Chrome (`PUPPETEER_EXECUTABLE_PATH=C:\Program Files\Google\Chrome\Application\chrome.exe`)?
+- **First attempt**: `startHarness` failed `Error: vite failed to start (ENOENT)`
+  — harness spawned extensionless `node_modules/.bin/vite`, which does not
+  exist as an executable on Windows (npm writes `vite.cmd`/`vite.ps1`).
+- **Second attempt after resolving the JS entry**: Vite crashed with
+  `EBUSY: resource busy or locked, watch ...\.tests-cache\chrome-profile\Default\Network\Cookies`
+  because the harness keeps Chrome's profile inside the repo and Vite's watcher
+  tried to watch Chrome's locked SQLite files; browser got
+  `net::ERR_CONNECTION_REFUSED`.
+- **Fix (commit `fde5ef8`)**: `tests/e2e/harness.ts` resolves
+  `node_modules/vite/bin/vite.js` walking up from repo root and spawns it with
+  `process.execPath`; `vite.config.ts` adds
+  `server.watch.ignored: ['**/.tests-cache/**']`.
+- **Result**: `vitest run tests/e2e/gate.test.ts tests/e2e/boot-card-fits-the-panel.test.ts`
+  → `2 passed (2)`, `6 passed (6)`, 52.73s, exit 0.
+- **Implication**: Real-browser UI gates run locally on Windows; other e2e
+  suites remain weight/mirror-gated and UNRUN.
+
+## E-007 — Free cloud GPU + OpenCode fallback research (2026-12-22, researcher)
+
+- **Sources** (all accessed 2026-12-22; full URLs in researcher report /
+  `AGENT_ROUTING.md`): GitHub Actions runner docs, Kaggle API + GPU docs,
+  googlecolab/google-colab-cli README, HF Spaces ZeroGPU docs, Modal
+  pricing/GPU docs, opencode.ai/docs/models, anomalyco/opencode issue #7602
+  (closed as not planned), youngbinkim0/opencode-fallback README.
+- **Findings**:
+  - GHA hosted runners: zero-payment unattended, but software WebGPU only
+    (lavapipe CPU Vulkan) — same as existing ZeroTVM CI; no hardware GPU.
+  - Kaggle: free T4, token-based unattended notebooks possible; phone
+    verification may be required; WebGPU/headless-Chrome GPU testing
+    undocumented. Not attempted here (needs credentials/verification).
+  - Colab: interactive OAuth default; unattended needs prior ADC; not reliable.
+  - HF ZeroGPU: Gradio/PyTorch call-capped; dedicated GPU needs payment method.
+  - Modal: GPU requires payment method on file.
+  - OpenCode v2.6.6: no native cross-model fallback chain; only community
+    plugins hook session events.
+- **Implication**: No zero-payment unattended hardware-GPU run is available
+  without user-provided existing credentials (and Kaggle remains unverified for
+  WebGPU); local Intel Vulkan + CI lavapipe remain the verified surfaces.
+
+## E-008 — Read-only guardrail probe before/after hardening (2026-12-22, reviewer)
+
+- **Pre-fix observation**: `& $git show …` returned Permission denied (allow
+  rules start-anchored on `git`, not the bundled path); `git branch*` and
+  `git log*` were allowed, making `git branch -D` and `git log --output=<file>`
+  possible despite the read-only role.
+- **Fix 1 (`ef4281f`)**: removed `git branch*`; denied `*--output*` and `*>*`;
+  but the rewrite accidentally dropped the `git ` prefix on bare-command rules
+  and missed quoted `git.exe"` paths.
+- **Reviewer follow-up 1**: `git status --short` and quoted `git.exe log` both
+  DENIED (usability regression); `--output`, `branch` DENIED (correct).
+- **Fix 2 (`5b49da4`)**: restored `git <sub>*` and added quoted-path forms for
+  `git` / `git.exe` across the seven read-only subcommands.
+- **Reviewer follow-up 2** (post-`5b49da4`): `git status --short` ALLOWED;
+  quoted `git.exe log --oneline -2` ALLOWED; quoted `git.exe status --short`
+  ALLOWED; `git log --output=notes.txt -1` DENIED; `git branch -D probe-branch`
+  DENIED; no `notes.txt` created; edit tool denied. Verdict: no blocking
+  findings. (Bare `git` failed at shell only because git is not on PATH — an
+  environment fact, not a permission denial.)
+
+## E-009 — Mutation gate lock + Windows spawn verification (2026-12-22)
+
+- `node scripts/mutation-gate.mjs --list` (portable Node on PATH): exit 0,
+  mutations listed, no lock/flock warning.
+- `vitest run tests/unit/gate-lock.test.ts tests/unit/mutation-gate-config.test.ts`:
+  2 files, 31 tests passed (includes acquire/release round-trip, contention
+  refusal naming holder, live-pid refusal, dead-pid same-host reclaim,
+  foreign-host refusal, lock-dir resolution, and a real-gate refusal test
+  against a held lock with `ZTVM_GATE_LOCK_DIR`).
+- Real run `node scripts/mutation-gate.mjs think-block` with PATH including
+  portable Node and bundled git:
+  - `baseline (unmutated) … green`
+  - `think-block caught ... by: chatml-generations.test.ts,
+    tokenizer-bpe-family.test.ts, tokenizer-bpe.test.ts, tool-calls.test.ts`
+  - `1/1 mutations without holes`, exit 0; src restored, no report or lock left.
+- `npm run typecheck` exit 0; `npm run test` 58 files / 1522 tests at that point.
+
+## E-010 — Registry id match, chunk-GEMM probe, ?sg=0 and stage-state scope (2026-12-22)
+
+Red→green evidence for the audit-driven fixes:
+
+- **Registry (`7a87069`)**: new test `resolves a ?ctx=-resized spec` failed on
+  HEAD for all 15 shipped models (15 failed / 124 passed in
+  `registry-disposition.test.ts`); after matching by `spec.id`: 139/139.
+- **Chunk-GEMM probe (`db5a0e1`)**: new `tests/unit/chunk-gemm-probe.test.ts`
+  failed 7/7 before `pickChunkTuneProbe` existed; after: 7/7 pass (pooled MoE
+  gate slab too small for cAttnDim is skipped; first fitting attention layer
+  chosen; affine biases required; dense MLX/MLC paths checked).
+- **?sg=0 (`0ac089a`)**: new `tests/unit/sg-flag-reaches-chunk-gemm.test.ts`
+  failed 2/4 before the compiler gate (matrix pipelines still built with
+  `subgroups:false`, chain picked e5); after: 4/4 pass (matrix-unit pipelines
+  null under `?sg=0`; no matrix feature means none; chain ends at matvec).
+- **Stage state (`4a75683`)**: new `tests/unit/stage-state-scope.test.ts`
+  failed 8/9 before helpers/allocator range support; after: 9/9 pass (Qwen3.6
+  full = 10 attention KV buffers, stage [20,40) = 5; int8 pages+scales shrink;
+  GDN layer list 30 → 15 for the half; stage-local ordinals start at 0).
+  Note: tests use a fake device (`createBuffer` only) with a temporary
+  `GPUBufferUsage` global; `split-serve-e2e.mjs` remains UNRUN (needs weights
+  and Wrangler dev).
+- **Final head gates**: `npm run typecheck` exit 0; `npm run test` 60 files /
+  1535 tests passed; `npm run build` exit 0.

@@ -40,3 +40,79 @@ real-weight fidelity/quality/perf, cloud GPU gates, Apple Silicon gates.
 researcher free-tier/fallback, gpu-engineer local f16 path, qa-engineer
 red/green verification, software-engineer small fix), then promote confirmed
 findings into backlog and fixes.
+
+## 2026-12-22 — Session 1, phase 2: specialist validation, fixes, and doc sync
+
+**Commits made this phase** (still local only; nothing pushed/deployed):
+
+- `cf35a11` chore(opencode): project-scoped multi-agent setup, zero-cost
+  policy, engineering baseline docs.
+- `dc0d653` fix(kernels): `tests/kernels/gpu.mjs` tries Dawn `backend=vulkan`
+  first on Windows; f16/scalar kernel suite now runs (33/33, 23 skips for
+  subgroup size 16 < 32).
+- `fde5ef8` fix(e2e): harness launches Vite via `node_modules/vite/bin/vite.js`
+  with `process.execPath`; `vite.config.ts` ignores `.tests-cache/`. Weightless
+  e2e (gate + boot-card) 6/6 pass on system Chrome.
+- `7a87069` fix(registry): `paramForSpec` matches by `spec.id`, fixing
+  `?ctx=`-resized hosting specs; red→green unit test added.
+- `ef4281f` + `5b49da4` fix(opencode): read-only agent git rules hardened
+  (drop `git branch*`, deny `--output`/redirection, cover `$git`, bundled
+  `git.exe`, quoted paths), zero-cost wording corrected.
+
+**Agent validation completed** (details in `AGENT_ROUTING.md`):
+architect (audit: 4 findings → ZTVM-011..014), reviewer (request changes;
+found real read-only escapes + wording issues, fixed; probe re-run after
+5b49da4), researcher (cloud GPU + fallback, E-007), gpu-engineer
+(E-005 root cause + plan), qa-engineer (independent gates; saw fixed kernel
+adapter because working tree already had the ZTVM-004 edit), orchestrator.
+software-engineer (ZTVM-005) still running at time of writing.
+
+**Additional local gates run**: `int8-affine` 2/2 pass; `compile-all-specs`
+16 specs compile; `compile-qwen` 18/18 pass (8 skips); `mlx-repack` bf16
+weightless pass with 2 checkpoint skips; `npm run typecheck` / `npm run build`
+pass.
+
+**Uncertainty / UNRUN**: full `npm run test` after all edits (to run before
+commit), mutation-gate real run, qwen35/qwen38/sgmat/mlx-real kernel suites,
+room routing e2e, weight-gated e2e and fidelity/perf, cloud GPU, Apple Metal.
+
+## 2026-12-22 — Session 1, phase 3: audit fixes, mutation-gate portability, doc close-out
+
+**Commits added** (still local only; nothing pushed/deployed):
+
+- `7a87069` fix(registry): `paramForSpec` matches by spec id; ?ctx= hosts
+  resolve. Red→green `registry-disposition.test.ts` (15 failed → 139/139).
+- `db5a0e1` fix(engine): `pickChunkTuneProbe` selects autotune probe by fitting
+  dense rows; MoE probe no longer reads a too-small pooled gate slab OOB.
+  New `chunk-gemm-probe.test.ts` 7/7 after red.
+- `e140dfc` fix(mutation-gate): portable mkdir-based lock, stale same-host
+  reclaim, `--list` before lock, win32 shell-quoted npm/git spawn, harness
+  failure vs red suite separation. `gate-lock.test.ts`; real
+  `think-block` run green 1/1. (Software-engineer subagent wrote the patch
+  then its free model errored; orchestrator reviewed/verified/committed.)
+- `dd40216` docs(engine): correct stale hybrid-packing and maxChunkCap
+  comments (qwen38 quarantine lifted 2026-09-28).
+- `0ac089a` fix(compiler): `?sg=0` (subgroups:false) now disables matrix-unit
+  pipelines; new `sg-flag-reaches-chunk-gemm.test.ts` red 2/4 → green 4/4.
+- `4a75683` fix(engine): stage-scoped KV/GDN state allocation and stage-local
+  attention ordinals; `allocKVPages`/`Int8`/`allocKVFor` take `layerRange`;
+  share.ts and loading-ui pass stage ranges. New `stage-state-scope.test.ts`
+  red 8/9 → green 9/9.
+- `c9462ea` fix(engine): destroy() covers leaked optimistic/spec-decode
+  buffers; `readMoeTrace` guarded. Behavioural GPU proof still open (ZTVM-013).
+
+**Final local gates**: `npm run typecheck` exit 0; `npm run test` 60 files /
+1535 tests passed; `npm run build` exit 0 (2.31s). Kernel suites earlier:
+run.mjs 33/33 (23 skips), int8-affine 2/2, compile-all-specs 16 specs,
+compile-qwen 18/18 (8 skips), mlx-repack bf16 pass (2 skipped). E2E weightless
+6/6 on system Chrome.
+
+**Still UNRUN / blocked**: full all-mutation gate run; qwen35/qwen38/sgmat/mlx
+real-weight kernel suites; room routing e2e; split-serve e2e token identity;
+weight-gated e2e/fidelity/quality/perf; cloud GPU; Apple Silicon Metal gates;
+behavioural post-destroy GPU test (ZTVM-013).
+
+**Next**: derived ownership (`track()`) + a fake-device/GPU test for destroy
+and `readMoeTrace` (ZTVM-013); then weightless room-routing gate
+(`scripts/room-routing-test.mjs` needs wrangler dev/npx — not on PATH) or
+exercise a distinct free fallback model (ZTVM-009).

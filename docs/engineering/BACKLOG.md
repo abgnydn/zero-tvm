@@ -28,9 +28,13 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
 - **Verification commands**: `opencode-cli api get "/api/agent?location[directory]=<repo>"`,
   `/api/model`, `/api/mcp`; same queries for an outside temp directory.
 - **Hardware requirements**: None.
-- **Status**: `in_progress` (config active and isolation checked; agent
-  validation pending).
-- **Remaining uncertainty**: Live subagent validation results for all 7 roles.
+- **Status**: `done` (2026-12-22). Config active and isolation checked; all 7
+  roles dispatched representative work: orchestrator, architect, reviewer,
+  researcher, gpu-engineer, qa-engineer PASS; software-engineer wrote the
+  ZTVM-005 changes then hit a provider error before verification, orchestrator
+  verified and committed them (`e140dfc`).
+- **Remaining uncertainty**: Distinct-model fallback dispatch exercise is
+  tracked under ZTVM-009.
 
 ## ZTVM-002 — Baseline verification and local capability matrix
 
@@ -85,10 +89,13 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
 - **Verification commands**: new runner command + negative check that a
   deliberately wrong reference fails.
 - **Hardware requirements**: Local Intel UHD via Chrome or Dawn with f16.
-- **Status**: `open` (investigation assigned to gpu-engineer).
-- **Remaining uncertainty**: Whether Dawn can expose D3D12 f16 via feature
-  flags, or whether a browser-hosted runner is needed; subgroup size on Intel
-  may be 16/32 and must be probed.
+- **Status**: `done` (commit `dc0d653`, 2026-12-22). Root cause: Dawn defaults
+  to D3D12 on Windows, which exposes neither feature on this Intel driver;
+  `backend=vulkan` exposes both. Verification: `tests/kernels/run.mjs` 33/33
+  correct (23 skipped for subgroup size 16 < 32); `int8-affine.mjs` 2/2;
+  `compile-all-specs.mjs` 16/16 specs compile; `compile-qwen.mjs` 18/18.
+- **Remaining uncertainty**: 32-lane subgroup variants still need real 32-lane
+  hardware (Apple Silicon/AMD/NVIDIA); other Windows GPU vendors untested.
 
 ## ZTVM-005 — Cross-platform lock for `scripts/mutation-gate.mjs`
 
@@ -107,8 +114,16 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
   side-effect free.
 - **Verification commands**: new unit test + `node scripts/mutation-gate.mjs --list`.
 - **Hardware requirements**: None.
-- **Status**: `open`.
-- **Remaining uncertainty**: Stale lock policy (PID liveness check vs timeout).
+- **Status**: `done` (commit `e140dfc`, 2026-12-22). `scripts/gate-lock.mjs`
+  (mkdir-exclusive + owner.json, stale same-host dead-pid reclaim via atomic
+  rename, token-checked release, `ZTVM_GATE_LOCK_DIR` override), `--list`
+  before lock, win32 npm/git spawn through cmd.exe with quoting, harness vs
+  red-suite separation, and `tests/unit/gate-lock.test.ts`. Verified: targeted
+  tests 31/31, typecheck 0, real `node scripts/mutation-gate.mjs think-block`
+  exit 0 (baseline green, mutation caught by chatml-generations.test.ts, 1/1
+  without holes, src restored, no lock/report left).
+- **Remaining uncertainty**: Full all-mutation gate run (~minutes) not run
+  locally; only the single `think-block` mutation was exercised plus unit tests.
 
 ## ZTVM-006 — Run weightless browser e2e on local Chrome
 
@@ -126,9 +141,13 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
 - **Verification commands**:
   `PUPPETEER_EXECUTABLE_PATH="C:\Program Files\Google\Chrome\Application\chrome.exe" npx vitest run tests/e2e/gate.test.ts tests/e2e/boot-card-fits-the-panel.test.ts`
 - **Hardware requirements**: Local Chrome (system).
-- **Status**: `open`.
-- **Remaining uncertainty**: Headful Chrome window handling on this desktop
-  session; port 5301 availability.
+- **Status**: `done` (commit `fde5ef8`, 2026-12-22). Two Windows harness defects
+  fixed on the way: spawn of extensionless `node_modules/.bin/vite` (ENOENT)
+  replaced with `node node_modules/vite/bin/vite.js`; Vite watcher EBUSY crash
+  on the in-repo Chrome profile fixed with
+  `server.watch.ignored: ['**/.tests-cache/**']`. Result: 2 files / 6 tests
+  passed (52.73s) with `PUPPETEER_EXECUTABLE_PATH` set to system Chrome.
+- **Remaining uncertainty**: Weight-gated e2e suites remain UNRUN (no mirror).
 
 ## ZTVM-007 — Audit source/runtime invariants and hidden gaps (Workstreams A, C, E, F, G)
 
@@ -144,8 +163,10 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
   proposed tests; confirmed issues promoted to concrete backlog items.
 - **Verification commands**: N/A (audit); follow-up items carry their own.
 - **Hardware requirements**: None for static audit; GPU for kernel findings.
-- **Status**: `in_progress` (architect subagent launched).
-- **Remaining uncertainty**: Findings not yet received.
+- **Status**: `done` (2026-12-22, architect `subq-savant-1.4-free#max`).
+  Delivered 4 observed findings + 3 open questions, promoted to ZTVM-011..014.
+- **Remaining uncertainty**: Open questions (MoE tune probe shape, stale
+  comments on hybrid packing / maxChunkCap) tracked in ZTVM-014.
 
 ## ZTVM-008 — Free cloud GPU verification path (Colab/Kaggle/Modal)
 
@@ -163,9 +184,14 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
   gate there and record raw output; if blocked, state exact blocker.
 - **Verification commands**: TBD from research.
 - **Hardware requirements**: Free cloud GPU (T4-class) + account auth.
-- **Status**: `blocked` pending researcher evidence / auth.
-- **Remaining uncertainty**: Whether any existing auth exists; provider terms
-  in 2026; Colab MCP interaction.
+- **Status**: `blocked` (research done 2026-12-22, EXPERIMENTS.md E-007): no
+  zero-payment, unattended hardware-GPU path without new credentials; GHA
+  hosted runners are CPU lavapipe only (already used by CI); Kaggle token flow
+  is plausible but requires account token/possible phone verification and its
+  WebGPU support is undocumented; Colab/Modal/HF ZeroGPU fail constraints.
+- **Remaining uncertainty**: Whether the user already has a Kaggle token and
+  wants an unattended Kaggle GPU run attempted; actual WebGPU viability there
+  is unverified. No cloud GPU run performed.
 
 ## ZTVM-009 — Zero-cost model fallback mechanism
 
@@ -184,7 +210,13 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
 - **Verification commands**: project model catalog shows only `opencode`;
   agent validation log records actual models.
 - **Hardware requirements**: None.
-- **Status**: `in_progress` (policy + matrix in place; exercise pending).
+- **Status**: `in_progress` (policy + matrix in place; researcher confirmed
+  2026-12-22 no native per-agent fallback chain in OpenCode v2.6.6, docs and
+  issue #7602. One real provider failure occurred: software-engineer
+  `mimo-v2.6-flash-free` hit "OpenCode Go is active. Switch to an OpenCode Go
+  model to keep going." after writing its patch; paid model was NOT selected,
+  and the orchestrator took over verification/commit. A distinct fallback
+  MODEL dispatch is still unexercised).
 - **Remaining uncertainty**: Whether a thin project-local `opencode run`
   wrapper with ordered free models is worth adding; whether the third-party
   plugin is compatible with 2.6.6 and safe.
@@ -194,19 +226,152 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
 - **Priority**: P2
 - **Evidence**: Brief workstreams A–I.
 - **Status of coverage**:
-  - A source audit — in progress (ZTVM-007).
-  - B numerical correctness — blocked locally for GPU until ZTVM-004;
-    unit/tokenizer baseline green after ZTVM-003.
-  - C runtime ownership — covered by ZTVM-007 audit scope (agent server /
-    station / queue).
+  - A source audit — done (ZTVM-007), findings fixed in ZTVM-011..014.
+  - B numerical correctness — scalar/f16/int8/compile-all/qwen kernel suites
+    run green locally after ZTVM-004; subgroup-matrix E5/sgmat and 32-lane
+    variants remain hardware-blocked (honest skips).
+  - C runtime ownership — audit found stage state duplication and destroy
+    list drift; fixed in ZTVM-012 (`4a75683`) and partially ZTVM-013
+    (`c9462ea`); derived ownership + behavioural test still open.
   - D GPU perf — blocked locally without subgroup-matrix / weights; adapter
-    features measured in ENVIRONMENT.md.
-  - E observability — covered by ZTVM-007; local browser e2e via ZTVM-006.
+    features measured in ENVIRONMENT.md; MoE probe shape bug fixed (ZTVM-014).
+  - E observability — local browser e2e green (ZTVM-006); destroy guard fix
+    in ZTVM-013.
   - F Kev decision inference — unit-testable parts baseline; real-weight
     parity blocked (no `.weights-local/`, no cloud GPU).
-  - G distributed inference — room routing e2e needs `wrangler dev`/npx;
-    not yet run (UNRUN).
-  - H portability — CRLF fix done (ZTVM-003); lock portability open (ZTVM-005).
+  - G distributed inference — stage-scoped state fixed (ZTVM-012); room
+    routing e2e needs `wrangler dev`/npx and split e2e needs weights: UNRUN.
+  - H portability — CRLF fix (ZTVM-003), Vulkan fallback (ZTVM-004), e2e
+    Windows fixes (ZTVM-006), portable mutation-gate lock (ZTVM-005).
   - I docs/research — ENVIRONMENT/DECISIONS/EXPERIMENTS in place; cloud GPU
-    and free-tier research via researcher.
-- **Remaining uncertainty**: Specific fixes depend on audit findings.
+    and fallback research delivered (E-007, ZTVM-008/009).
+- **Remaining uncertainty**: ZTVM-013 derived ownership/test; weight- and
+  hardware-gated gates listed in BASELINE.md remain UNRUN.
+
+## ZTVM-011 — `paramForSpec` identity-keyed lookup rejects `?ctx=` specs
+
+- **Priority**: P1
+- **Evidence**: `src/zero-tvm/model-registry.ts:93-97` matched
+  `SHIPPED_MODELS` by `m.spec === spec`; `specWithCtx` (`:119-126`) returns a
+  new object from `makeModelSpec` with the same `id`. `share.ts:547,658` passes
+  the `specFromSearch` spec (which applies `?ctx=`, `model-select.ts:54-55`)
+  into `paramForSpec` inside `hostRoom`.
+- **Affected modules**: `src/zero-tvm/model-registry.ts`,
+  `tests/unit/registry-disposition.test.ts`.
+- **Dependencies**: None.
+- **Expected benefit**: `?ctx=`-resized models can host rooms; hosting links
+  resolve to the canonical `?model=` param instead of throwing after boot.
+- **Acceptance criteria**: For every shipped model,
+  `paramForSpec(specWithCtx(spec, spec.pageSize)) === param`.
+- **Verification commands**: `npm run test -- registry-disposition` (exact:
+  `node node_modules/vitest/vitest.mjs run tests/unit/registry-disposition.test.ts`),
+  `npm run typecheck`.
+- **Hardware requirements**: None.
+- **Status**: `done` (commit `7a87069`, 2026-12-22). New round-trip test was
+  red on HEAD (15 failed / 124 passed), green after fix (139/139).
+- **Remaining uncertainty**: No browser-level `share.html?ctx=` e2e run (needs
+  weights/signaling); static path is covered by the unit test.
+
+## ZTVM-012 — Pipeline stages allocate whole-model KV/GDN state; `?sg=0` does not reach chunk GEMM
+
+- **Priority**: P1 (memory correctness on split serving) / P2 (`?sg=0`)
+- **Evidence**: Architect audit 2026-12-22. `allocKVFor`/`allocKVPages`
+  (`engine-core.ts:108-128, 261-269`), GDN conv/recur buffers
+  (`:938-949`), and `GdnRewindRing` (`gdn-rewind.ts:51-56`) take no
+  `layerRange`; `share.ts:600-602`, `loading-ui.ts:339`, `agent-host.ts:177`
+  pass the full spec while `layerRange` reaches only `buildDecodeEngine`.
+  `variants.ts:11,170-172` defines `?sg=0` as disabling subgroup shaders, but
+  `compile()` builds matrix-unit pipelines from `device.features`
+  (`compiler.ts:356-363`) and `buildChunkPrefill` derives availability from
+  those pipelines (`engine-core.ts:3723-3724, 3838-3839, 3945-3953`).
+- **Affected modules**: `src/zero-tvm/engine-core.ts`,
+  `src/zero-tvm/gdn-rewind.ts`, `src/zero-tvm/share.ts`,
+  `src/zero-tvm/loading-ui.ts`, `src/zero-tvm/agent-host.ts`,
+  `src/compiler/compiler.ts`, `src/zero-tvm/variants.ts`.
+- **Dependencies**: None for unit tests; split-serve e2e needs weights + relay.
+- **Expected benefit**: A two-machine split holds only its stage's KV/GDN
+  state (~half or less per stage instead of whole-model duplication); `?sg=0`
+  becomes a truthful bisection arm.
+- **Acceptance criteria**: Fake-device unit test counts KV/GDN allocations per
+  layer range (fails on HEAD); `node scripts/split-serve-e2e.mjs` token-identical
+  (needs weights; UNRUN locally); pure function test asserting
+  `subgroups:false => chunk GEMM candidates == ['matvec']`.
+- **Verification commands**: new unit test(s), `npm run typecheck`,
+  `node scripts/split-serve-e2e.mjs` (hardware/weights required).
+- **Hardware requirements**: None for allocation-count test; real GPU + weights
+  + Wrangler dev for split e2e.
+- **Status**: `done` for both halves (commits `0ac089a` ?sg=0 compiler gate and
+  `4a75683` stage-scoped KV/GDN state). Added `layerRangeBounds`,
+  `stageKvIndex`, `stageGdnLayers`, `stageAttnCount`; allocators accept
+  `layerRange`; share.ts host/helper and loading-ui pass their range; engine
+  uses stage-local ordinals and allocates in-range GDN state only. Verified:
+  `tests/unit/sg-flag-reaches-chunk-gemm.test.ts` 4/4 (red 2/4 before),
+  `tests/unit/stage-state-scope.test.ts` 9/9 (red 8/9 before), typecheck and
+  build exit 0, full unit suite 60 files / 1535 tests.
+- **Remaining uncertainty**: `node scripts/split-serve-e2e.mjs` token-identity
+  proof is UNRUN (needs weights + Wrangler dev); `?sg=0` boot-log check on a
+  real subgroup-matrix GPU is UNRUN (hardware absent).
+
+## ZTVM-013 — `destroy()` ownership list is hand-kept and has drifted
+
+- **Priority**: P2
+- **Evidence**: Architect audit 2026-12-22. Owned-buffer list at
+  `engine-core.ts:5280-5303` omits `specTopkU` (`:1046, 2131`) and the
+  optimistic-recorder buffers `optSlotIds`, `optTranslateU`, `optStaging`,
+  `ckptResidual/Hidden/Conv/Recur` (`:1329-1350`). `readMoeTrace` is returned
+  bare (`:5319`) despite the post-destroy guard comment (`:5306-5313`).
+- **Affected modules**: `src/zero-tvm/engine-core.ts`.
+- **Dependencies**: None.
+- **Expected benefit**: Long-lived engine churn stops leaking per-engine
+  buffers; post-destroy trace reads fail synchronously instead of surfacing
+  async Dawn validation errors.
+- **Acceptance criteria**: allocations go through a `track()` helper (or
+  equivalent derived list) so no allocation site bypasses it; unit/GPU test
+  confirms post-destroy `readMoeTrace()` throws the named guard error and
+  every created buffer is destroyed.
+- **Verification commands**: new test + `npm run test:kernels`; mutation-gate
+  entry candidate.
+- **Hardware requirements**: GPU (buffer creation/destroy behaviour) or a fake
+  device in vitest.
+- **Status**: `in_progress` — leak fix in `c9462ea` (added `specTopkU`,
+  `optSlotIds`, `optTranslateU`, `optStaging`, `ckptResidual/Hidden/Conv/Recur`
+  to destroy(); wrapped `readMoeTrace` in `guard()`). Typecheck and existing
+  unit tests pass. The derived `track()` ownership refactor and behavioural
+  post-destroy test remain open.
+- **Remaining uncertainty**: No automated test yet proves post-destroy
+  `readMoeTrace()` throws or counts destroyed buffers; needs a fake-device or
+  GPU engine build.
+
+## ZTVM-014 — Verify suspected MoE tune-probe shape bug and stale comments
+
+- **Priority**: P2
+- **Evidence**: Architect audit 2026-12-22 (hypothesis, not confirmed).
+  `engine-core.ts:3891-3894` sets `probeN = cAttnDim` for MoE but the real
+  c_attn dispatch binds `qkv*` (`:4202`); on qwen36 `N=9216` against a
+  `9x512`-row gate stack suggests out-of-bounds-clamped reads and a tuning
+  shape that never ships. Also stale text: `forwardHiddenPacked:3313-3319`
+  says "A hybrid cannot pack" while `packedOK` (`:3765`) allows hybrids and
+  `CLAUDE.md` says they pack; `model-spec.ts:355-365` still calls
+  `maxChunkCap` an unsolved quarantine while `chunk-cap-quarantine.test.ts:46-54`
+  records it lifted.
+- **Affected modules**: `src/zero-tvm/engine-core.ts`,
+  `src/compiler/model-spec.ts`.
+- **Dependencies**: None for inspection; qwen36 weights for a real probe run.
+- **Expected benefit**: GEMM tuning ranks the shipped shapes; comments match
+  actual hybrid packing and chunk-cap status.
+- **Acceptance criteria**: Confirm or refute OOB reads by reading the probe
+  call and buffer sizes; if real, add a pure/unit check for probe dimensions vs
+  bound buffers and fix; correct comments in the same or separate doc commit.
+- **Verification commands**: `npm run typecheck`, `npm run test`, targeted
+  kernel/spec tests; real qwen36 tune output requires weights (UNRUN).
+- **Hardware requirements**: None for static check/comment fixes; GPU+weights
+  for measuring any performance effect.
+- **Status**: `done` for the confirmed parts (commits `db5a0e1` probe selection
+  + tests, `dd40216` stale-comment corrections). Verified with
+  `tests/unit/chunk-gemm-probe.test.ts` 7/7 (red before helper), full suite
+  green. The suspected OOB read was confirmed for pooled MoE builds: the probe
+  now chooses the first layer with fitting dense qkv buffers (cAttnDim rows) or
+  skips tuning.
+- **Remaining uncertainty**: Real qwen36/qwen36q3 boot tuning output is UNRUN
+  (no weights); the timing effect of the old wrong-shape probe on real
+  hardware is unmeasured.

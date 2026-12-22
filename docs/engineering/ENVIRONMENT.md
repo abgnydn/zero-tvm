@@ -61,17 +61,32 @@ Script saved at `%TEMP%\opencode\ztv\webgpu-probe.cjs` (temp only).
 - result: `FAIL: adapter lacks shader-f16; cannot exercise the f16 kernels`
   (exit 1).
 
-So the native Node kernel harness does not exercise f16/subgroup kernels on
-this machine as checked in, while system Chrome does expose both features.
-Closing this gap (running f16 kernels through Chrome or a Dawn config that
-exposes f16) is backlog item ZTVM-004.
+So the native Node kernel harness did not exercise f16/subgroup kernels on
+this machine at baseline. **Resolved 2026-12-22 by commit `dc0d653` (ZTVM-004):**
+`getDevice()` now tries `backend=vulkan` first on Windows and the adapter reports
+`Intel Corporation: 101.7088 | shader-f16: true | subgroups: yes (size 16)`.
+Reported skips are only the 32-lane `_sg` variants (adapter subgroup size is 16).
+Chrome and Dawn now agree on the same f16 feature set.
 
 ## Cloud GPU status (free tiers, zero-cost constraint)
 
-Not yet verified for unattended use. Colab/Kaggle require interactive sign-in
-and/or account tokens; Modal/cloud providers require account setup and
-typically payment verification, which is out of scope (no payment details).
-No cloud GPU run has been performed; cloud-only gates are UNRUN locally.
+Researched 2026-12-22 from primary sources (see `EXPERIMENTS.md` E-007 and the
+researcher entry in `AGENT_ROUTING.md`):
+
+- **GitHub Actions hosted runners**: zero-payment, unattended, but software
+  WebGPU only (Mesa lavapipe on CPU Vulkan) — already what this repo's CI
+  runs; subgroup variants skip. No hardware GPU.
+- **Kaggle Notebooks**: free T4, token-based API supports unattended runs and
+  may require phone verification; CUDA only in documented terms, headless
+  WebGPU/Chrome kernel testing undocumented/unverified. Not attempted.
+- **Google Colab**: free but interactive OAuth by default; unattended use needs
+  pre-existing Google Cloud ADC; not a reliable unattended runner.
+- **Hugging Face Spaces ZeroGPU**: Gradio/PyTorch-only, short call caps, not a
+  general CLI GPU box; dedicated GPU requires a payment method.
+- **Modal**: free monthly credit, but GPU use explicitly requires a payment
+  method on file — forbidden under this project's zero-cost rule.
+
+No cloud GPU run has been performed; cloud-only gates remain UNRUN locally.
 
 ## Isolation facts
 
