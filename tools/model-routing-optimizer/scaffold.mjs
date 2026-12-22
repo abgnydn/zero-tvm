@@ -56,7 +56,7 @@ function buildPrompt(project) {
     'Read the agent files in .opencode/agents/, docs/model-routing/ROUTING.md, docs/model-routing/LOG.md, and any project validation/experiment logs named there.',
     'Check the primary online sources listed in config; treat public leaderboards as weak context only and record unreachable sources honestly.',
     'Apply only evidence-backed updates per the playbook decision rules; keep agent primaries free-first with the configured fallback provider.',
-    'Never enter payment details, start or upgrade a subscription, enable paid balance/usage, edit global OpenCode config or other projects, or push/deploy/publish; local commits only.',
+    'Never enter payment details, start or upgrade a subscription, enable paid balance/usage, or edit global OpenCode config or other projects. Push/PR/deploy/publish only when the project owner authorizes it and only under the project configured personal account and remote (verify account first; never force-push); otherwise commit locally only.',
     'Run at most maxDailyProbes tiny read-only probes only if free quota is available and a concrete candidate/doubt exists; skip probes if quota is exhausted.',
     'Append a dated row to the routing log with catalog delta, evidence, probes/verification, decision, actual models used, and anything unreachable/UNRUN. Commit changes locally (or log no-change) and finish with a concise report.',
   ].join(' ')

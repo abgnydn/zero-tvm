@@ -30,8 +30,15 @@ this repository. Follow it together with `CLAUDE.md` and `docs/VERIFICATION.md`.
   config, global environment variables, OS settings, other repositories, or
   system-wide tools. Changes to the global profile require an explicit owner
   request. Do not install WSL.
-- Local commits only. Never `git push`, deploy, publish, rewrite shared history,
-  or force-push. Pushes/deploys need explicit human approval outside the session.
+- Owner authorization (2026-12-22): git push, PR create/merge, deploy, and
+  publish are permitted once checks pass. Always use the personal GitHub
+  account `abgnydn` (Ahmet Barış Günaydın): before pushing, verify
+  `gh auth status` shows `abgnydn` active (gh CLI at
+  `C:\Users\azend\AppData\Local\Temp\opencode\gh\bin\gh.exe`) and `git remote -v`
+  points to `github.com/abgnydn/<repo>`; if not, stop and report. Repo-local
+  commit identity: `git config --local user.name "Ahmet Barış Günaydın"` and
+  `git config --local user.email "45149948+abgnydn@users.noreply.github.com"`.
+  Never force-push or rewrite shared history unless the owner explicitly asks.
 - Preserve existing user work. Do not revert or overwrite unrelated changes.
 - Do not publish file, kernel, or line counts in user-facing docs/reports.
 

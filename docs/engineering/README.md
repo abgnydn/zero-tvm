@@ -40,8 +40,10 @@ automations are project-scoped; adopt the kit per project (ADR-0014).
   ADR-0019) with shared agents and `MODEL_ROUTING.md`; project-only pieces
   such as `gpu-engineer` stay here. Autonomous sessions never edit global
   OpenCode config.
-- No push, deploy, publish, or shared-history rewrite without explicit human
-  approval. Local verified commits only.
+- Push, PR create/merge, deploy, and publish are owner-authorized (2026-12-22)
+  after checks pass, always under personal GitHub account `abgnydn` (verify gh
+  auth and remote first; never force-push or rewrite shared history without
+  explicit owner request).
 - No fabricated measurements, results, or claims. UNRUN is not PASS. Do not
   weaken verification standards.
 - Numerical correctness > research integrity > architectural simplicity >

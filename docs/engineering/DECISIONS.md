@@ -444,3 +444,39 @@
   (`opencode/deepseek-v4.1-flash-free#max`). Config document reports
   `instructions=["~/.config/opencode/MODEL_ROUTING.md"]`; the service loaded
   both global `AGENTS.md` and `MODEL_ROUTING.md` live in this session.
+
+## ADR-0020 — Owner authorizes push/PR/deploy under personal account abgnydn
+
+- **Date**: 2026-12-22
+- **Status**: Accepted (owner decision)
+- **Context**: The MarkView session was blocked trying to push
+  `perf/viewer-render-trims` because the global and ZeroTVM configs denied
+  `git push*`, `*git.exe push*`, `gh pr create*`, `gh pr merge*`, and deploy/
+  publish commands (ADR-0016/ADR-0019). The owner said they are fine with
+  git push, opening PRs, and related operations, provided everything always
+  uses their personal GitHub account `abgnydn`.
+- **Decision**: Remove the push/PR/deploy/publish deny rules from global
+  `~/.config/opencode/opencode.jsonc` and ZeroTVM `opencode.jsonc` (keep
+  machine-wide install, OS-change, and `external_directory` denies). Add a
+  global GitHub identity rule: always use `abgnydn`; before any push/PR verify
+  `gh auth status` shows `abgnydn` active and `git remote -v` points to
+  `github.com/abgnydn/<repo>`; otherwise stop and report. Set repo-local git
+  identity in ZeroTVM and MarkView to `Ahmet Barış Günaydın
+  <45149948+abgnydn@users.noreply.github.com>` (the verified noreply identity
+  on abgnydn's GitHub commits). Never force-push or rewrite shared history
+  unless explicitly requested. Update prompts/docs, the portable kit, and the
+  daily-review playbook accordingly.
+- **Consequences**: Agents can push, open/merge PRs, deploy, and publish after
+  verification; pushes and `gh` operations authenticate as `abgnydn` (gh CLI
+  verified active account `abgnydn`; both remotes `github.com/abgnydn/*`).
+  Existing local ZeroTVM/MarkView commits authored before this decision retain
+  their old author e-mails; only future commits use the personal noreply
+  identity unless history is deliberately rewritten. Daily model-fit
+  automations still default to local commits, with push allowed under the same
+  account check.
+- **Verification**: `gh auth status` reports active `abgnydn`; remotes for
+  ZeroTVM (`github.com/abgnydn/zero-tvm.git`) and MarkView
+  (`github.com/abgnydn/markview.git`); `git config --local --get user.email` in
+  both repos returns `45149948+abgnydn@users.noreply.github.com`; global and
+  project configs reloaded live; `npm run typecheck` exit 0; scaffold tests
+  pass.

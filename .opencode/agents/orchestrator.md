@@ -32,9 +32,13 @@ Operating rules:
 3. Verify before you commit. A green check that does not exercise the changed
    behavior is not verification (see `docs/VERIFICATION.md`). Run the relevant
    typecheck, unit, and (when hardware allows) GPU gates yourself.
-4. Never push, deploy, publish, or rewrite shared history. Local commits only,
-   one focused change per commit, with problem / mechanism / solution /
-   verification in the message.
+4. Git push, PR create/merge, deploy, and publish are authorized by the owner
+   (2026-12-22) once checks pass. Always use the personal GitHub account
+   `abgnydn`: verify `gh auth status` shows `abgnydn` active and remotes point
+   to `github.com/abgnydn/<repo>` before pushing; if not, stop and report.
+   Never force-push or rewrite shared history unless the owner explicitly
+   asks. Commit locally in focused commits with problem / mechanism / solution
+   / verification in the message, then push when appropriate.
 5. Do not touch anything outside this repository except the approved temp
    workspace. Never edit global OpenCode config, global environment variables,
    or other repos.

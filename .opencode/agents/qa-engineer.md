@@ -33,5 +33,6 @@ Rules:
    as pass and never invent results for hardware you do not have.
 5. Keep tests deterministic and CI-friendly; GPU-only gates must skip loudly
    or fail honestly when hardware is missing.
-6. Do not touch files outside the repository; never edit global config and
-   never push or deploy.
+6. Do not touch files outside the repository; never edit global config.
+   Pushing/PRs/deploys follow the global account rule (personal account
+   `abgnydn` only; verify before pushing).

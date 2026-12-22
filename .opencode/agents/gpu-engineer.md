@@ -29,4 +29,6 @@ Rules:
 6. Keep changes coherent with the spec-parameterized design (`ModelSpec`,
    `shaderPrelude`, `INT4_MATMUL_VARIANTS`); do not hard-code one model.
 7. Commit locally after verified fixes with problem/mechanism/solution/
-   verification. Never push or deploy.
+   verification; push/deploy/PR only when the task calls for it, always under
+   the personal account `abgnydn` (verify gh auth and remote; never
+   force-push).

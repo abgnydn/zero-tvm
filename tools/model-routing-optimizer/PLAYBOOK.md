@@ -23,8 +23,10 @@ It is a **proposal-and-apply-when-clear** loop, not a leaderboard chaser.
   price changes even when no pin changes.
 - Project isolation: edit only this project and approved temp workspace. Never
   edit global OpenCode config, global environment variables, OS settings, other
-  projects, or system tools. Never push, deploy, publish, or force-push; local
-  commits only.
+  projects, or system tools. Git push/PR/deploy/publish only when the project's
+  instructions or owner authorize it; always verify the configured personal
+  account and remote first (never push under another account; never force-push
+  or rewrite shared history). Otherwise commit locally only.
 - Honesty: never fabricate measurements, catalog facts, or source results.
   Record actual model + variant, date, command/URL, and what was UNRUN or
   unreachable. A green task that did not check behavior is not evidence.

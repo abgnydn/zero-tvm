@@ -33,8 +33,10 @@ It is a **proposal-and-apply-when-clear** loop, not a leaderboard chaser.
   changes even when no pin changes.
 - Project isolation: edit only this repository and approved temp workspace.
   Never edit `~/.config/opencode`, global environment variables, OS settings,
-  other repos, or system tools. Never push, deploy, publish, or force-push;
-  local commits only.
+  other repos, or system tools. Push/PR/deploy/publish are owner-authorized
+  (2026-12-22) only under personal account `abgnydn` after verifying gh auth
+  and remote; this daily review commits locally and pushes only when safe
+  (never force-push).
 - Honesty: never fabricate measurements, catalog facts, or source results.
   Record actual model + variant, date, command/URL, and what was UNRUN or
   unreachable. A green task that did not check behavior is not evidence.

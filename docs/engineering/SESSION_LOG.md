@@ -382,3 +382,25 @@ exercise a distinct free fallback model (ZTVM-009).
   rejected with `permission.rejected: shell`; `git ls-remote` is not denied.
   This is the intended guardrail (stricter than MarkView's PR workflow); owner
   may push manually or request a MarkView-only project permission override.
+
+## 2026-12-22 — Session 1, phase 17: push/PR authorized under personal account abgnydn
+
+- **Owner decision**: okay to git push, open PRs, and related operations, but
+  always use personal GitHub account `abgnydn`.
+- **Removed** the push/deploy/publish/PR deny rules from global
+  `~/.config/opencode/opencode.jsonc` and ZeroTVM `opencode.jsonc` (kept
+  machine-wide install/OS/`external_directory` guardrails). ADR-0020 added.
+- **Account verification and enforcement**: `gh auth status` active account
+  `abgnydn`; gh CLI at `C:\Users\azend\AppData\Local\Temp\opencode\gh\bin\gh.exe`;
+  remotes `github.com/abgnydn/zero-tvm.git` and `github.com/abgnydn/markview.git`;
+  repo-local git identity set in both repos to `Ahmet Barış Günaydın
+  <45149948+abgnydn@users.noreply.github.com>`. Global `AGENTS.md` and
+  orchestrator/software-engineer/qa-engineer prompts, ZeroTVM project agent
+  prompts, AGENT_PROTOCOL, README, MODEL_ROUTING_OPTIMIZER, and portable kit
+  PLAYBOOK/scaffold prompt updated to allow authorized push/PR/deploy/publish
+  under `abgnydn` with pre-push verification; no force-push without explicit
+  owner request.
+- **Note**: ZeroTVM/MarkView commits created before this phase retain earlier
+  author e-mails; push them as-is unless the owner asks to rewrite history.
+- **Verification**: see ADR-0020; `npm run typecheck`, scaffold tests, and live
+  config reload checked below.

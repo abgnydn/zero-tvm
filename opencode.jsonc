@@ -45,33 +45,10 @@
   "permissions": [
     { "action": "shell", "resource": "*", "effect": "allow" },
 
-    // Autonomy never pushes or deploys. Those need explicit human approval
-    // outside the agent session. Patterns match actual invocations (start of
-    // command or after a chain separator) so ordinary commands whose text
-    // happens to contain words like "push" are not blocked.
-    { "action": "shell", "resource": "git push*", "effect": "deny" },
-    { "action": "shell", "resource": "*&& git push*", "effect": "deny" },
-    { "action": "shell", "resource": "*; git push*", "effect": "deny" },
-    { "action": "shell", "resource": "*| git push*", "effect": "deny" },
-    { "action": "shell", "resource": "*$git push*", "effect": "deny" },
-    { "action": "shell", "resource": "*git.exe push*", "effect": "deny" },
-    { "action": "shell", "resource": "wrangler deploy*", "effect": "deny" },
-    { "action": "shell", "resource": "wrangler pages deploy*", "effect": "deny" },
-    { "action": "shell", "resource": "*&& wrangler deploy*", "effect": "deny" },
-    { "action": "shell", "resource": "*; wrangler deploy*", "effect": "deny" },
-    { "action": "shell", "resource": "*&& wrangler pages deploy*", "effect": "deny" },
-    { "action": "shell", "resource": "*; wrangler pages deploy*", "effect": "deny" },
-    { "action": "shell", "resource": "*npx wrangler deploy*", "effect": "deny" },
-    { "action": "shell", "resource": "*npx wrangler pages deploy*", "effect": "deny" },
-    { "action": "shell", "resource": "npm publish*", "effect": "deny" },
-    { "action": "shell", "resource": "*&& npm publish*", "effect": "deny" },
-    { "action": "shell", "resource": "*; npm publish*", "effect": "deny" },
-    { "action": "shell", "resource": "gh pr create*", "effect": "deny" },
-    { "action": "shell", "resource": "gh pr merge*", "effect": "deny" },
-    { "action": "shell", "resource": "*&& gh pr create*", "effect": "deny" },
-    { "action": "shell", "resource": "*&& gh pr merge*", "effect": "deny" },
-    { "action": "shell", "resource": "*; gh pr create*", "effect": "deny" },
-    { "action": "shell", "resource": "*; gh pr merge*", "effect": "deny" },
+    // Owner authorization (2026-12-22): git push, PR create/merge, deploy,
+    // and publish are permitted when work is verified. Always use the personal
+    // GitHub account `abgnydn` (verify `gh auth status` and remotes first);
+    // never force-push or rewrite shared history unless the owner asks.
 
     // No machine-wide installs or OS configuration changes.
     { "action": "shell", "resource": "*npm install -g*", "effect": "deny" },
