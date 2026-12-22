@@ -603,3 +603,40 @@ exercise a distinct free fallback model (ZTVM-009).
   static portrait does not reflect pool/context picker ear/body changes;
   new-model workflow needs `npm run render:mascots` (unit test enforces);
   deployment still not run. Recorded E-018.
+
+## 2026-12-22 — Session 1, phase 24: responsive UI/UX audit and fixes (all sizes)
+
+- **Owner**: asked to check UI/UX improvements overall for all sizes after the
+  phone rendering passes.
+- **Audit**: landing at 11 viewports (360x740, 390x844, 430x932, 844x390,
+  768x1024, 1024x768, 1280x720, 1366x768, 1440x900, 1920x1080, 2560x1440;
+  touch emulation on mobile cases) plus docs/share/zero-tvm at 390/768/1366,
+  collecting screenshots and rect/overflow/target-size metrics into local
+  ignored `.tests-cache/ui-audit/`.
+- **Findings / fixes (`621d6ce`)**:
+  - 1024x768: desktop columns left the stage 124px wide with ENTER overlapping
+    the roster → stack breakpoint 900→1120px.
+  - 1280x720 / 1366x768: wrapped nameplate and 107/154px stage → 1121-1439px
+    viewport-scaled rails + `minmax(0,1fr)` stage, nowrap clamped nameplate
+    (stage 506x217 / 550x262, single-line nameplate across the roster).
+  - Phone landscape: `scrollIntoView` scrolled the window; duplicated nav
+    padding pushed ENTER to/below the fold at 667x375 → rail-internal scroll in
+    `landing.ts`, compact landscape rule with `padding-top:4px`.
+  - Touch targets: nav/footer links and variant chips 15-27px → 40px minimum
+    on coarse pointers (footer short words padded); audit small targets 0.
+  - docs phone: sidebar stacked above the article (H1 ~422px) → collapsible
+    "On this page" TOC (44px toggle, closes after link click), H1 top 128,
+    desktop fixed 260px sidebar unchanged.
+  - zero-tvm phone/tablet: `.app` expanded to 444px in a 390px viewport and
+    header controls were 15-29px at 768px → `minmax(0,1fr)` column, viewport-
+    capped popovers, 40px controls on phone and coarse-pointer tablets.
+  - New `tests/e2e/responsive-layout.test.ts` (7 tests) plus harness
+    `waitForGate:false` option.
+- **Verification**: `npm run typecheck` 0; e2e responsive-layout (7) +
+  mobile-render-weight (3) + entrance-motion-and-mobile (9) = 19/19 passed
+  (209.20s, system Chrome 159); `npm run test:unit` 65 files / 1576 tests
+  passed; `npm run build` exit 0; visual screenshots checked.
+- **UNRUN / notes**: no real-device profiling, no Lighthouse/axe pass, extreme
+  landscape heights below 375px untested, docs inline prose links stay 20px,
+  share desktop mouse targets unchanged, deployment not run. Recorded E-019
+  and ZTVM-017.

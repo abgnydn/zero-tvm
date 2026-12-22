@@ -582,3 +582,80 @@ Red→green evidence for the audit-driven fixes:
   compiles `localMirrorBase` to null); deployment not run. `docs/` or
   `CLAUDE.md` not yet updated with the `npm run render:mascots` step for new
   models (asset unit test fails loudly if forgotten).
+
+## E-019 — Responsive UI/UX audit across phone/tablet/laptop/desktop (2026-12-22)
+
+- **Trigger**: owner asked to check UI/UX improvements overall for all sizes
+  after the phone rendering passes. Audited the landing page at 11 viewports
+  (`360x740`, `390x844`, `430x932`, `844x390`, `768x1024`, `1024x768`,
+  `1280x720`, `1366x768`, `1440x900`, `1920x1080`, `2560x1440`; touch emulation
+  on mobile cases) and docs/share/zero-tvm at 390/768/1366 with screenshots and
+  DOM metrics (local ignored artifacts under `.tests-cache/ui-audit/`).
+- **Findings before fixes** (system Chrome 159 headless-new):
+  - `1024x768` landing: the three desktop columns left the stage 124px wide
+    and the 340px ENTER slab overlapped the roster.
+  - `1280x720` / `1366x768`: desktop nameplate wrapped to two lines and the
+    stage collapsed to 107 / 154px tall (the side columns took their 430+340px
+    maximum before the middle column got width).
+  - `844x390` phone landscape: initial paint called `scrollIntoView` on the
+    selected roster card, scrolling the window past the nameplate; `.cs-root`
+    padding repeated the in-flow nav height so ENTER sat at the fold edge
+    (at 667x375 it was below the fold).
+  - Touch targets: visible nav/footer links were 15-21px tall, variant chips
+    27px; after early fixes 11 footer links/logo targets stayed under 40px.
+  - `docs.html` 390px: the 260px fixed sidebar stacked above the article in a
+    40vh scroll box, pushing the H1 ~422px down; tables inside `.table-scroll`
+    scroll horizontally (body horizontal overflow 0).
+  - `zero-tvm.html` 390px: the implicit `.app` grid column expanded to 444px
+    inside a 390px viewport (header/composer controls clipped offscreen); at
+    768px header controls were 15-29px tall.
+- **Fixes (`621d6ce`)**:
+  - `public/landing.css`: stack breakpoint 900→1120px (single column at 1024);
+    1121-1439px three-column rule with viewport-scaled rails and a
+    `minmax(0,1fr)` stage; desktop nameplate `nowrap` + clamped font; ENTER
+    `min-width: min(340px, 100%)`; coarse-pointer 40px targets for nav,
+    footer links (short words get horizontal padding + negative margin),
+    variant chips, split/room verbs, arrows, chat tools; compact landscape
+    rule (`max-height:500px`): lore hidden, 21dvh character, `padding-top:4px`.
+  - `src/landing.ts`: roster selection scrolls only the `.mb-roster` rail
+    (`scrollLeft`/`scrollTop`), never the window.
+  - `docs.html`: mobile "On this page" toggle (44px, `aria-expanded`) hides the
+    TOC at ≤900px; `.toc-open` shows it, link click closes it; sidebar and
+    topbar links 40px; breadcrumb hidden ≤520px; desktop fixed 260px sidebar
+    unchanged.
+  - `zero-tvm.html`: `.app` `grid-template-columns: minmax(0,1fr)`; popovers
+    capped to `calc(100vw - 24px)`; phone header controls 40px; coarse-pointer
+    header/dialog controls ≥40px including 768px tablets.
+  - `tests/e2e/harness.ts`: `newPage(path, { waitForGate: false })` skips the
+    gate wait for non-gated layout pages.
+  - New `tests/e2e/responsive-layout.test.ts` (7 tests): landing at 11
+    viewports (360x740, 390x844, 430x932, 844x390, 667x375, 768x1024,
+    1024x768, 1280x720, 1366x768, 1440x900, 1920x1080) asserting no horizontal
+    overflow, `scrollY === 0`, nameplate inside viewport, non-overlapping
+    stage/verbs/panel/roster, stage height floor, ENTER within the first
+    screen, and ≥40px touch targets; landscape rail-internal scroll; single-
+    line desktop nameplate across the roster at 1280x720; docs phone TOC
+    open/close and desktop sidebar; chat phone 390px and tablet 768px layouts.
+- **Post-fix measurements**:
+  - landing 1024x768: stacked, stage 996x276, plate 598x143, ENTER bottom 635,
+    no overlap; 1280x720: stage 506x217; 1366x768: stage 550x262.
+  - docs phone 390: body hOverflow 0, H1 top 128 (from 422), TOC toggle 44px,
+    aside hidden until tap; desktop 1366 sidebar 260px and toggle hidden.
+  - zero-tvm phone 390: body hOverflow 0, header 390x74, dialog 15..375,
+    controls ≥40px, audit small-target count 0; share phone/tablet hOverflow 0
+    with 0 small targets at the audit's 32px threshold.
+  - All 11 e2e viewports pass the ENTER-in-first-screen and touch-target
+    assertions (including 667x375 landscape).
+- **Verification**: `npm run typecheck` exit 0;
+  `node node_modules/vitest/vitest.mjs run tests/e2e/responsive-layout.test.ts
+  tests/e2e/mobile-render-weight.test.ts
+  tests/e2e/entrance-motion-and-mobile.test.ts` 3 files / 19 tests passed
+  (209.20s, system Chrome 159); `npm run test:unit` 65 files / 1576 tests
+  passed; `npm run build` exit 0. Screenshots inspected for docs phone, chat
+  phone, laptop 1280 and phone landscape.
+- **Limits / UNRUN**: no real phone/tablet hardware profiling; no
+  Lighthouse/axe accessibility pass; docs inline prose links (README/BENCH.md/
+  CLAUDE.md, 20px) remain under 40px by the inline-link exception; extreme
+  short landscape heights below 375px are not in the matrix; share.html
+  desktop mouse targets (nav, chat tool buttons) stay compact; deployment not
+  run.

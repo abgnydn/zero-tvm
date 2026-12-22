@@ -505,3 +505,43 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
   pool/context picker changes (no body/ear update on phones); standalone
   `zero-tvm.html` shares the mascot profile win but was not separately
   profiled; deploy not run yet.
+
+## ZTVM-017 — Responsive UI/UX audit across phone/tablet/laptop/desktop
+
+- **Priority**: P1 (user-facing layout breakage and touch UX)
+- **Evidence**: owner request for an all-sizes UI/UX pass; E-019
+  multi-viewport audit (landing 11 sizes + docs/share/zero-tvm at 3 sizes):
+  1024x768 stage 124px wide with ENTER overlapping the roster; 1280/1366
+  nameplate wrap and 107/154px stage; phone landscape window scroll on paint;
+  15-27px touch targets; docs phone H1 at ~422px behind a stacked sidebar;
+  chat `.app` 444px wide in a 390px viewport; tablet chat controls 15-29px.
+- **Affected modules**: `public/landing.css`, `src/landing.ts`, `docs.html`,
+  `zero-tvm.html`, `tests/e2e/harness.ts`, new
+  `tests/e2e/responsive-layout.test.ts`.
+- **Expected benefit**: every audited screen size has a usable first screen
+  (nameplate + stage + verbs), no overlap or horizontal overflow, 40px touch
+  targets on coarse pointers, a phone-friendly docs TOC and chat header, and
+  desktop keeps its three-column scene.
+- **Acceptance criteria**: no horizontal overflow; `scrollY === 0` on load;
+  nameplate in viewport; stage/verbs/panel/roster don't overlap; ENTER within
+  the first screen on all mobile viewports; 40px touch targets on coarse
+  pointers; single-line nameplate across the roster at 1280x720; docs mobile
+  TOC toggle + desktop fixed sidebar; chat header fits 390px and tablet
+  controls are 40px; typecheck/unit/build/e2e green.
+- **Verification commands**:
+  `vitest run tests/e2e/responsive-layout.test.ts`,
+  `vitest run tests/e2e/mobile-render-weight.test.ts tests/e2e/entrance-motion-and-mobile.test.ts`,
+  `npm run typecheck && npm run test:unit && npm run build`.
+- **Hardware requirements**: local system Chrome for e2e; weightless, no GPU
+  or weights required.
+- **Status**: `done` (2026-12-22, commit `621d6ce`; E-019). Post-fix: 1024x768
+  stage 996x276 with no overlap; 1280x720 stage 506x217; 1366x768 stage
+  550x262; docs phone H1 top 128 with 44px TOC toggle; chat phone header
+  390x74 and dialog 15..375; audit small targets 0 on mobile. Gates:
+  typecheck 0; e2e responsive-layout (7) + mobile-render-weight (3) +
+  entrance-motion-and-mobile (9) = 19/19 (209.20s); unit 65 files / 1576
+  tests; build 0.
+- **Remaining uncertainty**: not checked on real phone/tablet hardware; no
+  Lighthouse/axe accessibility pass; extreme short landscape heights below
+  375px untested; inline docs prose links stay 20px; share.html desktop mouse
+  targets unchanged; deployment not run.
