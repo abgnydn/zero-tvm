@@ -27,7 +27,11 @@ import { join } from 'node:path'
 
 const ROOT = join(import.meta.dirname, '../..')
 const GATE = 'scripts/mutation-gate.mjs'
-const SRC = readFileSync(join(ROOT, GATE), 'utf8')
+// Normalize line endings: Git on Windows checks files out with CRLF, and the
+// structural markers below ('\n]' and '\n  {\n') only match LF text. CI runs
+// Linux (LF), so without this the parser silently returns zero mutations and
+// this suite fails only on Windows checkouts.
+const SRC = readFileSync(join(ROOT, GATE), 'utf8').replace(/\r\n/g, '\n')
 
 /** The MUTATIONS array as source text, split into one string per entry. */
 function entries(): { id: string; body: string }[] {
