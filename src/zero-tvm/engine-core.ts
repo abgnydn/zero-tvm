@@ -5412,6 +5412,10 @@ export async function buildDecodeEngine(
       // nothing, rather than a special case.
       ...gdnRewind.buffers(),
       ...Object.values(B), ...gdnStateBufs, ...readRing, ffnGateUp,
+      // Optimistic recorder + spec-decode scratch: allocated in this function
+      // and previously omitted here, so destroy() leaked them.
+      specTopkU, optSlotIds, optTranslateU,
+      ...optStaging, ...ckptResidual, ...ckptHidden, ...ckptConv, ...ckptRecur,
       qkvU, oProjU, ffnDnU, ffnGateUpU, ffnSiluU, lmHdU, embU, normU, ffnU, argmaxU,
       samplerU, samplePartials, ropeU, ropeFreqs, kvAppU, qkNormU, qkFuseU,
       qkvFusedU, qkvFusedScratchU, kvQuantU,
@@ -5445,7 +5449,7 @@ export async function buildDecodeEngine(
     generate: guard('generate', generate),
     generatePipelined: guard('generatePipelined', generatePipelined),
     forwardLogits: guard('forwardLogits', forwardLogits),
-    readMoeTrace,
+    readMoeTrace: guard('readMoeTrace', readMoeTrace),
     getPoolStats,
     forwardEmbedding: guard('forwardEmbedding', forwardEmbedding),
     forwardHiddenAt: guard('forwardHiddenAt', forwardHiddenAt),
