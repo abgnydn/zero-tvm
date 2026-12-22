@@ -12,17 +12,20 @@
   "small_model": "opencode/mimo-v2.6-flash-free",
   "instructions": ["docs/engineering/AGENT_PROTOCOL.md"],
 
-  // Zero-cost guarantee. Every role uses an opencode/*-free model (catalog
-  // cost input=0 / output=0). The subscription-backed OpenCode Go catalog is
-  // hard-denied at the provider level so no session can drift onto a paid
-  // model even by accident.
+  // Zero-cost roster. Every role is pinned to an opencode/*-free model
+  // (catalog cost input=0 / output=0). The subscription-backed OpenCode Go
+  // catalog is hard-denied at the provider level. Note: the `opencode`
+  // provider itself also lists paid models and OpenCode V2 has no model-level
+  // policy; those stay out of reach only because every agent config pins a
+  // free model and the protocol forbids selecting anything else.
   "policies": [
     { "action": "provider.use", "resource": "opencode-go", "effect": "deny" }
   ],
 
   // Project guardrails. Ordered rules: broad allow first, restrictions last
   // (the last matching rule wins). Agent-specific rules in .opencode/agents
-  // are appended after these and can only tighten them.
+  // are appended after these; they can also loosen a project deny if an agent
+  // adds a later allow, so keep agent rules to read-only safe patterns.
   "permissions": [
     { "action": "shell", "resource": "*", "effect": "allow" },
 

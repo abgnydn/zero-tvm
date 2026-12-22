@@ -14,15 +14,47 @@ permissions:
   - action: shell
     resource: "*"
     effect: deny
-  - action: shell
-    resource: "git log*"
-    effect: allow
-  - action: shell
-    resource: "git show*"
-    effect: allow
-  - action: shell
-    resource: "git ls-files*"
-    effect: allow
+  # Read-only git inspection only. `git branch*` was removed (it writes refs);
+  # `--output` and shell redirection are denied after the allows because
+  # `git log/show/diff --output=<file>` writes files. The extra patterns cover
+  # a stored $git variable, the bundled git.exe path, and quoted paths.
+  - { action: shell, resource: "status*", effect: allow }
+  - { action: shell, resource: "*$git status*", effect: allow }
+  - { action: shell, resource: "*git.exe status*", effect: allow }
+  - { action: shell, resource: '*git" status*', effect: allow }
+  - { action: shell, resource: "*git' status*", effect: allow }
+  - { action: shell, resource: "diff*", effect: allow }
+  - { action: shell, resource: "*$git diff*", effect: allow }
+  - { action: shell, resource: "*git.exe diff*", effect: allow }
+  - { action: shell, resource: '*git" diff*', effect: allow }
+  - { action: shell, resource: "*git' diff*", effect: allow }
+  - { action: shell, resource: "log*", effect: allow }
+  - { action: shell, resource: "*$git log*", effect: allow }
+  - { action: shell, resource: "*git.exe log*", effect: allow }
+  - { action: shell, resource: '*git" log*', effect: allow }
+  - { action: shell, resource: "*git' log*", effect: allow }
+  - { action: shell, resource: "show*", effect: allow }
+  - { action: shell, resource: "*$git show*", effect: allow }
+  - { action: shell, resource: "*git.exe show*", effect: allow }
+  - { action: shell, resource: '*git" show*', effect: allow }
+  - { action: shell, resource: "*git' show*", effect: allow }
+  - { action: shell, resource: "grep*", effect: allow }
+  - { action: shell, resource: "*$git grep*", effect: allow }
+  - { action: shell, resource: "*git.exe grep*", effect: allow }
+  - { action: shell, resource: '*git" grep*', effect: allow }
+  - { action: shell, resource: "*git' grep*", effect: allow }
+  - { action: shell, resource: "ls-files*", effect: allow }
+  - { action: shell, resource: "*$git ls-files*", effect: allow }
+  - { action: shell, resource: "*git.exe ls-files*", effect: allow }
+  - { action: shell, resource: '*git" ls-files*', effect: allow }
+  - { action: shell, resource: "*git' ls-files*", effect: allow }
+  - { action: shell, resource: "rev-parse*", effect: allow }
+  - { action: shell, resource: "*$git rev-parse*", effect: allow }
+  - { action: shell, resource: "*git.exe rev-parse*", effect: allow }
+  - { action: shell, resource: '*git" rev-parse*', effect: allow }
+  - { action: shell, resource: "*git' rev-parse*", effect: allow }
+  - { action: shell, resource: "*--output*", effect: deny }
+  - { action: shell, resource: "*>*", effect: deny }
 ---
 
 You are the ZeroTVM researcher, a read-only specialist.
