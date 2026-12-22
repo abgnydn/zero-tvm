@@ -353,3 +353,32 @@ exercise a distinct free fallback model (ZTVM-009).
   service loaded global `AGENTS.md` and `MODEL_ROUTING.md` changes live.
 - **Docs here**: ADR-0019, AGENT_ROUTING, AGENT_PROTOCOL, README, this log,
   MODEL_ROUTING_LOG row.
+
+## 2026-12-22 — Session 1, phase 16: MarkView adopts the daily model-fit review
+
+- **User request**: "yep go for it" — scaffold the portable kit into MarkView
+  and create a MarkView-scoped automation.
+- **Scaffolded** in MarkView (`C:\Users\azend\OneDrive\Documents\Default Project`,
+  package `markview`; git branch `perf/viewer-render-trims`): `docs/model-routing/`
+  with `OPTIMIZER.md` (+ MarkView specifics noting global profile is read-only,
+  overlay policy for `.opencode/agents/`, project verification commands from
+  CLAUDE.md), `ROUTING.md` (inherited generic roster + fallback matrix +
+  pricing snapshot + setup validation), `LOG.md` (setup row), `WINDOWS_SHELL.md`,
+  `cmd.shell.example.jsonc`, `config.json` (automation id/session, global
+  agents/routing paths, maxDailyProbes 2). Committed locally in MarkView as
+  `ee38d1e` on the current branch.
+- **Automation created**: `aut_29c5b1f89001SMyi57HebP6EVG` "MarkView daily
+  model-fit review", directory MarkView, target session
+  `ses_d63a50eefffeZ1dujZ9FM2HbFJ` (agent `orchestrator`, model
+  `opencode-go/deepseek-v4.1-flash#max`), cron `0 9 * * *` in `Asia/Bangkok`,
+  next due 2026-12-23 09:00 +07; active; prompt points at MarkView docs and
+  read-only global profile, local commits only.
+- **Verified**: config.json parses; live OpenCode API reports automation active
+  with MarkView directory and correct session; automation list shows both
+  ZeroTVM and MarkView daily reviews.
+- **Push blocker observed in MarkView (owner report)**: the global profile's
+  guardrails deny `git push*`/`*git.exe push*` and `gh pr create*`/`gh pr merge*`
+  for all projects, so a MarkView agent trying to push the feature branch was
+  rejected with `permission.rejected: shell`; `git ls-remote` is not denied.
+  This is the intended guardrail (stricter than MarkView's PR workflow); owner
+  may push manually or request a MarkView-only project permission override.
