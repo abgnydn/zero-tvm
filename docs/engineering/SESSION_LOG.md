@@ -529,3 +529,38 @@ exercise a distinct free fallback model (ZTVM-009).
   destruction on fake device unexercised; Go remains 62% used (avoid
   Go-heavy runs); routing decision on DeepSeek Go/API fallback still pending
   owner.
+
+## 2026-12-22 — Session 1, phase 22: phone rendering performance on the entrance page
+
+- **Owner feedback**: a user reported the webpage was heavy on a phone. Pivoted
+  from routing meta-work to the landing/entrance rendering path.
+- **Baseline** (system Chrome 159 headless-new, mobile 390x844 DPR3 touch,
+  4x CPU throttle, 3s settle + 3s sample via CDP Performance + wrapped
+  `GPUQueue.prototype.submit`/rAF): 186 WebGPU submits/3s (60fps DPR2 mascot
+  500x600 with box-reflect), 2.283s TaskDuration, 88 style recalcs, 3 layouts,
+  5 infinite CSS animations (`comet`, `fogA`, `fogB`, `dust`, `ringPulse`) with
+  splash still in DOM, nav/panel backdrop-filter blurs, fog blur(30px),
+  full-screen dust background-position animation, pointermove parallax.
+- **Implementation** (`d2e6acf`):
+  - `src/mascot.ts`: `mascotRenderProfile(coarse)` (DPR 1.5/30fps coarse;
+    DPR 2/60fps fine), elapsed-time frame pacing, IntersectionObserver pause
+    for offscreen canvases, loop-free posed `snapshot()`, `{animate:false}`
+    for roster portrait capture.
+  - `src/landing.ts`: splash skipped on `max-width:900px` or coarse pointer;
+    pointer parallax limited to hover+fine with rAF coalescing; roster
+    portraits mounted with `{animate:false}`.
+  - `public/landing.css`: final phone/touch block removes nav/panel/chat
+    backdrop-filter, fog blur/drift + permanent will-change, dust/motes/comet/
+    backring/readyGlint/resting-ring/idle-sway animations, splash display and
+    box-reflect. Fixed the pre-existing invalid `-webkit-box-reflect: none`
+    in chat mode (Chromium rejects `none`; use `initial`).
+  - Tests added: `tests/unit/mascot-render-profile.test.ts`,
+    `tests/e2e/mobile-render-weight.test.ts`.
+- **After** (3 runs): 90-91 GPU submits/3s (51% fewer), TaskDuration
+  0.714/0.857/0.889s, style recalcs 0, layouts 0, infinite animations 0, splash
+  absent, mascot buffer 375x450 (43.75% fewer pixels), box-reflect none.
+- **Gates**: typecheck 0; unit 1561 tests pass (64 files); build exit 0; new
+  e2e 2/2 (33.77s); existing entrance-motion-and-mobile e2e 9/9 (139.24s) with
+  `PUPPETEER_EXECUTABLE_PATH` = system Chrome.
+- **UNRUN**: real-phone profiling (iOS Safari/Android), deployment (not run).
+  Recorded E-016 and ZTVM-016 (done).

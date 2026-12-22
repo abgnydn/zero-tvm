@@ -58,7 +58,7 @@ at least one free and two Go candidates per role, and requires a fixture with
 node scripts/model-calibration.mjs --list
 node scripts/model-calibration.mjs --roles reviewer
 node scripts/model-calibration.mjs --roles reviewer,qa-engineer --candidates alt-hy4-high
-node scripts/model-calibration.mjs --roles all --timeout-ms 300000
+node scripts/model-calibration.mjs --timeout-ms 300000      # default: all roles
 ```
 
 - Each run creates an isolated workspace under
@@ -147,3 +147,17 @@ errors, 1 Go timeout (`claude-haiku-5-5#max` orchestrator, 300s).
   13:44:32 GMT+7; model request started 13:44:33 GMT+7). No keys, payment, or
   manual vendor settings were entered; the slot is now a non-Anthropic Go
   candidate.
+
+## Free-only follow-up (E-017, 2026-12-22)
+
+`plan.json` now includes the two known-working free models as zero-price
+candidates (`free-savant-max` = `opencode/subq-savant-1.4-free#max`,
+`free-lightning` = `opencode/nemotron-3.5-lightning-free`) wherever they are
+not already the role primary. The lightning candidate was run across all seven
+roles (`--candidates opencode/nemotron-3.5-lightning-free`): **7/7 PASS at
+$0** — orchestrator 6/6 (27.6s), architect 3/3 (91.4s), gpu-engineer 5/5
+(58.2s), software-engineer 5/5 (108.2s), reviewer 4/4 (70.7s), qa-engineer
+4/4 (46.0s), researcher 6/6 (21.0s). It is slower than the Go candidates but
+zero-cost, so it is a solid free fallback across roles when Go allowance is
+worth conserving. The savant candidate was added but not yet run across all
+roles (it passed architect primary E-014 and reviewer fallback probe E-015).

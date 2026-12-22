@@ -171,7 +171,9 @@ lowest-cost model that meets the role's suitability bar.
 (E-014) and completed the reviewer read-only git probe as a free fallback after
 `hy4-flash-free#high` and `muse-ember-1.1-free#max` returned
 `provider.go-active` (E-015); `opencode/nemotron-3.5-lightning-free` passed
-the qa-engineer calibration task (E-014). Other free candidates
+the qa-engineer calibration task (E-014) and, in the free-only cross-role run
+(E-017), passed **all seven roles'** calibration tasks at $0 (21–108s each;
+slower than Go but zero-cost). Other free candidates
 (`hy4-flash-free`, `deepseek-v4.1-flash-free`, `nemotron-3.5-super-vl-free`,
 `mimo-v2.6-flash-free`) returned `provider.go-active`. When a role's primary
 free model is quota-blocked, try these known-working free models (if suitable)
@@ -206,3 +208,4 @@ trusted. Record: date, agent, actual model+variant, task, result, notes.
 | 2026-12-22 | reviewer (Go fallback) | `opencode-go/hy4-flash#high` (free primary `opencode/hy4-flash-free#high` failed: quota error) | read-only review of ZTVM-013 derived ownership (`6cb18bd`) + docs (`5516be1`) | PASS — no blocking defect; confirmed `ownedBuffers` tracking, caller KV/weights never tracked, guarded methods incl. `readMoeTrace`, test invariants (exact-once destroy, KV/weights survive, idempotent destroy, post-destroy throws). Notes: `git show` denied by read-only shell rules (reviewed post-commit working tree), tests not run (read-only role). Free attempt in same child session errored with "OpenCode Go is active. Switch to an OpenCode Go model to keep going." before any work |
 | 2026-12-22 | all 7 roles (calibration round 1) | free + Go candidates per `tests/fixtures/model-calibration/plan.json` | fixed per-role tasks in `EXPERIMENTS.md` E-014 | 22/28 runs PASS (2 free: `subq-savant-1.4-free#max` architect, `nemotron-3.5-lightning-free` qa-engineer; 20/21 Go); 5 free `provider.go-active` quota errors; `claude-haiku-5-5#max` timed out on orchestrator at 300s; harness `node.exe --test` regex fixed in `733bd0d` and candidate re-ran PASS |
 | 2026-12-22 | reviewer (free fallback chain) | primary `opencode/hy4-flash-free#high` quota error; fallback `opencode/muse-ember-1.1-free#max` quota error; fallback `opencode/subq-savant-1.4-free#max` PASS | live read-only git permission probe under cmd with full unquoted bundled git.exe paths (E-015) | PASS — `git show/log/status/diff` ALLOWED (exit 0), `git log --output=…` and `git branch -D …` DENIED, no probe file created; same child session `ses_d6364a009ffeiuTU1nW5RwUIPu`; $0 spend |
+| 2026-12-22 | all 7 roles (free-only cross-role) | `opencode/nemotron-3.5-lightning-free` | fixed per-role calibration tasks (E-017) | PASS 7/7 roles at $0 — orchestrator 6/6 (27.6s), architect 3/3 (91.4s), gpu-engineer 5/5 (58.2s), software-engineer 5/5 (108.2s), reviewer 4/4 (70.7s), qa-engineer 4/4 (46.0s), researcher 6/6 (21.0s); slower than Go models but zero-cost |

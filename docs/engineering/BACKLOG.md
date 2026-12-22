@@ -448,12 +448,50 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
   Round 1 (all 7 roles, 28 runs) recorded in `EXPERIMENTS.md` E-014: 22 PASS
   (including 2 free primaries), 5 free-quota errors, 1 Haiku timeout; harness
   full-path `node.exe --test` false negative fixed in `733bd0d` and the
-  candidate re-ran PASS. No fallback/primary pin was displaced by one-task
-  evidence; uniform `deepseek-v4.1-flash` Go fallbacks with per-role efforts
-  passed 7/7 roles but carry ~2.1x (off-peak) to ~4.2x (peak) price versus
-  hy4/muse and await an owner tradeoff decision (`MODEL_ROUTING_LOG.md`).
+  candidate re-ran PASS. Free-only follow-up E-017 (`5ee8b89` plan): added
+  known-working free candidates to the plan; `nemotron-3.5-lightning-free`
+  passed all 7 roles' tasks at $0 (21-108s each). No fallback/primary pin was
+  displaced by one-task evidence; uniform `deepseek-v4.1-flash` Go fallbacks
+  with per-role efforts passed 7/7 roles but carry ~2.1x (off-peak) to ~4.2x
+  (peak) price versus hy4/muse and await an owner tradeoff decision
+  (`MODEL_ROUTING_LOG.md`).
 - **Remaining uncertainty**: Statistical power with small samples (n=1 per
-  role/candidate; repeat rounds needed); free-vs-Go quality comparison is
-  open because only 2 free models ran (others hit `provider.go-active`);
+  role/candidate; repeat rounds needed); free-vs-Go quality comparison still
+  open for quota-blocked free models; savant cross-role run not yet done;
   gpu-engineer fixture accepts either fix side; whether model outputs drift
   across catalog updates.
+
+## ZTVM-016 — Phone rendering weight on the entrance page
+
+- **Priority**: P1 (user-facing feedback: page was heavy on a phone)
+- **Evidence**: user report; E-016 mobile Chrome baseline (390x844 DPR3,
+  coarse pointer, 4x CPU throttle) showed 60fps DPR2 raymarched mascot +
+  box-reflect, 5 infinite CSS animations + splash still running, blur(30px)
+  fog blobs, backdrop-filter nav/panel, full-screen dust animation and
+  per-event parallax.
+- **Affected modules**: `src/mascot.ts`, `src/landing.ts`,
+  `public/landing.css`, new tests `tests/unit/mascot-render-profile.test.ts`,
+  `tests/e2e/mobile-render-weight.test.ts`.
+- **Expected benefit**: phones render the static scene without per-frame blur/
+  filter/animation cost; mascot capped at 30fps / DPR 1.5 and paused offscreen;
+  desktop fidelity unchanged.
+- **Acceptance criteria**: coarse-pointer media gets no heavy CSS effects, no
+  infinite CSS animations, no splash, no pointer parallax; mascot stride <=1.5
+  and ~30fps submits; desktop retains blurs/animations; e2e + unit + full
+  gates green.
+- **Verification commands**:
+  `vitest run tests/unit/mascot-render-profile.test.ts`,
+  `vitest run tests/e2e/mobile-render-weight.test.ts`,
+  `vitest run tests/e2e/entrance-motion-and-mobile.test.ts`,
+  `npm run typecheck && npm run test && npm run build`.
+- **Hardware requirements**: local system Chrome for e2e; no GPU/weights for
+  the weightless landing tests.
+- **Status**: `done` (2026-12-22, commit `d2e6acf`). E-016 records baseline vs
+  after: GPU submits 186 -> 90-91 per 3s; TaskDuration 2.283s -> 0.71-0.89s;
+  style recalcs 88 -> 0; layouts 3 -> 0; infinite animations 5 -> 0; mascot
+  buffer 500x600 -> 375x450; box-reflect off (also fixed invalid `none` in the
+  pre-existing chat-mode rule by using `initial`). Gates: typecheck 0; unit
+  1561 tests; build 0; new e2e 2/2; existing entrance e2e 9/9.
+- **Remaining uncertainty**: not profiled on a real phone; iOS Safari and
+  low-end Android GPU behavior unmeasured; standalone `zero-tvm.html` not
+  separately profiled; deploy not run yet.

@@ -440,3 +440,92 @@ Red→green evidence for the audit-driven fixes:
   (`subq-savant-1.4-free#max`, `nemotron-3.5-lightning-free`). Together with
   E-013's real Go fallback after quota exhaustion, ZTVM-009's acceptance
   criteria are met. Free availability remains per-model/time-dependent.
+
+## E-016 — Phone rendering weight: entrance page baseline vs optimization (2026-12-22)
+
+- **Trigger**: user feedback that the webpage was heavy on one phone.
+- **Setup**: system Chrome 159, headless new, flags `--enable-unsafe-webgpu
+  --enable-features=Vulkan,WebGPU --use-angle=d3d11 --ignore-gpu-blocklist
+  --no-sandbox`; viewport 390x844, DPR 3, `isMobile:true, hasTouch:true`
+  (`matchMedia('(pointer: coarse)')` true, hover/fine false); Vite dev server
+  on localhost; page settled 3s after `.mb-mascot` existed, then sampled 3s
+  with CDP `Emulation.setCPUThrottlingRate` 4x. Instrumented in-page: a wrapper
+  around `GPUQueue.prototype.submit` counts WebGPU submits; a wrapper around
+  `requestAnimationFrame` counts callbacks; `document.getAnimations()` and
+  `getComputedStyle` report CSS state; `Performance.getMetrics` deltas cover
+  main-thread Task/Script/Layout/RecalcStyle durations and counts. Baseline
+  measured once before edits; after measured three times on the final build.
+
+| Metric (steady state, 4x CPU throttle, 3s window) | Baseline | After |
+| --- | --- | --- |
+| WebGPU queue submits | 186 | 90, 91, 91 |
+| TaskDuration (s) | 2.283 | 0.714, 0.857, 0.889 |
+| ScriptDuration (s) | 0.157 | 0.218, 0.237, 0.249 |
+| RecalcStyleCount / duration | 88 / 0.178s | 0 / 0s |
+| LayoutCount / duration | 3 / 0.0023s | 0 / 0s |
+| rAF callbacks | 243 | 181, 181, 182 |
+| Infinite CSS animations running | 5 (`comet`, `fogA`, `fogB`, `dust`, `ringPulse`) + splash still in DOM | 0; splash absent |
+| Mascot drawing buffer (CSS 250x300) | 500x600 (DPR 2) | 375x450 (DPR 1.5, 43.75% fewer pixels) |
+| Mascot canvas stride | 2 | 1.5 |
+| `-webkit-box-reflect` | active mirror pass | none |
+| `.nav` / panel `backdrop-filter` | blur(10px) / blur(4px) | none / none |
+| Fog `filter` / animation / will-change | blur(30px) / fogA / transform | none / none / auto |
+| Dust animation / will-change | dust / transform | none / auto |
+
+- **Additional finding**: `-webkit-box-reflect: none` is not a valid
+  Chromium declaration (`CSS.supports` returns false); the pre-existing chat
+  mode rule using `none` therefore never removed the mirror pass. Both the new
+  phone rule and the existing `.cs-chatting/.cs-deciding .mb-mascot` rule now
+  use `initial` (computed value `none`).
+- **Changes (commit `d2e6acf`)**: `mascot.ts` adds
+  `mascotRenderProfile(coarse)` (coarse: DPR 1.5 / 30fps; fine: DPR 2 / 60fps),
+  elapsed-time frame pacing, IntersectionObserver pause for offscreen canvases,
+  loop-free portrait snapshots, and `{ animate: false }` for the roster
+  portrait canvas. `landing.ts` skips the 2.6s splash on `max-width:900px` or
+  coarse pointers, limits pointer parallax to hover+fine pointers with rAF
+  coalescing, and mounts roster portraits without a live loop. `landing.css`
+  adds a final phone/touch media block removing backdrop blurs, fog blur/drift,
+  dust/motes/comet/backring/glint/resting-ring/idle-sway animations, permanent
+  will-change, splash display and box-reflect.
+- **Gates**: `npm run typecheck` exit 0; `npm run test:unit` 1561 tests passed
+  (new `tests/unit/mascot-render-profile.test.ts` 2/2); `npm run build` exit 0;
+  new `tests/e2e/mobile-render-weight.test.ts` 2/2 passed (33.77s) on system
+  Chrome, asserting computed phone styles, zero running infinite animations,
+  splash absence, no pointermove parallax, stride <=1.5 and desktop blurs/
+  animations retained; existing `tests/e2e/entrance-motion-and-mobile.test.ts`
+  9/9 passed (139.24s).
+- **UNRUN / limits**: not measured on a real phone (no remote debugging/device
+  access); battery/thermal/FPS felt by the user are not directly measured;
+  headless baseline splash animation appeared still running in DOM at 3s
+  (headless timeline quirk) which inflates baseline slightly; standalone
+  `zero-tvm.html` shares the mascot profile win and CSS chat-ui has only light
+  animations, but it was not separately profiled.
+
+## E-017 — Free-only cross-role calibration: nemotron-3.5-lightning-free (2026-12-22)
+
+- **Setup**: added `free-savant-max` (`opencode/subq-savant-1.4-free#max`) and
+  `free-lightning` (`opencode/nemotron-3.5-lightning-free`) as zero-price
+  candidates in `plan.json` for roles where they are not already primary
+  (commit `5ee8b89`). Ran
+  `node scripts/model-calibration.mjs --candidates opencode/nemotron-3.5-lightning-free --timeout-ms 300000`
+  (role selected by model ref so qa-engineer's primary and the new free
+  candidate both resolve). Go spend: $0.
+
+| Role | Model | Result | Time |
+| --- | --- | --- | --- |
+| orchestrator | `opencode/nemotron-3.5-lightning-free` | PASS 6/6 | 27.6s |
+| architect | `opencode/nemotron-3.5-lightning-free` | PASS 3/3 | 91.4s |
+| gpu-engineer | `opencode/nemotron-3.5-lightning-free` | PASS 5/5 | 58.2s |
+| software-engineer | `opencode/nemotron-3.5-lightning-free` | PASS 5/5 | 108.2s |
+| reviewer | `opencode/nemotron-3.5-lightning-free` | PASS 4/4 | 70.7s |
+| qa-engineer | `opencode/nemotron-3.5-lightning-free` | PASS 4/4 | 46.0s |
+| researcher | `opencode/nemotron-3.5-lightning-free` | PASS 6/6 | 21.0s |
+
+- **Observation**: all 7 roles passed every automated check at $0; slower than
+  the Go candidates (e.g. software-engineer 108.2s vs 30.6-63.7s for Go), but
+  zero-cost, so it is a valid free fallback when free quota permits. The savant
+  free candidate was not run across all roles yet (architect primary PASS
+  E-014; reviewer fallback probe PASS E-015). Free availability remains
+  per-model/time-dependent.
+- **Harness doc correction**: `--roles all` is not a valid role value; the
+  documented command now omits `--roles` (default is all roles).
