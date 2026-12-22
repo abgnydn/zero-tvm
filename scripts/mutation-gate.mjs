@@ -18,34 +18,14 @@
 //   node scripts/mutation-gate.mjs            # all
 //   node scripts/mutation-gate.mjs --list
 //   node scripts/mutation-gate.mjs think-block
-import { readFileSync, writeFileSync, rmSync, statSync } from 'node:fs'
+import { readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { basename, dirname, join } from 'node:path'
+import { acquireGateLock, releaseGateLock, resolveGateLockDir } from './gate-lock.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const arg = process.argv[2]
-
-// Mutations rewrite src/ IN PLACE, so two concurrent runs corrupt each other
-// and each sees a false red baseline. Serialize on a lockfile via flock(1):
-// re-exec this same script under `flock LOCKFILE`, which is held for the whole
-// run. `--locked` only ever comes from the re-exec below (it starts with --,
-// so the `chosen` filter ignores it). No flock or no .git dir: warn and run
-// unlocked rather than refuse — the gate must stay runnable by hand.
-if (!process.argv.includes('--locked')) {
-  const underGit = (() => {
-    try { return statSync(join(ROOT, '.git')).isDirectory() } catch { return false }
-  })()
-  const flockProbe = spawnSync('flock', ['--version'], { encoding: 'utf8' })
-  if (flockProbe.error || !underGit) {
-    console.log('  WARNING: no flock lock (flock(1) missing or no .git dir) — do not run two gates at once')
-  } else {
-    const inner = spawnSync('flock',
-      [join(ROOT, '.git', 'mutation-gate.lock'), process.execPath, ...process.argv.slice(1), '--locked'],
-      { cwd: ROOT, stdio: 'inherit' })
-    process.exit(inner.status ?? 1)
-  }
-}
 
 /** Each mutation names the DEFECT it reinstates, not the edit it makes. `find`
  *  must match exactly once — a mutation that silently matches nothing is a test
@@ -161,97 +141,185 @@ if (process.argv.includes('--list')) {
 const chosen = arg && !arg.startsWith('--') ? MUTATIONS.filter((m) => m.id === arg) : MUTATIONS
 if (!chosen.length) { console.error(`no mutation "${arg}" — try --list`); process.exit(2) }
 
+/** Where the JSON reporter writes; removed before and after every run. */
+const REPORT = join(ROOT, '.mutation-gate-report.json')
+
+/** npm and git must spawn on every platform. On win32 `npm` is npm.cmd:
+ *  spawnSync('npm') with no shell fails ENOENT (and EINVAL for a .cmd even
+ *  with shell:false), which reached the caller as a NULL status — a RED
+ *  SUITE — while `git status` failed into empty stdout, which read as a CLEAN
+ *  tree. Two harness failures reported as results (VERIFICATION rule 0). So
+ *  on win32 spawn through cmd.exe, and quote each argument: Node joins them
+ *  RAW when shell is set. POSIX keeps the direct spawn it always had. */
+const WIN32 = process.platform === 'win32'
+const shellQuote = (a) => (/[\s"%&|<>^()]/.test(a) ? `"${a.replace(/"/g, '""')}"` : a)
+const runTool = (cmd, args, opts) =>
+  WIN32
+    ? spawnSync(cmd, args.map(shellQuote), { ...opts, shell: true })
+    : spawnSync(cmd, args, opts)
+
 /** Run the unit suite and report BOTH whether it went red and WHICH test files
  *  did. "The suite went red somewhere" is a weaker claim than it looks: a
  *  mutation caught only by a downstream test is a hole that reports green,
- *  because the check whose name says it covers that defect never fired. */
-const REPORT = join(ROOT, '.mutation-gate-report.json')
+ *  because the check whose name says it covers that defect never fired.
+ *
+ *  `harness` separates "the suite ran and failed" from "the suite never ran":
+ *  a spawn failure or an unreadable report is NOT a red suite, and saying it
+ *  was sent this gate's own message to "fix that first" on a healthy tree. */
 function suite() {
   rmSync(REPORT, { force: true })
-  const r = spawnSync('npm', ['run', 'test:unit', '--', '--reporter=json', `--outputFile=${REPORT}`],
+  const r = runTool('npm', ['run', 'test:unit', '--', '--reporter=json', `--outputFile=${REPORT}`],
     { cwd: ROOT, encoding: 'utf8' })
   let failed = null   // null = the report could not be read, NOT "nothing failed"
-  try {
-    const j = JSON.parse(readFileSync(REPORT, 'utf8'))
-    failed = [...new Set((j.testResults ?? [])
-      .filter((t) => t.status === 'failed')
-      .map((t) => basename(t.name)))].sort()
-  } catch { /* leave null — the caller must not read it as an empty set */ }
+  let harness = null  // non-null = the harness broke; the suite said nothing at all
+  if (r.error) harness = `npm could not be spawned (${r.error.message})`
+  else if (r.status === null) harness = `npm was killed by signal ${r.signal} before reporting`
+  else {
+    try {
+      const j = JSON.parse(readFileSync(REPORT, 'utf8'))
+      failed = [...new Set((j.testResults ?? [])
+        .filter((t) => t.status === 'failed')
+        .map((t) => basename(t.name)))].sort()
+    } catch (e) {
+      harness = `the vitest JSON report could not be read (${e.message})`
+    }
+  }
   rmSync(REPORT, { force: true })
-  return { green: r.status === 0, failed }
+  return { green: r.status === 0 && harness === null, failed, harness }
 }
-const statusOf = (files) =>
-  spawnSync('git', ['status', '--porcelain', '--', ...files], { cwd: ROOT, encoding: 'utf8' }).stdout.trim()
 
-const touched = [...new Set(chosen.map((m) => m.file))]
-const dirtBefore = statusOf(touched)
+/** git status is this run's only proof that it restored src/, so a git that
+ *  cannot spawn must not produce an empty (clean-looking) status. Returns
+ *  null and prints why; the caller treats null as "this run cannot vouch". */
+function statusOf(files) {
+  const r = runTool('git', ['status', '--porcelain', '--', ...files], { cwd: ROOT, encoding: 'utf8' })
+  if (r.error || r.status !== 0) {
+    const why = r.error
+      ? r.error.message
+      : `exit ${r.status}${r.stderr?.trim() ? `: ${r.stderr.trim()}` : ''}`
+    console.error(`\n  HARNESS FAILURE: git status could not run — ${why}`)
+    return null
+  }
+  return r.stdout.trim()
+}
 
-process.stdout.write('  baseline (unmutated) … ')
-if (!suite().green) {
-  console.log('FAILING')
-  console.error('\n  The suite is red BEFORE any mutation. Fix that first — nothing below means anything.')
+/** The whole run, returning its exit code rather than calling process.exit:
+ *  process.exit SKIPS finally, so a run that exited from inside here would
+ *  leave the lock behind and wedge every later gate run. */
+function runGate() {
+  const touched = [...new Set(chosen.map((m) => m.file))]
+  const dirtBefore = statusOf(touched)
+  if (dirtBefore === null) return 2   // git could not run; statusOf already said why
+
+  process.stdout.write('  baseline (unmutated) … ')
+  const base = suite()
+  if (base.harness) {
+    console.log('HARNESS FAILURE')
+    console.error(`\n  The baseline suite could not be run: ${base.harness}`)
+    console.error('  That is a broken harness, not a red suite — nothing below means anything.')
+    return 2
+  }
+  if (!base.green) {
+    console.log('FAILING')
+    console.error('\n  The suite is red BEFORE any mutation. Fix that first — nothing below means anything.')
+    return 2
+  }
+  console.log('green')
+
+  let holes = 0
+  for (const m of chosen) {
+    const path = join(ROOT, m.file)
+    const original = readFileSync(path, 'utf8')
+    const n = original.split(m.find).length - 1
+    if (n !== 1) {
+      console.log(`  ${m.id.padEnd(16)} STALE — its anchor matches ${n} times, not once`)
+      console.log(`      ${m.file}: the code moved and this mutation no longer reinstates ${m.defect}`)
+      holes++
+      continue
+    }
+    writeFileSync(path, original.replace(m.find, m.replace))
+    let run
+    try {
+      run = suite()
+    } finally {
+      writeFileSync(path, original)   // ALWAYS restore, including on a throw
+    }
+    const caught = !run.green
+    if (run.failed === null) {
+      console.log(`  ${m.id.padEnd(16)} HARNESS FAILURE — ${run.harness ?? 'no suite result'}`)
+      console.error('\n  Without it this gate can only say the suite went red somewhere, which is'
+        + '\n  the weaker claim it exists to stop accepting. Fix the reporter, then re-run.')
+      return 2
+    }
+    const by = run.failed.length ? run.failed.join(', ') : '(nothing failed)'
+    console.log(`  ${m.id.padEnd(16)} ${caught ? 'caught' : 'NOT CAUGHT'}   ${m.defect}`)
+    if (!caught) {
+      console.log(`      shipped once as: ${m.shipped}`)
+      holes++
+    } else if (!run.failed.includes(m.expect)) {
+      // Red, but the wrong check fired. Distinct from NOT CAUGHT and from a pass:
+      // the defect is covered only incidentally, so the named test could be
+      // deleted tomorrow and this gate would still say caught.
+      console.log(`      WRONG CHECK — expected ${m.expect}, got ${by}`)
+      console.log(`      ${m.expect} is the test whose name claims this defect. It did not fire,`)
+      console.log('      so the coverage is incidental and would not survive that file changing.')
+      holes++
+    } else {
+      console.log(`      by: ${by}`)
+    }
+  }
+
+  // Did this run leave anything behind? Compared against the state BEFORE it
+  // started, not against a clean tree: a file that was already modified stays
+  // modified, and warning about that is a false alarm people learn to skip. What
+  // matters is whether the dirt CHANGED.
+  const dirtAfter = statusOf(touched)
+  if (dirtAfter !== null && dirtAfter !== dirtBefore) {
+    console.log('\n  WARNING: a mutated file was not restored to how this run found it:')
+    console.log(`    before: ${dirtBefore || '(clean)'}`)
+    console.log(`    after:  ${dirtAfter || '(clean)'}`)
+  }
+  console.log(`\n${chosen.length - holes}/${chosen.length} mutations without holes`)
+  if (holes) {
+    console.log('A hole is either NOT CAUGHT — the defect is not covered at all — or')
+    console.log('WRONG CHECK: the suite went red, but the test whose name claims that')
+    console.log('defect never fired, so the coverage is incidental and would not survive')
+    console.log('that file changing. The per-mutation line above says which.')
+  }
+  if (dirtAfter === null) {
+    console.error('\n  HARNESS FAILURE: git status failed (above), so this run cannot say it restored src/.')
+    return 2
+  }
+  return holes ? 1 : 0
+}
+
+// Mutations rewrite src/ IN PLACE, so two concurrent runs corrupt each other
+// and each sees a false red baseline. flock(1) is gone: it does not exist on
+// Windows, where the old fallback was a WARNING and then an unlocked run —
+// the exact corruption the lock exists to prevent, on the machine this repo
+// is developed on. scripts/gate-lock.mjs is atomic on every platform
+// (mkdir-exclusive + owner.json), and a run that cannot take the lock
+// REFUSES HERE — before the baseline suite, before git, before anything
+// touches src/.
+const lockDir = resolveGateLockDir(ROOT)
+const lock = acquireGateLock(lockDir)
+if (!lock.ok) {
+  const h = lock.holder
+  console.error('\n  mutation gate: another run already holds the lock — refusing to mutate src/')
+  console.error(`    lock:    ${lock.lockDir}`)
+  if (h && typeof h.pid === 'number') {
+    console.error(`    held by: pid ${h.pid} on ${h.hostname}, started ${h.startedAt}`)
+  } else {
+    console.error('    held by: unknown (no readable owner.json — a run may be starting, or one')
+    console.error('              crashed between mkdir and its owner write; delete it if stale)')
+  }
   process.exit(2)
 }
-console.log('green')
 
-let holes = 0
-for (const m of chosen) {
-  const path = join(ROOT, m.file)
-  const original = readFileSync(path, 'utf8')
-  const n = original.split(m.find).length - 1
-  if (n !== 1) {
-    console.log(`  ${m.id.padEnd(16)} STALE — its anchor matches ${n} times, not once`)
-    console.log(`      ${m.file}: the code moved and this mutation no longer reinstates ${m.defect}`)
-    holes++
-    continue
-  }
-  writeFileSync(path, original.replace(m.find, m.replace))
-  let run
-  try {
-    run = suite()
-  } finally {
-    writeFileSync(path, original)   // ALWAYS restore, including on a throw
-  }
-  const caught = !run.green
-  if (run.failed === null) {
-    console.log(`  ${m.id.padEnd(16)} HARNESS FAILURE — could not read the vitest JSON report`)
-    console.error('\n  Without it this gate can only say the suite went red somewhere, which is'
-      + '\n  the weaker claim it exists to stop accepting. Fix the reporter, then re-run.')
-    process.exit(2)
-  }
-  const by = run.failed.length ? run.failed.join(', ') : '(nothing failed)'
-  console.log(`  ${m.id.padEnd(16)} ${caught ? 'caught' : 'NOT CAUGHT'}   ${m.defect}`)
-  if (!caught) {
-    console.log(`      shipped once as: ${m.shipped}`)
-    holes++
-  } else if (!run.failed.includes(m.expect)) {
-    // Red, but the wrong check fired. Distinct from NOT CAUGHT and from a pass:
-    // the defect is covered only incidentally, so the named test could be
-    // deleted tomorrow and this gate would still say caught.
-    console.log(`      WRONG CHECK — expected ${m.expect}, got ${by}`)
-    console.log(`      ${m.expect} is the test whose name claims this defect. It did not fire,`)
-    console.log('      so the coverage is incidental and would not survive that file changing.')
-    holes++
-  } else {
-    console.log(`      by: ${by}`)
-  }
+let code
+try {
+  code = runGate()
+} finally {
+  releaseGateLock(lock.lockDir, lock.token)
 }
-
-// Did this run leave anything behind? Compared against the state BEFORE it
-// started, not against a clean tree: a file that was already modified stays
-// modified, and warning about that is a false alarm people learn to skip. What
-// matters is whether the dirt CHANGED.
-const dirtAfter = statusOf(touched)
-if (dirtAfter !== dirtBefore) {
-  console.log('\n  WARNING: a mutated file was not restored to how this run found it:')
-  console.log(`    before: ${dirtBefore || '(clean)'}`)
-  console.log(`    after:  ${dirtAfter || '(clean)'}`)
-}
-console.log(`\n${chosen.length - holes}/${chosen.length} mutations without holes`)
-if (holes) {
-  console.log('A hole is either NOT CAUGHT — the defect is not covered at all — or')
-  console.log('WRONG CHECK: the suite went red, but the test whose name claims that')
-  console.log('defect never fired, so the coverage is incidental and would not survive')
-  console.log('that file changing. The per-mutation line above says which.')
-}
-process.exit(holes ? 1 : 0)
+process.exit(code)
