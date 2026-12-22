@@ -3,8 +3,10 @@
   // ZeroTVM project-scoped OpenCode configuration (V2 schema).
   //
   // Everything in this file applies ONLY to sessions started inside this
-  // repository. Global OpenCode configuration (~/.config/opencode) is
-  // intentionally never modified by the autonomous setup.
+  // repository and overrides matching global settings. The owner explicitly
+  // requested a global orchestrator profile on 2026-12-22; it lives at
+  // ~/.config/opencode (opencode.jsonc, AGENTS.md, agents/*.md) and is not
+  // modified by autonomous sessions (ADR-0016).
   //
   // Roster lives in .opencode/agents/*.md and is merged with this file.
   "default_agent": "orchestrator",
@@ -12,17 +14,27 @@
   // tool call (~0.14 s vs ~0.9 s measured; trial verified 2026-12-22). Commands
   // in this repo must use cmd syntax; see AGENT_PROTOCOL "Shell discipline".
   "shell": "C:\\Windows\\System32\\cmd.exe",
-  "model": "opencode/deepseek-v4.1-flash-free",
-  "small_model": "opencode/mimo-v2.6-flash-free",
+  // Main orchestrator model (owner-selected): DeepSeek V4.1 Flash 1214 Fast
+  // at max reasoning effort. The object form carries the #max variant.
+  "model": {
+    "providerID": "opencode-go",
+    "model": "deepseek-v4.1-flash-fast",
+    "variant": "max"
+  },
+  // Small helper tasks (title/summary) use the cheap Go model so an exhausted
+  // free quota does not break session setup.
+  "small_model": "opencode-go/mimo-v2.6-flash",
   "instructions": ["docs/engineering/AGENT_PROTOCOL.md"],
 
-  // Model roster. Every specialist agent is pinned to an opencode/*-free
-  // model (catalog cost input=0 / output=0) as its primary. The OpenCode Go
-  // provider is intentionally NOT denied: this workspace has OpenCode Go
-  // active, and the policy is free-first with an opencode-go fallback from
-  // AGENT_ROUTING.md when free quota is exhausted or a free model is
-  // unsuitable/unavailable. A project policy denying `opencode-go` (removed
-  // 2026-12-22 at the user's request) hid that catalog from /models.
+  // Model roster. The main orchestrator runs on opencode-go/deepseek-v4.1-flash-fast#max
+  // (owner-selected 2026-12-22). Specialist agents remain pinned to
+  // opencode/*-free models (catalog cost input=0 / output=0) as their primary,
+  // with free-first fallback to opencode-go/* from AGENT_ROUTING.md when free
+  // quota is exhausted or a free model is unsuitable/unavailable. Never use
+  // paid per-token models on the `opencode` provider. The OpenCode Go provider
+  // is intentionally NOT denied: a project policy denying `opencode-go`
+  // (removed 2026-12-22 at the user's request) previously hid that catalog
+  // from /models.
 
   // Project guardrails. Ordered rules: broad allow first, restrictions last
   // (the last matching rule wins). Agent-specific rules in .opencode/agents

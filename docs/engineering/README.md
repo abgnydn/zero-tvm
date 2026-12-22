@@ -24,14 +24,17 @@ automations are project-scoped; adopt the kit per project (ADR-0014).
 
 ## Non-negotiables
 
-- Free-first, OpenCode Go fallback. Agents are pinned to zero-cost
+- Main orchestrator: `opencode-go/deepseek-v4.1-flash-fast#max` (ADR-0016).
+  Specialist agents are free-first, OpenCode Go fallback: pinned to zero-cost
   (`opencode/*-free`) primaries and free fallbacks while quota allows; when
   free quota is exhausted or a free model is unsuitable/unavailable, use the
-  role's `opencode-go/*` fallback on the active Go plan (ADR-0011/ADR-0012).
-  Never enter payment details or start/upgrade a subscription.
-- Project isolation. All agent/model/routing/MCP/skill config lives under this
-  repository (`opencode.jsonc`, `.opencode/`). Global OpenCode config
-  (`~/.config/opencode`) is never edited.
+  role's `opencode-go/*` fallback on the active Go plan
+  (ADR-0011/ADR-0012). Never enter payment details or start/upgrade a
+  subscription, and never use paid per-token `opencode` provider models.
+- Project isolation. All project agent/model/routing/MCP/skill config lives
+  under this repository (`opencode.jsonc`, `.opencode/`). The owner installed
+  a global orchestrator profile at `~/.config/opencode` on 2026-12-22
+  (ADR-0016); autonomous sessions never edit global OpenCode config.
 - No push, deploy, publish, or shared-history rewrite without explicit human
   approval. Local verified commits only.
 - No fabricated measurements, results, or claims. UNRUN is not PASS. Do not

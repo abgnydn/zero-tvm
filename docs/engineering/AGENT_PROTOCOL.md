@@ -5,21 +5,25 @@ this repository. Follow it together with `CLAUDE.md` and `docs/VERIFICATION.md`.
 
 ## Mission boundaries
 
-- Free-first, OpenCode Go fallback. Every agent config pins a zero-cost
-  `opencode/*-free` primary model. Use free models while the workspace free
-  quota is available and the model is suitable for the task; when quota is
-  exhausted, a free model is unavailable, or it is unsuitable, fall back to
-  the role's `opencode-go/*` model listed in `AGENT_ROUTING.md` (existing Go
-  plan). The project `provider.use` deny on `opencode-go` was removed
+- Main orchestrator: `opencode-go/deepseek-v4.1-flash-fast#max` (DeepSeek
+  V4.1 Flash 1214 Fast, max reasoning; owner-selected 2026-12-22, ADR-0016).
+  Specialist agents remain free-first, OpenCode Go fallback: each specialist
+  pins a zero-cost `opencode/*-free` primary model, uses free models while the
+  workspace free quota is available and the model is suitable, then falls back
+  to the role's `opencode-go/*` model listed in `AGENT_ROUTING.md` (existing
+  Go plan) when quota is exhausted, a free model is unavailable, or it is
+  unsuitable. The project `provider.use` deny on `opencode-go` was removed
   2026-12-22 at the workspace owner's request (ADR-0011/ADR-0012). Never enter
   payment details, start or upgrade a subscription, or enable balance/paid
-  usage beyond the existing Go plan, and prefer `opencode-go/*` over paid
-  per-token models on the `opencode` provider; if no permitted model is
-  available, stop and report the task blocked.
-- Project isolation. Configuration is scoped to this repository only
-  (`opencode.jsonc`, `.opencode/`). Never modify `~/.config/opencode`, global
-  environment variables, OS settings, other repositories, or system-wide tools.
-  Do not install WSL.
+  usage beyond the existing Go plan, and never use paid per-token models on the
+  `opencode` provider; if no permitted model is available, stop and report the
+  task blocked.
+- Project isolation. Configuration is scoped to this repository
+  (`opencode.jsonc`, `.opencode/`). The owner installed a global orchestrator
+  profile at `~/.config/opencode` on 2026-12-22 (ADR-0016); autonomous sessions
+  must not modify global OpenCode config, global environment variables, OS
+  settings, other repositories, or system-wide tools. Changes to the global
+  profile require an explicit owner request. Do not install WSL.
 - Local commits only. Never `git push`, deploy, publish, rewrite shared history,
   or force-push. Pushes/deploys need explicit human approval outside the session.
 - Preserve existing user work. Do not revert or overwrite unrelated changes.

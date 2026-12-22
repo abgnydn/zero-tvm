@@ -251,3 +251,33 @@ exercise a distinct free fallback model (ZTVM-009).
   `README.md` adoption steps mention merging the snippet into the target
   project's `opencode.jsonc` only (never global). Test updated and passing 4/4;
   `npm run typecheck` exit 0.
+
+## 2026-12-22 — Session 1, phase 12: global orchestrator profile for all projects
+
+- **User request**: make the orchestrator configuration active for all
+  projects, with main orchestrator
+  `opencode-go/deepseek-v4.1-flash-fast#max` (DeepSeek V4.1 Flash 1214 Fast,
+  max reasoning — the model currently running).
+- **Installed globally** at `C:\Users\azend\.config\opencode\` (explicit owner
+  request; previously only `service.json` existed): `opencode.jsonc`
+  (`default_agent: orchestrator`, shell cmd.exe, default model object
+  `opencode-go/deepseek-v4.1-flash-fast#max`, guardrail permissions, MCP
+  context7 + disabled chrome-devtools), `AGENTS.md` (generic global protocol),
+  and `agents/{orchestrator,architect,gpu-engineer,software-engineer,reviewer,qa-engineer,researcher}.md`.
+  ADR-0016 added.
+- **Repo alignment**: `.opencode/agents/orchestrator.md` and `opencode.jsonc`
+  now pin the orchestrator to `opencode-go/deepseek-v4.1-flash-fast#max`; the
+  root default model uses the object form with variant max and `small_model`
+  uses `opencode-go/mimo-v2.6-flash`. Specialist agents remain free-first with
+  Go fallback. AGENT_PROTOCOL, README, and AGENT_ROUTING updated to reflect the
+  owner-approved global profile (autonomous sessions still must not modify it).
+- **Verified live**: OpenCode API for a non-ZeroTVM location (`C:\Users\azend`)
+  returns `orchestrator` primary with model
+  `{id: deepseek-v4.1-flash-fast, providerID: opencode-go, variant: max}` plus
+  all six specialists; config document reports shell cmd.exe, default_agent
+  orchestrator, and the variant-max model object. Global `AGENTS.md` loaded
+  live in this session. ZeroTVM session now resolves the project orchestrator
+  to the same Go fast max model.
+- **Scope**: OpenCode automations remain project-scoped; no global automation
+  was created. Kit docs still describe project-local adoption; global profile
+  is machine config outside the repo.

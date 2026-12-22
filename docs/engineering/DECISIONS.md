@@ -295,3 +295,42 @@
   Verified under cmd: `npm run typecheck`, `npm run test` (1541 tests),
   `npm run build`, git status/log/show, mutation-gate `--list`, and OpenCode
   API catalog queries.
+
+## ADR-0016 — Global orchestrator profile for all projects
+
+- **Date**: 2026-12-22
+- **Status**: Accepted (owner-requested; global profile installed)
+- **Context**: The owner asked for the orchestrator configuration to be active
+  for all projects, not only ZeroTVM, and specified the main orchestrator as
+  `opencode-go/deepseek-v4.1-flash-fast#max` (DeepSeek V4.1 Flash 1214 Fast,
+  max reasoning; the model currently running the session).
+- **Decision**: Install a global profile at `~/.config/opencode`:
+  - `opencode.jsonc`: `default_agent: orchestrator`, `shell:
+    C:\Windows\System32\cmd.exe`, default model object
+    `{providerID: opencode-go, model: deepseek-v4.1-flash-fast, variant: max}`,
+    the same push/deploy/publish/global-install/`external_directory` guardrails,
+    and `context7` MCP plus disabled `chrome-devtools`.
+  - `AGENTS.md`: generic global protocol (roles/model policy, safety and
+    isolation, verification doctrine, cmd.exe shell discipline with machine tool
+    paths, reporting format).
+  - `agents/*.md`: `orchestrator` (primary,
+    `opencode-go/deepseek-v4.1-flash-fast#max`), `architect`, `gpu-engineer`,
+    `software-engineer`, `reviewer`, `qa-engineer`, `researcher` (genericized,
+    with the same read-only/test-only permissions).
+  - Amend ZeroTVM's project config/roster to the same orchestrator model so the
+    project does not override it with the old free pin; specialist agents stay
+    free-first with OpenCode Go fallback (ADR-0012). `small_model` uses
+    `opencode-go/mimo-v2.6-flash` so free-quota exhaustion does not break title
+    helpers. Project configs still override global settings where they differ.
+- **Consequences**: Every project on this machine gets the orchestrator, agent
+  roster, cmd shell, guardrails, and global protocol by default. The global
+  profile lives outside git and autonomous sessions must not edit it; changes
+  require an explicit owner request. The portable kit in
+  `tools/model-routing-optimizer/` remains project-local. OpenCode automations
+  stay project-scoped (no global automation was created).
+- **Verification**: Live OpenCode API at a non-ZeroTVM location
+  (`C:\Users\azend`) reports `orchestrator` primary model
+  `{providerID: opencode-go, model: deepseek-v4.1-flash-fast, variant: max}`
+  and all six specialist agents; the config document reports `shell =
+  C:\Windows\System32\cmd.exe`, `default_agent = orchestrator`, and the same
+  model object. Global `AGENTS.md` was loaded live by the OpenCode service.

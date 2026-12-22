@@ -9,16 +9,19 @@ pins plus protocol (audited in `DECISIONS.md` ADR-0002). The project policy
 denying `opencode-go` was removed 2026-12-22 at the workspace owner's request
 (ADR-0011) because the workspace has OpenCode Go active and the free usage limit
 blocked continuation; `/models` now lists `opencode-go` (32 chat models).
-Routing is **free-first, then OpenCode Go**: primaries stay `opencode/*-free`,
-free fallbacks are tried while the workspace free quota allows, and the
-role's `opencode-go/*` fallback is used when free quota is exhausted or a free
-model is unsuitable/unavailable (ADR-0012).
+Routing is **free-first, then OpenCode Go** for specialist agents: their
+primaries stay `opencode/*-free`, free fallbacks are tried while the workspace
+free quota allows, and the role's `opencode-go/*` fallback is used when free
+quota is exhausted or a free model is unsuitable/unavailable (ADR-0012). The
+main orchestrator is owner-pinned to
+`opencode-go/deepseek-v4.1-flash-fast#max` (ADR-0016). The owner also installed
+the same orchestrator profile globally at `~/.config/opencode` on 2026-12-22.
 
 ## Roster
 
 | Agent | Mode | Primary model | Variant (reasoning) | Role |
 | --- | --- | --- | --- | --- |
-| `orchestrator` | primary | `opencode/deepseek-v4.1-flash-free` | `#max` | Plans, routes, verifies, commits, reports |
+| `orchestrator` | primary | `opencode-go/deepseek-v4.1-flash-fast` | `#max` | Plans, routes, verifies, commits, reports |
 | `architect` | subagent (read-only) | `opencode/subq-savant-1.4-free` | `#max` | Structure/invariant audits, design notes |
 | `gpu-engineer` | subagent | `opencode/deepseek-v4.1-flash-free` | `#max` | WGSL/WebGPU/numerics/performance |
 | `software-engineer` | subagent | `opencode/mimo-v2.6-flash-free` | model default (no variants exposed) | TypeScript surfaces, engine support |
@@ -27,8 +30,10 @@ model is unsuitable/unavailable (ADR-0012).
 | `researcher` | subagent (read-only) | `opencode/nemotron-3.5-super-vl-free` | `#low` | External docs/specs/free-tier research |
 
 Model refs live in `.opencode/agents/*.md`; `opencode.jsonc` sets the default
-agent (`orchestrator`) and default model (variant-less root default:
-`opencode/deepseek-v4.1-flash-free`).
+agent (`orchestrator`) and default model (object form:
+`opencode-go/deepseek-v4.1-flash-fast` with `#max` variant). The same default
+and global agent roster are installed in `~/.config/opencode` for all projects
+(ADR-0016).
 
 ## Verified free catalog (observed 2026-12-22)
 
@@ -74,7 +79,7 @@ the model is suitable; Go models are the fallback, not the default.
 
 | Role failure | Free fallback 1 (quota permitting) | Free fallback 2 (quota permitting) | OpenCode Go fallback (free quota exhausted/unavailable/unsuitable) |
 | --- | --- | --- | --- |
-| orchestrator | `opencode/deepseek-v4.1-flash-free#high` -> `opencode/muse-ember-1.1-free#max` | `opencode/subq-savant-1.4-free#max` | `opencode-go/deepseek-v4.1-flash#max` (alternate: `opencode-go/deepseek-v4.1-flash-fast#max`) |
+| orchestrator | pinned primary `opencode-go/deepseek-v4.1-flash-fast#max`; alternate `opencode-go/deepseek-v4.1-flash#max` | free fallback while quota permits: `opencode/deepseek-v4.1-flash-free#high` -> `opencode/muse-ember-1.1-free#max` -> `opencode/subq-savant-1.4-free#max` | (primary is Go fast max) |
 | architect | `opencode/deepseek-v4.1-flash-free#max` (as architect) | `opencode/muse-ember-1.1-free#max` | `opencode-go/deepseek-v4.1-flash#max` (alternate: `opencode-go/deepseek-v4-pro#max`) |
 | gpu-engineer | `opencode/muse-ember-1.1-free#max` | `opencode/subq-savant-1.4-free#max` | `opencode-go/deepseek-v4.1-flash#max` (alternate: `opencode-go/deepseek-v4-pro#max`) |
 | software-engineer | `opencode/deepseek-v4.1-flash-free#high` | `opencode/muse-ember-1.1-free#high` | `opencode-go/mimo-v2.6-flash` (alternate: `opencode-go/deepseek-v4.1-flash#high`) |
