@@ -640,3 +640,59 @@ exercise a distinct free fallback model (ZTVM-009).
   landscape heights below 375px untested, docs inline prose links stay 20px,
   share desktop mouse targets unchanged, deployment not run. Recorded E-019
   and ZTVM-017.
+
+## 2026-12-22 — Session 1, phase 25: CI deployment to Cloudflare Pages
+
+- **Owner question**: why was there no CI deploy like markview has?
+- **Findings**: ZeroTVM already had CI (`ci.yml`, five jobs) and an HF Space
+  deploy workflow (`deploy-space.yml`, `HF_TOKEN` set since 2026-10-08), but
+  zerotvm.com was deployed only from the CLI
+  (`npx wrangler pages deploy dist --project-name=zerotvm --branch=main`).
+  `scripts/clean-deployments.mjs` records that CLI deploys create no GitHub
+  deployment records. Repo secrets had no `CF_API_TOKEN`/`CF_ACCOUNT_ID`
+  (markview has both). Markview's `deploy.yml` exists because its Cloudflare
+  git-integration auto-deploy broke on 2026-05-22; it triggers on CI
+  completion, guards stale/fork runs, deploys with `wrangler-action@v4`, and
+  verifies the public revision.
+- **Changes** (commits `2a41cfb`, nit fixes `e85a241`):
+  - New `.github/workflows/deploy-web.yml` (`Deploy web → Cloudflare Pages`):
+    `workflow_run` on `CI` completed for `main`; guards success +
+    push/workflow_dispatch + same repo; concurrency `deploy-web-main`; checks
+    HEAD equals `origin/main` before and after build; checks
+    `CF_API_TOKEN`/`CF_ACCOUNT_ID` and skips with `::notice::` when absent
+    (matching `deploy-space.yml`); `npm ci` (Puppeteer skipped) + `npm run
+    build`; writes `dist/release-revision.txt`; deploys with
+    `cloudflare/wrangler-action@v4` (`pages deploy dist
+    --project-name=zerotvm --branch=main`); polls
+    `https://zerotvm.com/release-revision.txt` 18×10s with cache-busting;
+    smoke-checks page markers on `/`, `docs.html`, `zero-tvm.html`,
+    `share.html`.
+  - `.github/workflows/ci.yml`: `e2e-lavapipe` also runs
+    `tests/e2e/responsive-layout.test.ts` (weightless geometry/touch checks,
+    no pixel assertions) so layout regressions block the deploy gate.
+  - `CLAUDE.md`: deploy section now documents the workflow and secrets.
+- **Verification**: local `js-yaml` parse of both workflow files exit 0
+  (re-checked after nit edits); smoke markers validated against live
+  `zerotvm.com` (4/4; `release-revision.txt` 404 before the first CI deploy);
+  GitHub Actions on `2a41cfb`: CI run `51021556294` green (all five jobs —
+  typecheck/unit/build 52s, room routing 37s, mutation gate 3m32s,
+  e2e-lavapipe 2m4s including the new responsive-layout test, kernels 5m48s)
+  and deploy workflow run `51022719179` `Deploy web → Cloudflare Pages`
+  completed success: checkout, still-main check and credential check passed,
+  all build/deploy steps skipped with notice `CF_API_TOKEN / CF_ACCOUNT_ID
+  secrets not set — skipping Cloudflare Pages deploy.` Reviewer
+  (`opencode-go/hy4-flash#high`; free quota blocked) approved with three
+  non-blocking nits (smoke-marker claim scoped, skip-path wording, poll
+  shell/strict + trailing sleep), fixed in `e85a241`.
+- **Owner action required**: add repo secrets `CF_API_TOKEN` (Cloudflare API
+  token with "Cloudflare Pages: Edit") and `CF_ACCOUNT_ID` (`wrangler whoami`
+  or the dashboard URL). Until then every green CI run triggers the workflow
+  but skips the build/deploy with the notice above.
+- **UNRUN**: actual deploy path, wrangler-action on an npm repo, Pages
+  propagation timing and the custom-domain revision check remain unexercised
+  until the secrets exist; `workers/share-signal` still deploys manually
+  (`npx wrangler deploy` in that directory). Accepted race window: `main` can
+  move between the last recheck and the wrangler upload; concurrency
+  (`deploy-web-main`, `cancel-in-progress: false`) serializes deploys so the
+  newest queued run wins, and the revision poll fails loudly if a superseded
+  build lands.

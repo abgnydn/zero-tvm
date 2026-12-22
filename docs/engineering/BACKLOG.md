@@ -545,3 +545,40 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
   Lighthouse/axe accessibility pass; extreme short landscape heights below
   375px untested; inline docs prose links stay 20px; share.html desktop mouse
   targets unchanged; deployment not run.
+
+## ZTVM-018 — CI deployment to Cloudflare Pages
+
+- **Priority**: P1 (deployment automation; owner asked for parity with
+  markview)
+- **Evidence**: repo had `ci.yml` (five jobs) and `deploy-space.yml` (HF
+  Space, `HF_TOKEN` present), but zerotvm.com deployed only from the CLI
+  (`npx wrangler pages deploy dist --project-name=zerotvm --branch=main`;
+  `scripts/clean-deployments.mjs` records that CLI deploys create no GitHub
+  deployment records). Repo secrets had no `CF_API_TOKEN`/`CF_ACCOUNT_ID`
+  (markview has both). Markview's deploy.yml exists because its Cloudflare
+  git integration broke 2026-05-22.
+- **Affected modules**: `.github/workflows/deploy-web.yml` (new),
+  `.github/workflows/ci.yml` (e2e-lavapipe adds responsive-layout),
+  `CLAUDE.md`.
+- **Acceptance criteria**: green `CI` on `main` triggers a Pages deploy;
+  PR/cancelled/stale/fork runs never deploy; missing CF secrets skip with a
+  notice (no failure, no deploy); deploy writes `dist/release-revision.txt`
+  and verifies it at https://zerotvm.com plus page markers on `/`,
+  `docs.html`, `zero-tvm.html`, `share.html`; e2e-lavapipe runs
+  responsive-layout.
+- **Verification commands**: push to main or dispatch CI on main; inspect the
+  `CI` run and `Deploy web → Cloudflare Pages` run (`gh run list -R
+  abgnydn/zero-tvm`); once secrets exist, confirm
+  `https://zerotvm.com/release-revision.txt` equals `git rev-parse main`.
+- **Status**: workflow done (`2a41cfb` + nit fixes `e85a241`); verified on
+  2026-12-22: CI run `51021556294` green (e2e-lavapipe 2m4s including
+  responsive-layout), deploy workflow run `51022719179` green with all
+  build/deploy steps skipped and notice emitted (secrets absent). Live deploy
+  pending owner adding `CF_API_TOKEN` (Cloudflare Pages: Edit) and
+  `CF_ACCOUNT_ID` repo secrets.
+- **Remaining uncertainty**: actual deploy through wrangler-action on an npm
+  repo, Pages propagation timing and the custom-domain revision check remain
+  unexercised until the secrets exist; `main` can move between the final
+  recheck and the wrangler upload (concurrency serializes deploys and the
+  revision poll fails loudly if superseded; marked acceptable); the
+  signaling worker in `workers/share-signal` still deploys manually.
