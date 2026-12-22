@@ -325,3 +325,8 @@ exercise a distinct free fallback model (ZTVM-009).
   AGENTS.md update loaded live; `npm run typecheck` exit 0; no payment change.
 - **Note**: this running session was started on the fast tier and keeps its
   selected model until switched; new sessions pick up the standard tier.
+- **Live session switch (owner, after commit)**: session
+  `ses_d642a24b9ffdaStkUwzoWSKasU` now reports agent `orchestrator` with model
+  `{providerID: opencode-go, id: deepseek-v4.1-flash, variant: high}` (half-price
+  model, variant `high`; the configured agent default is variant `max` across
+  all projects).
