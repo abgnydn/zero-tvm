@@ -83,11 +83,14 @@ the model is suitable; Go models are the fallback, not the default.
 | researcher | `opencode/nemotron-3.5-super-vl-free#medium` | `opencode/flint-v1.1-free` | `opencode-go/deepseek-v4.1-flash#low` (alternate: `opencode-go/qwen3.8-flash#low`) |
 
 How to apply when the free limit is hit: a subagent whose pinned free model
-fails with `Free usage limit reached` (or is otherwise unusable) is re-dispatched
-with the role's OpenCode Go fallback model; the primary session itself can be
-switched to `opencode-go/*` by the user or, when authorized by this policy,
-falls back on the same chain. Fallbacks never relax read-only constraints for
-`architect`, `reviewer`, or `researcher`.
+fails with the free-usage-limit error (observed as "OpenCode Go is active.
+Switch to an OpenCode Go model to keep going."; the server log names the longer
+"Free usage limit reached..." cause) or is otherwise unusable is re-dispatched
+by the orchestrator with the `subagent` tool's `model` override set to the
+role's OpenCode Go fallback; the primary session itself can be switched to
+`opencode-go/*` by the user or, when authorized by this policy, falls back on
+the same chain. Fallbacks never relax read-only constraints for `architect`,
+`reviewer`, or `researcher`.
 
 ## Validation log
 

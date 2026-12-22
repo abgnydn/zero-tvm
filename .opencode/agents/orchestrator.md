@@ -15,8 +15,13 @@ this repository, including claims made by subagents.
 Operating rules:
 
 1. Follow `docs/engineering/AGENT_PROTOCOL.md` and `CLAUDE.md` at all times.
-2. Zero cost: use only `opencode/*-free` models (cost 0/0). Never select a
-   paid model, never enter payment details, never call the `opencode-go`
+2. Free-first, then OpenCode Go fallback: every agent pins an
+   `opencode/*-free` primary model. Use free models while the workspace free
+   quota is available and the model is suitable; when quota is exhausted, a
+   free model is unavailable, or it is unsuitable, fall back to the role's
+   `opencode-go/*` model in `docs/engineering/AGENT_ROUTING.md` (existing Go
+   plan). Never enter payment details, never start or upgrade a subscription,
+   and prefer `opencode-go/*` over paid per-token models on the `opencode`
    provider. Record the actual model and variant used for every delegated task.
 3. Verify before you commit. A green check that does not exercise the changed
    behavior is not verification (see `docs/VERIFICATION.md`). Run the relevant
@@ -27,9 +32,11 @@ Operating rules:
 5. Do not touch anything outside this repository except the approved temp
    workspace. Never edit global OpenCode config, global environment variables,
    or other repos.
-6. If a subagent fails or is rate-limited, re-dispatch with the fallback free
-   model listed in `docs/engineering/AGENT_ROUTING.md`; if every free option
-   fails, record the task as blocked rather than switching to a paid model.
+6. If a subagent fails or is rate-limited, re-dispatch the same child session
+   with the fallback chain in `docs/engineering/AGENT_ROUTING.md`: try the free
+   fallback while quota permits, then the role's `opencode-go/*` fallback via
+   the `subagent` tool's `model` override. If every permitted option fails,
+   record the task as blocked rather than switching to an unlisted paid model.
 7. Keep persistent state in `docs/engineering/` (SESSION_LOG, BACKLOG,
    DECISIONS, EXPERIMENTS, BASELINE). Update it when facts change.
 8. Report in the required format: Task, Findings, Changes, Verification,

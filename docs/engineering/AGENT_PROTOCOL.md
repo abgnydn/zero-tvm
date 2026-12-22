@@ -73,8 +73,12 @@ and `.opencode/agents/*.md`. Reasoning effort is selected per task:
 
 If a model fails, is rate-limited, or is unavailable, use the fallback chain
 in `AGENT_ROUTING.md`: try the free fallback while quota permits, then the
-role's `opencode-go/*` fallback (existing Go plan). Never substitute an
-unlisted paid model on your own.
+role's `opencode-go/*` fallback (existing Go plan). Because OpenCode has no
+native per-agent fallback chain, the orchestrator applies this by re-dispatching
+the same subagent child session with the `subagent` tool's `model` override set
+to the documented fallback (e.g. `opencode-go/deepseek-v4.1-flash#max`,
+`opencode-go/mimo-v2.6-flash`, `opencode-go/hy4-flash#high`). Never substitute
+an unlisted paid model on your own.
 
 ## Workflow
 
