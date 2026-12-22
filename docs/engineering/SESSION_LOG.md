@@ -116,3 +116,25 @@ behavioural post-destroy GPU test (ZTVM-013).
 and `readMoeTrace` (ZTVM-013); then weightless room-routing gate
 (`scripts/room-routing-test.mjs` needs wrangler dev/npx — not on PATH) or
 exercise a distinct free fallback model (ZTVM-009).
+
+## 2026-12-22 — Session 1, phase 4: OpenCode Go visibility (user request)
+
+- **Symptom**: Session failed with `AI.Error: Free usage limit reached. This
+  workspace has OpenCode Go: switch to an OpenCode Go model to keep going`; the
+  user could not see any `opencode-go` models in `/models`.
+- **Root cause**: project policy in `opencode.jsonc` denied `provider.use` for
+  `opencode-go` (ADR-0002), so `/api/provider` for the repo listed only
+  `opencode` and `openai`. Attempts to use `opencode-go/subq-savant-1.4-free`
+  failed with `ModelUnavailableError` in the server log.
+- **Change**: removed the project `policies` deny (ADR-0011); updated
+  `AGENT_PROTOCOL.md`, `README.md`, `AGENT_ROUTING.md`, `BACKLOG.md` to keep
+  autonomous agent pins/fallbacks free-only while allowing the workspace owner
+  to select `opencode-go` models on the active Go plan. No code/test changes.
+- **Verification**: live reload confirmed — `/api/provider` for the repo lists
+  `opencode-go` (`activation: enabled`) and `/api/model` returns `opencode 65,
+  opencode-go 32, openai 18` chat models. Session currently selected
+  `opencode/deepseek-v4.1-flash#max`; switching to `opencode-go/...` uses the Go
+  plan.
+- **Uncertainty**: none for visibility; free-only agents will still hit the
+  workspace free usage limit until it resets or the owner asks to retarget
+  them to Go models.

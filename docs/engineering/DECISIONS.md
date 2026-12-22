@@ -20,7 +20,9 @@
 ## ADR-0002 — Zero-cost guarantee via provider policy + roster discipline
 
 - **Date**: 2026-12-22
-- **Status**: Accepted
+- **Status**: Partially superseded by ADR-0011 (the `opencode-go` provider deny
+  was lifted at the workspace owner's request); roster pins and the free-only
+  autonomous fallback matrix remain in force.
 - **Context**: The `opencode` provider hosts both free and paid models, so a
   provider policy alone cannot restrict to free models. The `opencode-go`
   provider hosts only models outside the verified free set used by the roster
@@ -165,6 +167,34 @@
   ran all verification gates, and committed them (`e140dfc`), recording the
   partial validation in `AGENT_ROUTING.md`. Future provider failures follow
   the documented free fallback matrix; the paid provider remains policy-denied.
-- **Consequences**: Zero additional spend preserved; the provider failure is
-  visible in the validation log and ZTVM-009 remains open for a distinct
-  fallback-model dispatch exercise.
+- **Consequences**: Zero additional spend preserved at the time; the provider
+  failure is visible in the validation log and ZTVM-009 remains open for a
+  distinct fallback-model dispatch exercise. Superseded in part by ADR-0011.
+
+## ADR-0011 — Lift the `opencode-go` provider deny at the workspace owner's request
+
+- **Date**: 2026-12-22
+- **Status**: Accepted
+- **Context**: OpenCode started failing sessions with `AI.Error: Free usage
+  limit reached. This workspace has OpenCode Go: switch to an OpenCode Go model
+  to keep going (in OpenCode, /connect -> OpenCode Go, then /models)`. The
+  account has the OpenCode Go subscription active, but the project policy
+  `{ action: provider.use, resource: opencode-go, effect: deny }` (ADR-0002)
+  hid that provider: `/api/provider` for the repo returned only `opencode` and
+  `openai`, while `opencode-go` resolved with `ModelUnavailableError`. The
+  owner asked for help seeing the OpenCode Go models so they could switch and
+  continue.
+- **Decision**: Remove the project `policies` deny from `opencode.jsonc` so
+  `opencode-go` appears in `/models`. Keep every agent pinned to
+  `opencode/*-free` and keep the autonomous fallback matrix free-only; the user
+  may manually switch a session to an `opencode-go/*` model on the existing Go
+  plan. Do not enter payment details or enable paid balance/usage beyond that
+  subscription.
+- **Consequences**: Repo `/api/provider` now lists `opencode-go` and `/api/model`
+  lists 32 Go chat models (plus `opencode` 65 and `openai` 18). Free-only
+  selectivity now rests on agent config pins + protocol rather than a provider
+  deny. The zero-cost guarantee for autonomous agents is unchanged; the human
+  can spend the already-active Go allowance. The session model had already been
+  switched to `opencode/deepseek-v4.1-flash#max` (paid `opencode` API pricing)
+  before this change; the user should prefer `opencode-go/deepseek-v4.1-flash#max`
+  to draw from Go instead.

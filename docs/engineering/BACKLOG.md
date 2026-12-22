@@ -32,7 +32,9 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
   roles dispatched representative work: orchestrator, architect, reviewer,
   researcher, gpu-engineer, qa-engineer PASS; software-engineer wrote the
   ZTVM-005 changes then hit a provider error before verification, orchestrator
-  verified and committed them (`e140dfc`).
+  verified and committed them (`e140dfc`). Note: the `opencode-go` provider
+  deny was lifted later on 2026-12-22 at the workspace owner's request
+  (ADR-0011); roster pins stay free-only.
 - **Remaining uncertainty**: Distinct-model fallback dispatch exercise is
   tracked under ZTVM-009.
 
@@ -206,8 +208,10 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
 - **Dependencies**: None for manual routing; plugin pilot optional.
 - **Expected benefit**: Rate limits/errors never silently switch to paid models.
 - **Acceptance criteria**: Fallback matrix documented and exercised at least
-  once with a real free fallback model; no paid provider reachable in project.
-- **Verification commands**: project model catalog shows only `opencode`;
+  once with a real free fallback model; no silent switch to a paid model
+  (ADR-0011 makes `opencode-go` visible for manual user selection on the active
+  Go plan, while agent pins and fallback stay free-only).
+- **Verification commands**: `/api/model` provider counts and agent configs;
   agent validation log records actual models.
 - **Hardware requirements**: None.
 - **Status**: `in_progress` (policy + matrix in place; researcher confirmed

@@ -18,9 +18,11 @@ tracked in the repository.
 
 ## Non-negotiables
 
-- Zero additional spend. Only verified zero-cost (`opencode/*-free`) models;
-  the `opencode-go` provider is denied by project policy. Never enter payment
-  details.
+- Zero additional spend by default. Agent configs and autonomous fallback use
+  only verified zero-cost (`opencode/*-free`) models. The user holds an active
+  OpenCode Go plan; the project deny was lifted 2026-12-22 (ADR-0011) so they
+  can switch a session to `opencode-go/*` when the free limit is hit. Never
+  enter payment details or start/upgrade a subscription.
 - Project isolation. All agent/model/routing/MCP/skill config lives under this
   repository (`opencode.jsonc`, `.opencode/`). Global OpenCode config
   (`~/.config/opencode`) is never edited.

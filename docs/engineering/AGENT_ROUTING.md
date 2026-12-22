@@ -1,11 +1,15 @@
 # Agent routing and model roster
 
 All models below are verified zero-cost in the OpenCode model catalog at setup
-time (`cost.input = 0` and `cost.output = 0`). The project policy denies the
-`opencode-go` provider outright. Note the precise scope: the `opencode`
-provider itself also lists paid models and OpenCode V2 has no model-level
-policy action, so zero-cost inside the repo rests on the provider deny plus
-every agent config pinning a free model (audited in `DECISIONS.md` ADR-0002).
+time (`cost.input = 0` and `cost.output = 0`) and remain the pins in every agent
+config and in the autonomous fallback matrix. Note the precise scope: the
+`opencode` provider itself also lists paid models and OpenCode V2 has no
+model-level policy action, so zero-cost inside the repo rests on agent config
+pins plus protocol (audited in `DECISIONS.md` ADR-0002). The project policy
+denying `opencode-go` was removed 2026-12-22 at the workspace owner's request
+(ADR-0011) because the workspace has OpenCode Go active and the free usage limit
+blocked continuation; `/models` now lists `opencode-go` (32 chat models) for
+manual session switching. Autonomous agent routing and fallback stay free-only.
 
 ## Roster
 
@@ -26,7 +30,8 @@ agent (`orchestrator`) and default model (variant-less root default:
 ## Verified free catalog (observed 2026-12-22)
 
 From `GET /api/model?location[directory]=<repo>&types=chat` with project
-config active (only provider `opencode` visible):
+config active at setup time (before ADR-0011; only provider `opencode` was
+visible then — after the deny was lifted `opencode-go` adds 32 models):
 
 | Model | Variants |
 | --- | --- |

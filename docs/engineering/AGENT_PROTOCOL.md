@@ -5,10 +5,15 @@ this repository. Follow it together with `CLAUDE.md` and `docs/VERIFICATION.md`.
 
 ## Mission boundaries
 
-- Zero additional spend. Use only zero-cost models (`opencode/*-free`).
-  The project policy denies `opencode-go` so paid Go models cannot be selected.
-  Never enter payment details or switch to a paid model; if every free option
-  is unavailable, stop and report the task blocked.
+- Zero additional spend by default. Autonomous agents use only zero-cost
+  models (`opencode/*-free`); every agent config pins a free model and the
+  fallback matrix stays free-only. The workspace owner has OpenCode Go active;
+  on 2026-12-22 the project `provider.use` deny on `opencode-go` was removed at
+  their request so `/models` lists the Go catalog and the user can switch the
+  session to an `opencode-go/*` model when the free usage limit is reached
+  (ADR-0011). Never enter payment details, start or upgrade a subscription, or
+  enable balance/paid usage beyond the existing Go plan; if no permitted model
+  is available, stop and report the task blocked.
 - Project isolation. Configuration is scoped to this repository only
   (`opencode.jsonc`, `.opencode/`). Never modify `~/.config/opencode`, global
   environment variables, OS settings, other repositories, or system-wide tools.
@@ -65,7 +70,9 @@ and `.opencode/agents/*.md`. Reasoning effort is selected per task:
   correctness -> highest supported variant (`max`, or `high` if `max` is absent).
 
 If a model fails, is rate-limited, or is unavailable, use the fallback free model
-listed in `AGENT_ROUTING.md`. Never substitute a paid model.
+listed in `AGENT_ROUTING.md`. Never substitute a paid model on your own; an
+`opencode-go/*` model may be used only when the workspace owner has explicitly
+selected or authorized it on the existing Go plan.
 
 ## Workflow
 

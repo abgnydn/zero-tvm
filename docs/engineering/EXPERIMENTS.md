@@ -144,6 +144,30 @@ for this session live in the temp workspace
   without user-provided existing credentials (and Kaggle remains unverified for
   WebGPU); local Intel Vulkan + CI lavapipe remain the verified surfaces.
 
+## E-011 — OpenCode Go visibility before/after removing project provider deny (2026-12-22)
+
+- **Trigger**: server log error `AI.Error: Free usage limit reached. This
+  workspace has OpenCode Go: switch to an OpenCode Go model to keep going (in
+  OpenCode, /connect -> OpenCode Go, then /models)`, plus `Model unavailable:
+  opencode-go/subq-savant-1.4-free`. User reported the Go models were missing
+  from the picker.
+- **Before**: `/api/provider?location[directory]=<repo>` returned `opencode`
+  (`activation: enabled`) and `openai` (`activation: auto`) only;
+  `opencode-go` was absent. `/api/model` for the repo: `opencode 65, openai 18`
+  chat models. A temp directory outside the repo (no project policy) returned
+  `opencode-go` enabled with 32 chat models, proving the account/workspace had
+  Go active and the project deny was the cause.
+- **After** (removed `policies` deny from `opencode.jsonc`, config live-reload):
+  `/api/provider` now lists `opencode-go` (`activation: enabled`, baseURL
+  `https://opencode.ai/inference/go/openai/v1`); `/api/model` returns
+  `opencode 65, opencode-go 32, openai 18` chat models for the repo. Go list
+  includes `deepseek-v4.1-flash` (variants `low, high, max`),
+  `deepseek-v4.1-flash-fast`, `mimo-v2.6-flash`, `hy4-flash`,
+  `subq-savant-1.4-free` (`status: beta`, cost 0).
+- **Implication**: the visibility issue was project configuration, not a
+  missing account connection; ADR-0011 records the change and keeps agent
+  pins/autonomous fallback free-only.
+
 ## E-008 — Read-only guardrail probe before/after hardening (2026-12-22, reviewer)
 
 - **Pre-fix observation**: `& $git show …` returned Permission denied (allow
