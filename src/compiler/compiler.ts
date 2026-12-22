@@ -324,6 +324,11 @@ export function compile(
   console.log(`[compiler] Creating pipelines (${spec.id})...`)
   const subgroups = !!opts.subgroups
   if (subgroups) console.log('[compiler] subgroups feature enabled — compiling _sg variants')
+  // The matrix-unit kernels are subgroup shaders too: ?sg=0 (which reaches
+  // compile as opts.subgroups=false) must disable them, not just the _sg
+  // family below. Gating on device.features alone let a bisection arm called
+  // "no subgroup shaders" keep running E5/sgmat in chunked prefill.
+  const subgroupMatrix = subgroups && device.features.has('chromium-experimental-subgroup-matrix')
 
   // Bind createPipeline to this spec so the big literal below stays readable.
   const createPipeline = (device: GPUDevice, src: string, entry: string) =>
@@ -353,13 +358,13 @@ export function compile(
     // matvec it was meant to replace. gemm-bench.mjs is the scoreboard.
     int4MatmulTiledM: createPipeline(device, int4MatmulTiledStWGSL(false), 'int4_matmul_tiled_st'),
     int4MatmulTiledMAffine: createPipeline(device, int4MatmulTiledStWGSL(true), 'int4_matmul_tiled_st_affine'),
-    int4MatmulSgMat: device.features.has('chromium-experimental-subgroup-matrix')
+    int4MatmulSgMat: subgroupMatrix
       ? createPipeline(device, int4MatmulSgE1WGSL(false), 'int4_matmul_sg_e1') : null,
-    int4MatmulSgMatAffine: device.features.has('chromium-experimental-subgroup-matrix')
+    int4MatmulSgMatAffine: subgroupMatrix
       ? createPipeline(device, int4MatmulSgE1WGSL(true), 'int4_matmul_sg_e1_affine') : null,
-    int4MatmulSgE5: device.features.has('chromium-experimental-subgroup-matrix')
+    int4MatmulSgE5: subgroupMatrix
       ? createPipeline(device, int4MatmulSgE5WGSL(false), 'int4_matmul_sg_e5') : null,
-    int4MatmulSgE5Affine: device.features.has('chromium-experimental-subgroup-matrix')
+    int4MatmulSgE5Affine: subgroupMatrix
       ? createPipeline(device, int4MatmulSgE5WGSL(true), 'int4_matmul_sg_e5_affine') : null,
     int4MatmulSgVec4: subgroups ? createPipeline(device, int4MatmulWGSL({ subgroups: true, vec4: true }), 'int4_matmul_sg_vec4') : null,
     int4MatmulTiledVec4: subgroups ? createPipeline(device, int4MatmulWGSL({ subgroups: true, rowsPerWG: 4, vec4: true }), 'int4_matmul_tiled_vec4') : null,
