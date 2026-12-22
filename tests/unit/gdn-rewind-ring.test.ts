@@ -64,4 +64,48 @@ describe('GdnRewindRing.lastSavedSlot', () => {
     expect(r.lastSavedSlot()).toBe(-1)
     expect(r.position(0)).toBe(-1)
   })
+
+  it('allocates snapshot buffers lazily once, exposes them via buffers(), and stays empty when disabled', () => {
+    const created: { size: number; label: string | undefined }[] = []
+    const makeBuf = (_d: GPUDevice, size: number, label: string) => {
+      created.push({ size, label })
+      return buf(size)
+    }
+    const r = new GdnRewindRing({
+      device,
+      spec,
+      gdnConvState: [buf(48), null],
+      gdnRecurState: [buf(128), null],
+      prefixReuse: true,
+      hybrid: true,
+      makeBuf,
+    })
+    expect(r.buffers()).toEqual([])
+    r.save(10)
+    // 4 ring slots x (conv + recur) for the single GDN layer.
+    expect(created).toHaveLength(8)
+    expect(created.filter((b) => b.label?.startsWith('gdnCkptConv_'))).toHaveLength(4)
+    expect(created.filter((b) => b.label?.startsWith('gdnCkptRecur_'))).toHaveLength(4)
+    r.save(20)
+    r.restore(0)
+    r.invalidate()
+    expect(created).toHaveLength(8)
+    const bufs = r.buffers()
+    expect(bufs).toHaveLength(8)
+    expect(new Set(bufs).size).toBe(8)
+    expect(r.buffers()).toEqual(bufs)
+
+    const off = new GdnRewindRing({
+      device,
+      spec,
+      gdnConvState: [buf(48), null],
+      gdnRecurState: [buf(128), null],
+      prefixReuse: true,
+      hybrid: false,
+      makeBuf,
+    })
+    off.save(10)
+    expect(created).toHaveLength(8)
+    expect(off.buffers()).toEqual([])
+  })
 })

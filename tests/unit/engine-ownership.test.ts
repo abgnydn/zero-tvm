@@ -175,6 +175,36 @@ describe('buildDecodeEngine derived buffer ownership', () => {
     expect(engineBuffers.every((b) => b.destroyCount === 1)).toBe(true)
   })
 
+  it('destroys lazily allocated logits/hidden readback buffers created after build', async () => {
+    const { device, created } = fakeDevice()
+    const kv = allocKVPages(device, PHI3)
+    const { weights } = fakeWeights(device, PHI3.layers)
+    const engine = await buildDecodeEngine(
+      device,
+      weights as unknown as Parameters<typeof buildDecodeEngine>[1],
+      kv,
+      { spec: PHI3, variants: SCALAR_VARIANTS, fused: false, chunkGemm: 'matvec' },
+    )
+    // Neither lazy readback exists after build; each is allocated on first use.
+    expect(created.some((b) => b.label === 'logitsReadback')).toBe(false)
+    expect(created.some((b) => b.label === 'hiddenReadback')).toBe(false)
+    const before = created.length
+
+    await engine.forwardLogits([1])
+    await engine.forwardEmbedding([1])
+
+    const lazy = created.slice(before)
+    const lazyLabels = lazy.map((b) => b.label)
+    expect(lazyLabels).toContain('logitsReadback')
+    expect(lazyLabels).toContain('hiddenReadback')
+    // Lazy buffers belong to the engine's ownership set, not the caller's.
+    expect(lazy.every((b) => b.destroyCount === 0)).toBe(true)
+
+    engine.destroy()
+    expect(lazy.every((b) => b.destroyCount === 1)).toBe(true)
+    expect(() => engine.forwardLogits([1])).toThrow(/destroyed/)
+  })
+
   it('guarded methods including readMoeTrace throw after destroy()', async () => {
     const { device } = fakeDevice()
     const kv = allocKVPages(device, PHI3)
