@@ -1016,9 +1016,58 @@ export async function buildDecodeEngine(
    * can count the submits whose in-flight work may still read a released
    * page-column. Every queue.submit goes through here.
    */
-  function submitEncoder(enc: GPUCommandEncoder): void {
+  function submitEncoder(enc: GPUCommandEncoder): number {
     device.queue.submit([enc.finish()])
-    deferred?.noteSubmit()
+    return deferred ? deferred.noteSubmit() : 0
+  }
+
+  /**
+   * PAGING_PLAN §3.7 — confirm everything submitted so far, then release any
+   * pending column frees whose submits are now complete. Prefill chunk waits
+   * and ensurePoolHeadroom() go through this so evicted columns freed by a
+   * prior/reclaim step become available without waiting for detach().
+   */
+  async function awaitGpuCompletion(): Promise<void> {
+    const through = deferred?.issuedSubmits ?? 0
+    await device.queue.onSubmittedWorkDone()
+    if (deferred && through > 0) deferred.noteCompleted(through)
+  }
+
+  /** Columns an allocation can take right now: free + cold (pinned cold is
+   *  still counted, so this is an upper bound; the allocator stays the
+   *  authority). */
+  function availablePoolColumns(): number {
+    if (!columnPool) return 0
+    const c = columnPool.counts()
+    return c.free + c.cold
+  }
+
+  /**
+   * PAGING_PLAN §3.7 — make room BEFORE a synchronous allocation path (a
+   * prefill range or a decode step that opens a new logical page) enters
+   * `SequencePageTable.ensure*`, which can only throw on exhaustion.
+   *
+   * The reclaimer's frees go through DeferredReleases (an evicted column may
+   * still be read by an in-flight submit), so the retry right after reclaim()
+   * cannot use them: `alloc()` calls the reclaimer mid-allocation when the GPU
+   * is busy. Here the caller is async instead — wait for completion, ask the
+   * registry to reclaim what is missing, wait for THAT completion so the sunk
+   * columns become FREE, and repeat until headroom exists or nothing more can
+   * be evicted (then the allocator's own exhaustion error is honest).
+   */
+  async function ensurePoolHeadroom(pagesNeeded: number): Promise<void> {
+    if (!columnPool || !deferred || pagesNeeded <= 0) return
+    if (availablePoolColumns() >= pagesNeeded) return
+    await awaitGpuCompletion()
+    if (availablePoolColumns() >= pagesNeeded) return
+    if (!residentRegistry) return
+    while (availablePoolColumns() < pagesNeeded) {
+      const before = availablePoolColumns()
+      const dropped = residentRegistry.reclaim(pagesNeeded - before)
+      if (dropped <= 0) break
+      await awaitGpuCompletion()
+      if (availablePoolColumns() <= before) break // defensive: no progress
+    }
   }
   // Hybrid specs (Qwen3.5): layerKinds mixes 'gdn' and 'attn' layers. GDN
   // layers run the GatedDeltaNet chain; attention layers run the unfused
@@ -3292,6 +3341,9 @@ export async function buildDecodeEngine(
         `Shorten the prompt or raise maxPages in src/compiler/model-spec.ts (costs ~${Math.round(S.layers * S.kvPageStride * 2 / (1024 * 1024))} MB of KV cache per page block).`
       )
     }
+    if (pageTable && pageTable.pageOf(position) + 1 > pageTable.pageCount) {
+      await ensurePoolHeadroom(pageTable.pageOf(position) + 1 - pageTable.pageCount)
+    }
     writeStepState(tokenId, position)
 
     if (optimistic) {
@@ -5541,6 +5593,15 @@ export async function buildDecodeEngine(
       && rewindAt > startPos && rewindAt < promptIds.length ? rewindAt : 0
     let prefillPos = startPos
     let chunks = 0
+    // §3.7 capacity headroom: pages this prompt will map beyond those already
+    // mapped (an attached prefix's pages are already mapped). Reclaims idle
+    // resident entries BEFORE the first allocation, because the reclaimer
+    // inside a synchronous ensure*() can only defer frees, never hand them
+    // out in the same call.
+    if (pageTable) {
+      const needPages = Math.ceil(promptIds.length / S.pageSize) - pageTable.pageCount
+      if (needPages > 0) await ensurePoolHeadroom(needPages)
+    }
     // Chunked prefill (hybrid + subgroups): all but the last prompt token run
     // in chunks — batched projections, one gdn_recur dispatch per layer per
     // chunk. Short tails fall through to the per-token path below.
@@ -5573,7 +5634,7 @@ export async function buildDecodeEngine(
         // left to poll. A chunk is ~8s of GPU against a few ms of recording,
         // so the bubble this costs is a rounding error next to honest
         // progress and a cancel that can land within one chunk.
-        await device.queue.onSubmittedWorkDone()
+        await awaitGpuCompletion()
         // Rewind point for the NEXT turn. The state sits exactly at
         // prefillPos here, which is the only moment it can be captured cheaply.
         gdnRewind.save(prefillPos)
@@ -5591,7 +5652,7 @@ export async function buildDecodeEngine(
       // into a recurrence that is not idempotent — fluent wrong output. That
       // bug was written and reverted on 2026-08-19; the +1 is the whole fix.
       if (prefillPos + 1 === rewindPoint) {
-        await device.queue.onSubmittedWorkDone()
+        await awaitGpuCompletion()
         gdnRewind.save(prefillPos + 1)
       }
       if ((prefillPos & 63) === 0) {
@@ -5599,7 +5660,7 @@ export async function buildDecodeEngine(
         // so on a spec that cannot chunk, the whole prompt queues up instantly
         // and neither the progress nor the poll below means anything until the
         // GPU catches up.
-        await device.queue.onSubmittedWorkDone()
+        await awaitGpuCompletion()
         // NO rewind point here, and the attempt to add one is recorded because
         // it was wrong twice. The problem is real: snapshots are taken only
         // inside the chunk loop, so a build that cannot chunk keeps an all -1
@@ -5710,7 +5771,12 @@ export async function buildDecodeEngine(
     // reusing state (falling back to a full replay on mismatch).
     const inFlight: Promise<number>[] = []
     let pos = promptIds.length
-    const submitChained = (): void => {
+    const submitChained = async (): Promise<void> => {
+      // §3.7: a decode step opening a new logical page allocates synchronously
+      // in writeStepState — secure headroom asynchronously first.
+      if (pageTable && pageTable.pageOf(pos) + 1 > pageTable.pageCount) {
+        await ensurePoolHeadroom(pageTable.pageOf(pos) + 1 - pageTable.pageCount)
+      }
       const p = submitStep(null, pos, true)!
       rbByPos.set(pos, p)
       inFlight.push(p)
@@ -5719,7 +5785,7 @@ export async function buildDecodeEngine(
 
     try {
       for (let k = 0; k < PIPELINE_DEPTH && tokens.length + k < maxTokens && pos < MAX_CONTEXT; k++) {
-        submitChained()
+        await submitChained()
       }
 
       while (inFlight.length > 0) {
@@ -5740,7 +5806,7 @@ export async function buildDecodeEngine(
         if (shouldStop?.()) break
         // Keep the pipeline full, but don't overshoot maxTokens or the KV window.
         if (tokens.length + inFlight.length < maxTokens && pos < MAX_CONTEXT) {
-          submitChained()
+          await submitChained()
         }
       }
     } finally {

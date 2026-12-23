@@ -11,6 +11,7 @@ const say=(...a)=>{L.push(a.join(' '));el.textContent=L.slice(-60).join('\n');co
 window.__phase='boot'; window.__done=false
 try{
   const { specFromSearch } = await import('/src/zero-tvm/model-select.ts')
+  const { specWithCtx } = await import('/src/zero-tvm/model-registry.ts')
   const { compile } = await import('/src/compiler/compiler.ts')
   const { loadWeights } = await import('/src/zero-tvm/weight-loader.ts')
   const { buildDecodeEngine, allocKVPages, allocKVPagesInt8 } = await import('/src/zero-tvm/engine-core.ts')
@@ -436,6 +437,120 @@ try{
       e.destroy()
       if (Array.isArray(kv)) for (const b of kv) b.destroy()
       else { for (const b of kv.pages) b.destroy(); for (const b of kv.scales) b.destroy() }
+    }
+  }
+
+  // PAGING_PLAN §3.7 — capacity-pressure gate (drives scripts/capacity-test.mjs).
+  // One SMALL-CONTEXT spec (specWithCtx(S, 256) → 16 × 16-token pool pages):
+  //   1. capture + register three entries V (6 pages), M (4), F (6) — pool full
+  //   2. prompt = M's 64 tokens + 33 new tokens (97 tokens = 7 pages)
+  //   3. lookup/attach M must share its 4 pages by reference (refs 2)
+  //   4. generatePipelined (17 tokens) must asynchronously evict 3 tail pages
+  //      before prefill (V 2, F 1), confirm completion, then evict one more F
+  //      page when the last decode step crosses into page 7 — and produce
+  //      tokens bit-identical to a control engine with no entries
+  //   5. detach frees only the 4 private columns; registry shows V 6->4, F 6->4
+  //   6. blocking arm: fresh engine + G (6 pages) runs a 12-page forwardLogits;
+  //      decodeToken headroom evicts G 6->4 and logits equal the control's
+  window.__capacityCheck = async (victimIds, matchIds, fillerIds, prompt, maxTokens, opts) => {
+    const o = opts || {}
+    const blockingVictimIds = o.blockingVictimIds || []
+    const blockingPrompt = o.blockingPrompt || []
+    const Ss = specWithCtx(S, o.ctx || 256)
+    const V = { ...SCALAR_VARIANTS, subgroups: true, matmul: 'tiled', splitK: 8, ...(o.variants || {}) }
+    const build = async () => {
+      const kv = allocKVPages(dev, Ss)
+      const e = await buildDecodeEngine(dev, weights, kv, {
+        spec: Ss, variants: V, chunkedPrefill: false,
+      })
+      return { e, kv }
+    }
+    const arm = await build()
+    const ctrl = await build()
+    const blk = await build()
+    const e = arm.e
+    const ce = ctrl.e
+    const be = blk.e
+    try {
+      const registerOn = async (eng, id, ids) => {
+        await eng.forwardLogits(ids)
+        const ent = eng.captureEntry()
+        eng.registerResidentEntry(id, ent)
+        return ent
+      }
+      await registerOn(e, 'V', victimIds)
+      await registerOn(e, 'M', matchIds)
+      await registerOn(e, 'F', fillerIds)
+      const beforePool = e.readPagePool()
+      const before = {
+        registry: e.readResidentRegistry(),
+        counts: beforePool.counts, pendingReleases: beforePool.pendingReleases, mapped: beforePool.mapped.length,
+      }
+      const lookup = e.lookupResidentPrefix(prompt)
+      const lookupColumns = Array.from(lookup.columns)
+      const attached = e.attachResidentPrefix(prompt)
+      const poolAttached = e.readPagePool()
+      const attachedView = {
+        counts: poolAttached.counts, pendingReleases: poolAttached.pendingReleases,
+        mapped: poolAttached.mapped.length,
+        sharedRefs: lookupColumns.map((c) => poolAttached.refs[c]),
+        sharedPooled: lookupColumns.map((c) => poolAttached.pooled[c]),
+      }
+      const gen = []
+      await e.generatePipelined(prompt, maxTokens, (id) => gen.push(id))
+      const poolGen = e.readPagePool()
+      const afterGen = {
+        registry: e.readResidentRegistry(),
+        counts: poolGen.counts, pendingReleases: poolGen.pendingReleases, mapped: poolGen.mapped.length,
+      }
+      await e.detach()
+      const poolDet = e.readPagePool()
+      const afterDetach = {
+        registry: e.readResidentRegistry(),
+        counts: poolDet.counts, pendingReleases: poolDet.pendingReleases, mapped: poolDet.mapped.length,
+      }
+      const control = []
+      await ce.generatePipelined(prompt, maxTokens, (id) => control.push(id))
+      // Blocking-path arm (decodeToken headroom): a 12-page forwardLogits with
+      // one 6-page entry registered must evict 2 tail pages at page crossings
+      // (pos 160 and 176) and equal the no-entry control's logits bit-for-bit.
+      await registerOn(be, 'G', blockingVictimIds)
+      const blockBefore = be.readResidentRegistry()
+      const armLogits = await be.forwardLogits(blockingPrompt)
+      const ctrlLogits = await ce.forwardLogits(blockingPrompt)
+      let maxAbs = 0
+      let argArm = 0
+      let argCtrl = 0
+      for (let i = 0; i < armLogits.length; i++) {
+        const d = Math.abs(armLogits[i] - ctrlLogits[i])
+        if (d > maxAbs) maxAbs = d
+        if (armLogits[i] > armLogits[argArm]) argArm = i
+        if (ctrlLogits[i] > ctrlLogits[argCtrl]) argCtrl = i
+      }
+      const blockPool = be.readPagePool()
+      const blocking = {
+        before: blockBefore,
+        after: be.readResidentRegistry(),
+        counts: blockPool.counts, pendingReleases: blockPool.pendingReleases,
+        mapped: blockPool.mapped.length,
+        maxAbs, argArm, argCtrl,
+      }
+      return {
+        spec: { id: Ss.id, pageSize: Ss.pageSize, poolPages: Ss.poolPages, maxContext: Ss.maxContext },
+        before,
+        lookup: {
+          entryId: lookup.entryId, blocks: lookup.blocks, tokens: lookup.tokens,
+          reason: lookup.reason, columns: lookupColumns,
+        },
+        attached, attachedView,
+        gen, afterGen, afterDetach, control, blocking,
+      }
+    } finally {
+      for (const { e: eng, kv } of [arm, ctrl, blk]) {
+        eng.destroy()
+        if (Array.isArray(kv)) for (const b of kv) b.destroy()
+        else { for (const b of kv.pages) b.destroy(); for (const b of kv.scales) b.destroy() }
+      }
     }
   }
 
