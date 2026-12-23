@@ -75,8 +75,19 @@ describe.skipIf(!HAVE_EMBED)('qwen3-embedding (?model=embed, smoke probe)', () =
     // Ids are pinned below the 151669-entry vocab (model-spec.ts); the
     // terminator is <|endoftext|> (151643), which this checkpoint's
     // post_processor appends to every sequence.
-    const idsA = [151644, 198, 3838, 374, 279, 14990, 3361, 151643]
-    const idsB = [151644, 198, 16748, 279, 10146, 151643]
+    //
+    // These decode (Qwen3 byte-level BPE, from the checkpoint's tokenizer.json)
+    // to two genuinely different ChatML-framed prompts:
+    //   A: "<|im_start|>\nThe capital of France is Paris<|endoftext|>"
+    //   B: "<|im_start|>\ndef add(a, b): return a<|endoftext|>"
+    // The previous fixture (151644,198,3838,374,279,14990,3361,151643 vs
+    // ...16748,279,10146...) decoded to "What is the helloROM" vs "ки the
+    // verify"; those two gibberish sequences are near-collinear in this
+    // checkpoint (cosine 0.9994, measured 2026-12-23), while meaningful
+    // prompts separate by a wide margin (France/Germany 0.977, sentence/code
+    // -0.06). The assertion below is unchanged.
+    const idsA = [151644, 198, 785, 6722, 315, 9625, 374, 12095, 151643]
+    const idsB = [151644, 198, 750, 912, 7, 64, 11, 293, 8, 25, 470, 264, 151643]
     const [vecA, vecB] = await page.evaluate(
       async ([a, b]: [number[], number[]]) => {
         const w = window as unknown as SmokeWindow

@@ -63,13 +63,16 @@ try {
     })(),
   }
 
-  // Both variant sets, because they can select DIFFERENT write kernels, plus
-  // the int8 KV layout, whose writer is kv_quantize_int8 (words + scales, two
-  // addressed arrays). Under the default expectation every mode must be
+  // Variant sets can select DIFFERENT write kernels: on a qkNorm spec,
+  // `fuseqk` routes decode through qk_norm_rope_append instead of
+  // rope + kv_append; int8KV selects kv_quantize_int8 (words + scales, two
+  // addressed arrays). On specs without qkNorm the fuseqk arm runs the same
+  // path as scalar. Under the default expectation every mode must be
   // bit-identical under every permutation.
   const modes = [
     ['scalar', {}],
     ['shipped', { subgroups: true, matmul: 'tiled', splitK: 8 }],
+    ['fuseqk', { fuseQkNorm: true }],
     ['int8KV', { int8KV: true, subgroups: true, matmul: 'tiled' }],
   ]
 
