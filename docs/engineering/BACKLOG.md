@@ -1033,3 +1033,33 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
 - **Remaining uncertainty / UNRUN**: shared-prefix chain eviction under real
   GPU capacity pressure (headless only), hybrid/GDN blob attach, MoE/other
   checkpoints, MLA, automatic chat/agent attach, whole-entry removal.
+
+## ZTVM-032 — PAGING_PLAN Phase 3.9: whole-entry removal (`unregister`)
+
+- **Priority**: P1 (entry lifecycle; bounded pools and automatic integration
+  need entries to leave the registry, not only shrink to the floor).
+- **Affected modules**: `src/zero-tvm/resident-entry-pool.ts`
+  (`unregister`), `src/zero-tvm/engine-core.ts` (`unregisterResidentEntry`),
+  `model-smoke.html` `__shareCheck`, `scripts/share-entry-test.mjs`,
+  `tests/unit/resident-entry-pool.test.ts`, docs.
+- **Status**: `done` (2026-12-23; E-033). `unregister(id)` removes an entry and
+  releases its own refs: shared columns stay pooled for remaining owners and
+  drop only this ref; sole-owner columns clear pooled (attached sequence refs
+  keep the column referenced); a sole owner's last live reference goes to the
+  release sink when present (after GPU completion), else FREE.
+  `unregisterResidentEntry(id): Promise<void>` wraps it and awaits completion
+  when pending releases were queued. Unknown id throws; MLA/stages/hybrids
+  refused.
+- **Verification commands**: `npm run typecheck`, `npm run test:unit`
+  (1641/1641), `npm run build`,
+  `node --experimental-strip-types scripts/share-entry-test.mjs llama32`
+  (16 checks), `scripts/{attach,decoy,capacity,paging}-test.mjs llama32`.
+- **Measured (llama32 share gate)**: unregister E1 → E2 columns refs [1×7]
+  pooled, referenced 7/free 2041/pending 0, registry E2:7pg; unregister E2 →
+  `{free:2048,cold:0,referenced:0}` pending 0, registry empty, lookup null/0;
+  0 GPU errors.
+- **Mutations**: M13 unregister ignores deferred sink → release-sink unit test
+  red; restored green.
+- **Remaining uncertainty / UNRUN**: unregister while other entries/sequences
+  share columns under GPU capacity pressure, hybrid/GDN blob attach, MoE/other
+  checkpoints, MLA, automatic chat/agent integration.

@@ -727,6 +727,47 @@ refused capture or a duplicated copy.
 > automatic chat/agent attach, removal of whole entries (entries stay
 > registered until truncated to the floor).
 
+**3.9 — Whole-entry removal (`unregister`).**
+Entries previously only shrank toward the floor and could never leave the
+registry, so shared-prefix refcounts only grew. Bounded pools and any
+automatic chat/agent integration need explicit entry removal.
+
+> **RESULT, 2026-12-23 — landed (E-033; ZTVM-032).**
+> `ResidentEntryPool.unregister(id): number` removes the entry and releases
+> its own reference on every column. Shared columns: the other owner keeps
+> `pooled`; only this entry's reference drops (still referenced). Sole-owner
+> columns: `pooled` is cleared; if a live sequence still holds a reference the
+> entry's reference drops immediately (column stays referenced for the
+> sequence); if this was the LAST live reference and a `release` sink exists
+> the column is handed to the sink (released after GPU completion, like an
+> eviction), otherwise freed to FREE. Engine
+> `unregisterResidentEntry(id): Promise<void>` wraps it (MLA/stages/hybrids
+> refused; unknown id throws) and awaits `awaitGpuCompletion()` when the
+> registry queued any deferred release, so columns are actually back when it
+> resolves.
+> *Gate (`scripts/share-entry-test.mjs`, now 16 checks):* after the §3.8
+> shared-child steps and detaches (pool referenced 7 / free 2041), unregister
+> E1 → every column of E2 holds refs 1, still pooled, counts referenced 7 /
+> free 2041 / pending 0, registry `E2:7pg`; unregister E2 → all 7 columns
+> freed via DeferredReleases to `{free:2048, cold:0, referenced:0}` pending 0,
+> registry empty, `lookupResidentPrefix` returns `null`/0 blocks.
+> *Unit (`tests/unit/resident-entry-pool.test.ts` +3):* unregister parent
+> shared refs 2→1 + private cols freed (counts `{free:6, cold:0,
+> referenced:6}` on cap 12) then child clears to `{free:12}`; release-sink
+> deferral (sink receives `[0],[1],[2],[3]`, columns referenced refs 1
+> unpooled until released, then free); attached-sequence case (sole owner refs
+> 2 → unregister drops entry ref immediately, pooled false, refs 1; sequence
+> dropMappings frees to `{free:8}`).
+> *Mutation (restored green):* M13 unregister ignores the deferred sink
+> (synchronous release) → release-sink unit test red.
+> *Regression:* typecheck 0; unit 1641/1641; build 0; `share-entry-test.mjs`
+> PASS (16 checks); `attach-test.mjs` PASS (f16 + int8KV); `decoy-test.mjs`
+> PASS; `capacity-test.mjs` PASS (13 checks); `paging-test.mjs` PASS.
+> *UNRUN:* unregister of an entry while another entry/sequence shares its
+> columns on GPU under real capacity pressure (unit + gate cover clean cases),
+> hybrid/GDN blob attach, MoE/other checkpoints, MLA, automatic chat/agent
+> integration.
+
 ---
 
 ### PHASE 4 — Deferred, with what breaks meanwhile

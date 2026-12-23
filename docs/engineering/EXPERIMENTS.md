@@ -1478,3 +1478,42 @@ Red→green evidence for the audit-driven fixes:
 - **UNRUN**: shared-prefix chain eviction on GPU under real capacity pressure
   (headless only), hybrid/GDN blob attach, MoE/other checkpoints, MLA,
   automatic chat/agent attach, whole-entry removal.
+
+## E-033 — PAGING_PLAN §3.9: whole-entry removal (`unregister`) (2026-12-23)
+
+- **Scope**: entries could only shrink toward the floor and never leave the
+  registry, so shared-prefix refcounts only grew. Whole-entry removal is the
+  lifecycle prerequisite for bounded pools and automatic integration.
+- **Change**:
+  - `src/zero-tvm/resident-entry-pool.ts`: `unregister(id): number` removes
+    the entry and releases its own reference per column. Shared columns keep
+    `pooled` for remaining owners and only drop this entry's ref. Sole-owner
+    columns clear `pooled`; attached sequence refs keep the column referenced
+    while the entry's ref drops immediately; if the entry held the LAST live
+    reference and a `release` sink exists, the column goes to the sink
+    (released after GPU completion), else straight to FREE. Unknown id throws.
+  - `src/zero-tvm/engine-core.ts`: `unregisterResidentEntry(id):
+    Promise<void>` (MLA/stages/hybrids refused; unknown id throws); awaits
+    `awaitGpuCompletion()` when the registry queued any deferred release so
+    the columns are free on resolve.
+  - `model-smoke.html` `__shareCheck` + `scripts/share-entry-test.mjs` now 16
+    checks (unregister E1 then E2 after §3.8 steps).
+  - `tests/unit/resident-entry-pool.test.ts` (+3): parent removal shared refs
+    2→1 + private columns freed (counts `{free:6,cold:0,referenced:6}` on cap
+    12) then child → `{free:12}`; release-sink deferral (`sunk=[[0],[1],[2],
+    [3]]`, columns referenced refs 1 unpooled until release, then free);
+    attached-sequence case (unregister drops entry ref, pooled false, refs 1;
+    sequence dropMappings → `{free:8}`).
+- **Measured (llama32, share gate)**: after §3.8 steps (referenced 7 / free
+  2041), unregister E1 → E2 columns refs `[1,1,1,1,1,1,1]` all pooled, counts
+  referenced 7 / free 2041 / pending 0, registry `E2:7pg`; unregister E2 →
+  `{free:2048,cold:0,referenced:0}`, pending 0, registry empty, lookup
+  null/0 blocks; 0 GPU errors.
+- **Mutation (restored green)**: M13 unregister ignores deferred sink
+  (synchronous release) → release-sink unit test red.
+- **Verified**: typecheck 0; unit 1641/1641; build 0; share-entry-test PASS
+  (16 checks); attach-test PASS (f16 + int8KV); decoy-test PASS;
+  capacity-test PASS (13 checks); paging-test PASS.
+- **UNRUN**: unregister while another entry/sequence shares columns under real
+  GPU capacity pressure (unit/gate cover clean cases), hybrid/GDN blob attach,
+  MoE/other checkpoints, MLA, automatic chat/agent integration.

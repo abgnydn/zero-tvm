@@ -668,7 +668,11 @@ columns only when the new entry brings its own live reference
 (`liveRefCount >= owners + 1`), eviction drops only sole-owner exclusive tail
 pages (`privateTail`), and shared columns are never dropped or unmarked. The
 child serves longer prompts via lookup/attach while the parent still serves
-its own prefix. Automatic attach in the chat loop is not wired yet.
+its own prefix. §3.9 adds whole-entry removal: `ResidentEntryPool.unregister
+(id)` releases the entry's own refs (shared columns stay pooled for remaining
+owners; sole-owner last references defer through the release sink) and engine
+`unregisterResidentEntry(id): Promise<void>` awaits completion so columns are
+actually free. Automatic attach in the chat loop is not wired yet.
 
 ```bash
 node scripts/paging-test.mjs llama32     # writers honour the table; --expect-fail for pre-§2.2 behaviour

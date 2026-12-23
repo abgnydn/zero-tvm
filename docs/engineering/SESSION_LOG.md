@@ -1150,3 +1150,26 @@ exercise a distinct free fallback model (ZTVM-009).
 - **UNRUN / notes**: shared-prefix chain eviction on GPU under real capacity
   pressure (headless only), hybrid/GDN blob attach, MoE/other checkpoints,
   MLA, automatic chat/agent attach, whole-entry removal.
+
+## 2026-12-23 — Session 1, phase 39: PAGING_PLAN Phase 3.9 whole-entry removal (unregister)
+
+- **Owner**: continue inference-first; entry lifecycle prerequisite for bounded
+  pools and automatic integration.
+- **Change**: `ResidentEntryPool.unregister(id)` releases the entry's own ref
+  per column (shared cols keep pooled for remaining owners; sole-owner cols
+  clear pooled; last live ref goes to release sink else FREE); engine
+  `unregisterResidentEntry(id): Promise<void>` awaits `awaitGpuCompletion()`
+  when pending. Extended `__shareCheck`/`scripts/share-entry-test.mjs` (16
+  checks) with unregister E1→E2 cleanup; +3 unit tests.
+- **Verification**: typecheck 0; unit 1641/1641; build 0; share-entry-test
+  llama32 PASS (16 checks, 0 GPU errors): after §3.8 steps unregister E1 →
+  refs [1×7] pooled, referenced 7/free 2041/pending 0, registry E2:7pg;
+  unregister E2 → {free:2048, referenced:0}, pending 0, registry empty, lookup
+  null/0. Regression: attach-test PASS (f16+int8KV), decoy-test PASS,
+  capacity-test PASS (13 checks), paging-test PASS. Mutation M13 (unregister
+  ignores sink) → release-sink unit test red; restored green. Recorded E-033,
+  ZTVM-032, PAGING_PLAN §3.9 RESULT.
+- **UNRUN / notes**: unregister under GPU capacity pressure with other
+  entries/sequences sharing columns (unit/gate cover clean cases),
+  hybrid/GDN blob attach, MoE/other checkpoints, MLA, automatic chat/agent
+  integration.
