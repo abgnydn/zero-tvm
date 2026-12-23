@@ -843,3 +843,35 @@ exercise a distinct free fallback model (ZTVM-009).
   and embed are affine; no Phi-3/MLC weights); 32-lane `_sg` variants runtime
   UNRUN (compiled); `real-weights.mjs` needs mlx refs; MLA Phase 4; table
   still identity until Phase 3. Recorded E-023 and ZTVM-022.
+
+## 2026-12-23 — Session 1, phase 30: PAGING_PLAN Phase 3.1 + 3.2
+
+- **Owner**: continue inference-first; start Phase 3 after both readers and
+  writers honour the page table.
+- **Change 1 (`161da8d`, §3.1)**: `ModelSpec.poolPages` (optional base,
+  default `maxPages`, integer >= maxPages, MLA must equal maxPages) decouples
+  physical page-columns from `maxContext = maxPages × pageSize`. Buffers,
+  pageValues table, setPageTable, max_num_pages/kvApp uniforms, compiler
+  kvPages, shader-prelude MAX_PAGES, allocation logs, mlx-repack budget and
+  stage-state-scope now follow poolPages; specWithCtx moves poolPages with
+  maxPages for default specs and preserves/widens an explicit pool. Tests:
+  new pool-pages.test.ts, engine-ownership poolPages/pageValues/setPageTable
+  test, kv-budget separate-ceiling + pool-budget assertions.
+- **Change 2 (`9dfe0b6`, §3.2)**: `src/zero-tvm/page-column-pool.ts`
+  `PageColumnPool` — free/cold stacks, separate liveRefs/pooled/pinned/state,
+  per-column 128-bit chainHash, alloc (free → cold unpinned → null),
+  retain/release (double release throws; pooled → cold, unpooled → free),
+  markPooled, pin/unpin, evict (cold unpinned only). New
+  tests/unit/page-column-pool.test.ts: explicit contracts + seeded property
+  test ~32k ops re-verifying state/refs/flags/hashes/counts/partition each op
+  and teardown to all-free.
+- **Verification**: typecheck 0; test:unit 1593/1593 (67 files, 45.55s); build
+  0; test:kernels 33/33 (25 skipped); test:kernels:qwen 18/18 (8 skipped);
+  qwen35/qwen38 27/0/4 unrun each; paging-test llama32 16/16 max|Δ| 0.00;
+  chunk-prefill llama32 token-identical 0 GPU errors. Teeth on allocator:
+  deleting pinned-cold skip failed property test at steps 268/228/86
+  (seeds 1/7/99) + explicit pinned test; restored green.
+- **UNRUN / notes**: allocator not wired into engine yet (3.3 page tables,
+  3.4 attach/COW, 3.5 eviction); engine table still identity; no shipped spec
+  sets poolPages > maxPages; MLA pooling rejected until Phase 4. Recorded
+  E-024 and ZTVM-023.

@@ -890,3 +890,60 @@ Red→green evidence for the audit-driven fixes:
   Phi-3/MLC weights are primed; `_sg` variants remain runtime-UNRUN on this
   16-lane adapter (compiled only); `real-weights.mjs` needs mlx reference
   dumps; MLA stays Phase 4; engine table still identity until Phase 3.
+
+## E-024 — PAGING_PLAN Phase 3.1 + 3.2: pool capacity split + page-column allocator (2026-12-23)
+
+- **Scope**: first two steps of Phase 3, pure TypeScript/headless (no GPU
+  execution needed): decouple physical pool capacity from the per-sequence
+  context ceiling, and build the resident page-column allocator with its
+  seeded property test before wiring per-sequence page tables.
+- **Change 1 — §3.1 pool capacity split (`161da8d`)**:
+  - `model-spec.ts`: optional `ModelSpecBase.poolPages` (default `maxPages`),
+    derived `ModelSpec.poolPages`; requires integer `>= maxPages`; MLA rejects
+    a larger pool (flat-indexed, no page table — Phase 4).
+  - `maxContext = maxPages × pageSize` remains the sequence ceiling.
+    `allocKVPages`, `allocKVPagesInt8`, `B.pageValues`, identity table fill,
+    `setPageTable` length, `max_num_pages` uniforms (f16/split-K/int8),
+    `kvApp` `num_pages` (decode + chunk), `allocateLayerWeights`,
+    `shader-prelude MAX_PAGES` and allocation logs follow `poolPages`.
+  - `specWithCtx`: default specs move `poolPages` with `maxPages`; an
+    explicitly larger pool is preserved and widened only if the new ceiling
+    exceeds it.
+  - `kv-budget.test.ts` asserts `maxPages × pageSize === maxContext`,
+    `poolPages >= maxPages`, MLA equality, and prices `poolPages` against the
+    ~1 GiB budget; `stage-state-scope.test.ts` and `mlx-repack.mjs` use
+    `poolPages`; new `pool-pages.test.ts` covers defaults/validation/MLA/
+    allocator sizes/`specWithCtx`; `engine-ownership.test.ts` builds a fake
+    engine with `poolPages > maxPages` and checks `pageValues` is
+    `poolPages × 4`, `setPageTable` validates `poolPages`, `maxContext`
+    unchanged.
+- **Change 2 — §3.2 allocator (`9dfe0b6`)**:
+  - `src/zero-tvm/page-column-pool.ts`: `PageColumnPool(capacity)` with free
+    and cold stacks, separate `liveRefs` / `pooled` / `pinned` / `state`
+    arrays, and per-column 128-bit `chainHash` storage (cleared on free/
+    realloc, for Phase 3.4). `alloc()` pops free, else reclaims a cold
+    unpinned column, else null; `retain`/`release` (double release throws;
+    last ref → cold if pooled, free otherwise); `markPooled`, `pin`/`unpin`,
+    `evict` (only cold unpinned); counts/state/ref/pool/pin/hash getters and
+    `freeSnapshot()`.
+  - `tests/unit/page-column-pool.test.ts`: explicit contracts (partition, the
+    pooled+live-ref information-disclosure regression, pinned cold skipped by
+    alloc/evict, chainHash lifecycle, throws) and seeded mulberry32 property
+    test over ~32k ops (seeds 1/7 cap 16 × 12k; seed 99 cap 4 × 8k) verifying
+    state, refs, flags, hashes, counts and partition after every op, then
+    teardown to `freeSnapshot().length === capacity` and full re-allocation.
+- **Measured / verification**:
+  - `npm run typecheck` exit 0; `npm run test:unit` 1593/1593 passed (67 files,
+    45.55s); `npm run build` exit 0.
+  - `npm run test:kernels` 33/33 (25 skipped sg32); `test:kernels:qwen` 18/18
+    (8 skipped); qwen35/qwen38 27 passed / 0 failed / 4 unrun of 31 each.
+  - `node scripts/paging-test.mjs llama32` 16/16 PASS `max|Δ|` 0.00
+    (0/128,256 differ) after the engine-core changes; `chunk-prefill-test.mjs
+    llama32` token-identical, 0 GPU errors.
+  - Teeth: removing the pinned-cold skip in `alloc()` failed the property test
+    at step 268 (seed 1), step 228 (seed 7), step 86 (seed 99) and the explicit
+    pinned-cold test; restored, 9/9 pool tests green.
+- **Limits / UNRUN**: the allocator is not wired into the engine yet — per-
+  sequence page tables (3.3), attach/tail COW (3.4) and entry eviction (3.5)
+  remain; engine's own table is still the identity; no shipped spec sets
+  `poolPages > maxPages`; MLA rejected for pooling until Phase 4.

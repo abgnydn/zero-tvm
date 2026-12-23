@@ -284,11 +284,45 @@ Only start this once Phase 1 is measured and 2.2 is green. Everything here is al
 *Risk if skipped:* raising `maxPages` without re-deriving `MAX_CONTEXT` silently raises the context ceiling past the trained window and past the VRAM budget; on the MoE (19.7 GB resident, `model-spec.ts:866-873`) it kills the tab mid-prefill.
 *Verify:* `kv-budget.test.ts` green with the two ceilings asserted independently for all specs; a prompt one token past the per-sequence ceiling still throws with the right numbers.
 
+> **RESULT, 2026-12-23 — landed (E-024; ZTVM-023).** `ModelSpecBase.poolPages`
+> (optional, default `maxPages`) derives `ModelSpec.poolPages`; integer and
+> `>= maxPages` are enforced and MLA rejects a larger pool (flat-indexed, Phase
+> 4). `maxContext = maxPages × pageSize` is unchanged and remains the sequence
+> ceiling; `allocKVPages`/`allocKVPagesInt8`, `B.pageValues`, the identity
+> table, `setPageTable` length, the `max_num_pages` uniforms (f16/split-K/int8),
+> `kvApp` `num_pages`, `allocateLayerWeights`, `shader-prelude MAX_PAGES` and
+> the allocation logs all follow `poolPages`. `specWithCtx` moves `poolPages`
+> with `maxPages` for default specs, preserves an explicitly larger pool and
+> widens it only if the new ceiling exceeds it. `kv-budget.test.ts` now asserts
+> `maxPages × pageSize === maxContext`, `poolPages >= maxPages`, MLA equality
+> and prices `poolPages` against the ~1 GiB budget; `pool-pages.test.ts` pins
+> defaults, validation, f16/int8 allocation sizes and the `specWithCtx` policy;
+> `engine-ownership.test.ts` builds an engine with `poolPages > maxPages` and
+> checks `pageValues` is `poolPages × 4` and `setPageTable` validates
+> `poolPages` while `engine.maxContext` stays `maxPages × pageSize`.
+
 **3.2 — `src/zero-tvm/kv-pool.ts`: the allocator. Pure TypeScript, no `GPUDevice`.**
 Unit of allocation is a **page-column**: physical index `p` meaning slab `p` in every layer's buffer at once. That is what lets ONE `pageValues` buffer of `maxPages` i32 (`engine-core.ts:476`) serve all layers, so no kernel gains a binding and no bind group is rebuilt. It costs the freedom to evict one layer's page alone — freedom nobody wants, since evicting a prefix's page must evict it in every layer anyway.
 State: `free` stack, `cold` stack (owned by an entry at zero live refs), `liveRefs: Int32Array(maxPages)`, `pooled: Uint8Array(maxPages)`, `chainHash: BigUint64Array(maxPages*2)`. Under 40 KB for the largest spec. `alloc()` pops `free`, else reclaims from `cold`, else **returns null** — a typed failure, never a throw from inside a command-encoder build; the caller falls back to the current code path unchanged. A pool that can wedge the engine is worse than no pool.
 **Keep `liveRefs` and `pooled` as two separate arrays.** Collapsing them is the information-disclosure bug: both decrement to zero identically, the allocator hands out a column an entry still names, the entry's chain hash still validates on attach, and the next turn reads a stranger's context as its own prefix. Same origin, no error.
 *Verify:* seeded property test (the `rng(seed)` mulberry32 at `run.mjs:43` is the house pattern) over ≥10k random `alloc/retain/release/pin/evict` sequences asserting after **every** op: every column is in exactly one of {free, cold, referenced}; refcounts sum to live entries; `evict` never frees a pinned or live column; double-release throws; teardown returns `free.length === maxPages`. Deleting the pinned-page check must go red within a few hundred ops.
+
+> **RESULT, 2026-12-23 — landed (E-024; ZTVM-023).**
+> `src/zero-tvm/page-column-pool.ts` implements `PageColumnPool(capacity)`:
+> free/cold stacks, separate `liveRefs`/`pooled`/`pinned`/`state` arrays and
+> per-column 128-bit `chainHash` storage (cleared on free/realloc, for 3.4).
+> `alloc()` returns free, else reclaims a cold unpinned column, else null;
+> `retain`/`release` maintain refs (double release throws; last ref → cold if
+> pooled, free otherwise); `markPooled`, `pin`/`unpin`, `evict` (only cold
+> unpinned). `tests/unit/page-column-pool.test.ts` pins the explicit contracts
+> (including the pooled+live-ref information-disclosure regression and pinned
+> cold protection) and a seeded mulberry32 property test over ~32k random
+> `alloc/retain/release/markPooled/pin/unpin/evict/setHash` ops re-verifying
+> state, refs, flags, hashes, counts and partition after every op, then
+> teardown to `freeSnapshot().length === capacity` and full re-allocation.
+> Teeth: deleting the pinned-cold skip in `alloc()` failed the property test at
+> step 268 (seed 1), step 228 (seed 7) and step 86 (seed 99); restored green.
+> Not yet wired into the engine — 3.3 (per-sequence page tables) is next.
 
 **3.3 — Per-sequence page table, written at allocation.**
 Replace the one-time identity fill (`:935-940`) with the allocator's ordered `columns[]`. `writeStepState` already writes `pageIndptr = [0, nnzPages]` every token (`:1539`); extend it to write the newly allocated `pageValues` entry when `position % pageSize == 0` — one 4-byte `writeBuffer` per 16 tokens, never a whole-table rewrite. The `nnzPages` computation at `:1533` becomes an assertion (`Math.floor(position/pageSize)+1 === columns.length`) rather than a computation. Split-K composes for free: it partitions the page range by **page** (`attention_splitk.wgsl:84-87`), which is exactly the granularity the pool hands out, and `splitk=8` is the default with sg32.

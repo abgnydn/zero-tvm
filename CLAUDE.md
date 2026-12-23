@@ -608,6 +608,13 @@ allocator is not built), but the table is now honoured on both sides:
 `qkv_fused*` siblings) — 2026-12-23, PAGING_PLAN §2.2 (E-022). `mla_kv_write`
 still computes `position * L` (Phase 4; MLA is not shipped).
 
+Phase 3 has started (E-024): `ModelSpec.poolPages` (default `maxPages`) now
+sizes the physical per-layer KV buffers and the page table while
+`maxContext = maxPages × pageSize` remains the per-sequence ceiling, and
+`src/zero-tvm/page-column-pool.ts` holds the pure-TS page-column allocator
+(§3.2). Per-sequence page tables, attach/COW and eviction (§3.3–3.6) are not
+wired into the engine yet.
+
 ```bash
 node scripts/paging-test.mjs llama32     # writers honour the table; --expect-fail for pre-§2.2 behaviour
 node scripts/paging-measure.mjs --full   # the four transfer rates

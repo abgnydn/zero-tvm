@@ -708,3 +708,38 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
 - **Remaining uncertainty**: `qkv_fused*` full-model page-table still UNRUN
   (llama32/embed are affine; no Phi-3/MLC weights); 32-lane `_sg` variants
   runtime UNRUN; MLA Phase 4; engine table still identity until Phase 3.
+
+## ZTVM-023 — PAGING_PLAN Phase 3.1 + 3.2: pool capacity split + page-column allocator
+
+- **Priority**: P1 (Phase 3 foundation now that readers and writers honour the
+  page table)
+- **Evidence**: `docs/PAGING_PLAN.md` §3.1/§3.2; `maxPages` used for both
+  buffer capacity and sequence ceiling; no column allocator existed.
+- **Affected modules**: `model-spec.ts`, `engine-core.ts`, `compiler.ts`,
+  `shader-prelude.ts`, `model-registry.ts`, `chat-flow.ts`, `loading-ui.ts`,
+  new `src/zero-tvm/page-column-pool.ts`, `tests/unit/{pool-pages,
+  page-column-pool,engine-ownership,kv-budget,stage-state-scope}.test.ts`,
+  `tests/kernels/mlx-repack.mjs`, docs.
+- **Acceptance criteria**: `poolPages >= maxPages` derived and validated
+  (MLA equality); `maxContext` stays `maxPages × pageSize`; allocations/table/
+  uniforms sized by `poolPages`; `specWithCtx` policy tested; allocator with
+  free/cold/referenced partition, separate liveRefs/pooled, pin/evict rules,
+  double-release throw, null on exhaustion, chainHash lifecycle; seeded
+  property test ≥10k ops checks after every op and teardown returns all
+  columns free; deleting pinned check goes red within a few hundred ops.
+- **Verification commands**: `npm run typecheck`, `npm run test:unit`,
+  `npm run build`, `npm run test:kernels`, `npm run test:kernels:qwen`,
+  `npm run test:kernels:qwen35`, `npm run test:kernels:qwen38`,
+  `node scripts/paging-test.mjs llama32`,
+  `node scripts/chunk-prefill-test.mjs llama32`.
+- **Hardware requirements**: none for the new unit tests; GPU only for the
+  regression runs above.
+- **Status**: `done` (2026-12-23, commits `161da8d` + `9dfe0b6`; E-024).
+  typecheck 0; unit 1593/1593; build 0; kernels 33/33 (25 skipped); qwen
+  18/18; qwen35/qwen38 27/0/4 unrun; paging llama32 16/16 max|Δ| 0.00; chunk
+  llama32 identical; allocator property test 3 seeds, pinned mutation failed
+  at steps 268/228/86.
+- **Remaining uncertainty**: allocator not wired into engine yet — per-sequence
+  page tables (3.3), attach/tail COW (3.4), eviction (3.5); engine table still
+  identity; no shipped spec sets poolPages > maxPages; MLA pooling blocked on
+  Phase 4.
