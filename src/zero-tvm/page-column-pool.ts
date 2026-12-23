@@ -74,6 +74,9 @@ export class PageColumnPool {
    *  column becomes free or is reallocated. Meaning is defined by attach/evict
    *  in Phase 3.4; the allocator only guarantees the lifecycle. */
   private readonly chainHash: BigUint64Array
+  /** §3.5 eviction hook: called only when free and cold cannot supply a
+   *  column; returns the number of columns it freed (0 = none). */
+  private reclaimer: (() => number) | null = null
 
   constructor(capacity: number, order: PageColumnOrder = 'ascending') {
     if (!Number.isInteger(capacity) || capacity < 1) {
@@ -103,9 +106,20 @@ export class PageColumnPool {
     }
   }
 
-  /** Allocate a column with one live reference. Free first, then cold and
-   *  unpinned; null when the pool is full of live/pinned columns. */
-  alloc(): number | null {
+  /**
+   * Install (or clear) the §3.5 reclaimer: called ONLY when neither the free
+   * stack nor the cold stack can supply a column. It must free columns
+   * (releasing / evicting registered entry tails) and return how many it
+   * freed; `alloc()` retries the free/cold scan once when that count is
+   * positive and otherwise returns null. It must NOT call `alloc()` itself.
+   * At most one reclaimer exists per pool (ResidentEntryPool installs one).
+   */
+  setReclaimer(fn: (() => number) | null): void {
+    this.reclaimer = fn
+  }
+
+  /** Free first, then cold and unpinned; null when neither supplies one. */
+  private takeAvailable(): number | null {
     while (this.freeStack.length > 0) {
       const c = this.freeStack.pop()!
       if (this.state[c] !== FREE) continue // defensive: never hand out a stale entry
@@ -129,6 +143,20 @@ export class PageColumnPool {
       this.chainHash[c * 2] = 0n
       this.chainHash[c * 2 + 1] = 0n
       return c
+    }
+    return null
+  }
+
+  /** Allocate a column with one live reference. Free first, then cold and
+   *  unpinned; when both are exhausted the §3.5 reclaimer (if installed) gets
+   *  one chance to free entry tail columns; null when the pool is full of
+   *  live/pinned columns. Never throws on exhaustion. */
+  alloc(): number | null {
+    const col = this.takeAvailable()
+    if (col !== null) return col
+    if (this.reclaimer) {
+      const freed = this.reclaimer()
+      if (freed > 0) return this.takeAvailable()
     }
     return null
   }
