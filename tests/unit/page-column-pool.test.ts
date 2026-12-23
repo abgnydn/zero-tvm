@@ -113,6 +113,20 @@ describe('PageColumnPool explicit contracts', () => {
     expect(() => pool.stateOf(-1)).toThrow(/outside/)
   })
 
+  it('hands out columns in the requested order (ascending default, descending for reverse-allocation gates)', () => {
+    const asc = new PageColumnPool(4)
+    const desc = new PageColumnPool(4, 'descending')
+    expect(asc.order).toBe('ascending')
+    expect(desc.order).toBe('descending')
+    expect([asc.alloc(), asc.alloc(), asc.alloc(), asc.alloc()]).toEqual([0, 1, 2, 3])
+    expect([desc.alloc(), desc.alloc(), desc.alloc(), desc.alloc()]).toEqual([3, 2, 1, 0])
+    expect(asc.alloc()).toBeNull()
+    expect(desc.alloc()).toBeNull()
+    expect(asc.counts()).toEqual({ free: 0, cold: 0, referenced: 4 })
+    expect(desc.counts()).toEqual({ free: 0, cold: 0, referenced: 4 })
+    expect(() => new PageColumnPool(1, 'sideways' as never)).toThrow(/order/)
+  })
+
   it('keeps chainHash while owned/cold and clears it when freed or reallocated', () => {
     const pool = new PageColumnPool(1)
     const col = pool.alloc()!

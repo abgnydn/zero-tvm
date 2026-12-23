@@ -7,9 +7,10 @@
  * binding or rebuilding bind groups. It gives up per-layer eviction, which
  * nobody wants anyway: a prefix's page must leave every layer together.
  *
- * PURE TYPESCRIPT — no GPUDevice, no DOM. The engine wires this in Phase 3.3:
- * per-sequence page tables, attach with tail-page COW (3.4) and entry-level
- * LRU eviction (3.5) are built on top of these column primitives.
+ * PURE TYPESCRIPT — no GPUDevice, no DOM. `SequencePageTable` (sequence-page-
+ * table.ts, Phase 3.3) maps one sequence's logical pages onto these columns;
+ * attach with tail-page COW (3.4) and entry-level LRU eviction (3.5) are built
+ * on top of the same primitives later.
  *
  * STATE AND THE BUG THIS SHAPE PREVENTS
  * -------------------------------------
@@ -50,12 +51,17 @@ export interface PageChainHash {
   lo: bigint
 }
 
+/** Order in which `alloc()` hands out freshly free columns: lowest index
+ *  first (default) or highest first (the reverse-allocation gate). */
+export type PageColumnOrder = 'ascending' | 'descending'
+
 const FREE = 0
 const COLD = 1
 const REFERENCED = 2
 
 export class PageColumnPool {
   readonly capacity: number
+  readonly order: PageColumnOrder
   /** Stacks are LIFO for deterministic allocation; cold may hold stale entries
    *  left behind when a cold column is retained or evicted, skipped on pop. */
   private readonly freeStack: number[] = []
@@ -69,17 +75,26 @@ export class PageColumnPool {
    *  in Phase 3.4; the allocator only guarantees the lifecycle. */
   private readonly chainHash: BigUint64Array
 
-  constructor(capacity: number) {
+  constructor(capacity: number, order: PageColumnOrder = 'ascending') {
     if (!Number.isInteger(capacity) || capacity < 1) {
       throw new Error(`PageColumnPool: capacity must be a positive integer, got ${capacity}`)
     }
+    if (order !== 'ascending' && order !== 'descending') {
+      throw new Error(`PageColumnPool: order must be 'ascending' or 'descending', got ${String(order)}`)
+    }
     this.capacity = capacity
+    this.order = order
     this.liveRefs = new Int32Array(capacity)
     this.pooled = new Uint8Array(capacity)
     this.pinned = new Uint8Array(capacity)
     this.state = new Uint8Array(capacity) // all FREE
     this.chainHash = new BigUint64Array(capacity * 2)
-    for (let c = capacity - 1; c >= 0; c--) this.freeStack.push(c)
+    // The free stack is LIFO, so push in the INVERSE of the pop order:
+    // ascending hands out 0,1,2…; descending hands out capacity-1, capacity-2,…
+    // A descending pool forces a fresh sequence's logical pages into the HIGH
+    // physical columns — the non-identity allocation gate of PAGING_PLAN §3.3.
+    if (order === 'ascending') for (let c = capacity - 1; c >= 0; c--) this.freeStack.push(c)
+    else for (let c = 0; c < capacity; c++) this.freeStack.push(c)
   }
 
   private check(col: number): void {

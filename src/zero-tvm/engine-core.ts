@@ -26,6 +26,8 @@ import { compile, PHI3, type ModelSpec } from '../compiler/compiler.js'
 import { SCALAR_VARIANTS, resolveVariantPipelines, resolveMatmulForSpec, type VariantFlags } from './variants.js'
 import { AbsorbedRecord } from './absorbed-record.js'
 import { GdnRewindRing } from './gdn-rewind.js'
+import { PageColumnPool } from './page-column-pool.js'
+import { SequencePageTable, type PageAssignment } from './sequence-page-table.js'
 import {
   browserTuneStore, deviceFingerprint, resolveTunedGemm, timeClosures, TUNE_MS,
 } from './gemm-tune.js'
@@ -468,12 +470,18 @@ export interface DecodeEngine {
    */
   setSampling(next: DecodeEngineOptions['sampling'] | null): void
   /**
-   * TEST SEAM — overwrite the KV page table with a permutation.
-   * The table is the identity everywhere in the shipping engine; this exists so
-   * scripts/paging-test.mjs can prove the readers honour it and the writers
-   * currently do not (docs/PAGING_PLAN.md §0.4). Do not call from app code.
+   * TEST SEAM — overwrite the KV page table with a permutation of the pool's
+   * columns (the falsifier for readers/writers: docs/PAGING_PLAN.md §0.4 and
+   * §3.3). Valid only on an untouched engine before the first forward pass:
+   * adopting the permutation takes a live reference on every pool column.
+   * Throws for MLA, whose cache is addressed flat until Phase 4. Do not call
+   * from app code.
    */
   setPageTable(pageVals: Int32Array<ArrayBuffer>): void
+  /** TEST SEAM — read the GPU page-table buffer back (poolPages i32 entries).
+   *  Lets a gate prove an arm actually ran on a non-identity allocation
+   *  instead of trusting that the option reached the allocator. */
+  readPageTable(): Promise<Int32Array>
   /** Paging Phase 1 — read the absorbed prefix's KV (+ GDN state) out as
    *  bytes, or null when this engine's state is not poolable (MLA, int8,
    *  pipeline stage, invalid record, mid-chunk hybrid state). */
@@ -716,6 +724,15 @@ export interface DecodeEngineOptions {
    *  the tiled ladder entry in pickChunkGemm: correct, but not yet measured
    *  faster on a quiet machine). */
   chunkTiled?: boolean
+  /**
+   * TEST SEAM — order in which the resident page-column pool hands out fresh
+   * columns: 'ascending' (default: 0, 1, 2, …) or 'descending' (poolPages−1,
+   * poolPages−2, …). Descending maps a fresh sequence's logical pages to the
+   * HIGH physical columns, so a gate can prove the engine runs on a genuinely
+   * non-identity table (scripts/paging-test.mjs, PAGING_PLAN §3.3). Not for
+   * app code; MLA rejects it (flat cache until Phase 4).
+   */
+  pageColumnOrder?: 'ascending' | 'descending'
   /** Chunk GEMM selection: 'e5' (the matrix unit at a 64x32 tile with a
    *  swizzled B), 'sgmat' (E1 on the same unit), 'tiled', 'matvec'. Both
    *  matrix-unit kernels need the experimental subgroup-matrix feature.
@@ -848,6 +865,28 @@ export async function buildDecodeEngine(
   if (int8Mode && S.mla) {
     throw new Error('buildDecodeEngine: int8KV does not cover MLA — it caches a latent, not per-head K/V')
   }
+  // ── Resident sequence page table (PAGING_PLAN §3.3) ──────────────────────
+  // Logical page p of THIS sequence maps to a physical page-column from the
+  // resident pool; B.pageValues is written one 4-byte entry the first time a
+  // page is touched instead of being pre-filled with the identity. MLA caches
+  // a latent (flat position*L addressing, no page table), so it keeps the
+  // identity table until Phase 4 — and a pool request is refused.
+  const pageColumnOrder = opts.pageColumnOrder ?? 'ascending'
+  if (pageColumnOrder !== 'ascending' && pageColumnOrder !== 'descending') {
+    throw new Error(
+      `buildDecodeEngine: pageColumnOrder must be 'ascending' or 'descending', got ${String(pageColumnOrder)}`,
+    )
+  }
+  if (S.mla && opts.pageColumnOrder !== undefined) {
+    throw new Error(
+      'buildDecodeEngine: MLA addresses its KV cache flat — no resident page table until Phase 4 ' +
+      '(mla_kv_write, mla_scores, mla_combine). Refusing a page-column pool request rather than ' +
+      'silently ignoring it.',
+    )
+  }
+  const pageTable: SequencePageTable | null = S.mla
+    ? null
+    : new SequencePageTable(new PageColumnPool(S.poolPages, pageColumnOrder), S.pageSize)
   // Hybrid specs (Qwen3.5): layerKinds mixes 'gdn' and 'attn' layers. GDN
   // layers run the GatedDeltaNet chain; attention layers run the unfused
   // gated-attention chain (c_attn → split → qk_norm → rope → append →
@@ -1796,10 +1835,27 @@ export async function buildDecodeEngine(
   // Allocated lazily on first call.
   let logitsReadBuf: GPUBuffer | null = null
 
-  // Initialize identity page table (logical page i → physical page column i).
-  // Length is poolPages: the table addresses the whole physical pool, while a
-  // single sequence uses logical pages 0..ceil(position/pageSize).
-  {
+  const pageColScratch = new Int32Array(1) // reused per newly mapped page entry
+
+  /**
+   * Publish newly mapped logical pages to the GPU table (PAGING_PLAN §3.3).
+   * ONE 4-byte writeBuffer per new page — never a whole-table rewrite — issued
+   * before the encoder submit that first reads or writes through that page, so
+   * queue order alone makes it visible to that submit. A replay (rewind,
+   * debugCompareReuse's fresh pass, imported snapshot) maps nothing new.
+   */
+  function writePageAssignments(added: readonly PageAssignment[]): void {
+    for (const { page, column } of added) {
+      pageColScratch[0] = column
+      device.queue.writeBuffer(B.pageValues, page * 4, pageColScratch)
+    }
+  }
+
+  // The sequence table starts EMPTY: logical pages are mapped from the pool
+  // as they are first touched (writeStepState for per-token steps, chunk
+  // prefill's record for a token range). Only MLA — flat position*L cache
+  // addressing, no page table until Phase 4 — still gets the identity fill.
+  if (S.mla) {
     const pageVals = new Int32Array(S.poolPages)
     for (let i = 0; i < S.poolPages; i++) pageVals[i] = i
     device.queue.writeBuffer(B.pageValues, 0, pageVals)
@@ -1811,18 +1867,54 @@ export async function buildDecodeEngine(
    * Both the attention readers and every KV cache writer resolve pages through
    * this table (2026-12-23, PAGING_PLAN §2.2), so a permutation must leave the
    * logits bit-identical — scripts/paging-test.mjs asserts that, and
-   * --expect-fail keeps the pre-fix assertion available. The table is the
-   * identity in normal use until the Phase 3 resident allocator assigns
-   * per-sequence columns.
+   * --expect-fail keeps the pre-fix assertion available. Under the §3.3
+   * allocator a fresh sequence would instead map pages as it touched them and
+   * write its own entries; adopting the permutation up front maps every page
+   * to the caller's column (and takes a live reference on every pool column),
+   * so the running engine writes no entry of its own and the permutation stays
+   * in force for the whole run.
    *
    * Not part of any shipping path. `B` is closed over, so without this seam
    * the falsifier cannot be written at all.
    */
   function setPageTable(pageVals: Int32Array<ArrayBuffer>): void {
+    if (!pageTable) {
+      throw new Error(
+        'setPageTable: MLA addresses its KV cache flat — no page table until Phase 4 ' +
+        '(mla_kv_write, mla_scores, mla_combine)',
+      )
+    }
     if (pageVals.length !== S.poolPages) {
       throw new Error(`setPageTable: expected ${S.poolPages} entries, got ${pageVals.length}`)
     }
+    pageTable.adoptPermutation(pageVals)
     device.queue.writeBuffer(B.pageValues, 0, pageVals)
+  }
+
+  /**
+   * TEST SEAM. Read the GPU page-table buffer back (poolPages i32 entries) —
+   * the allocator-order gate uses it to prove an arm really ran on a
+   * non-identity table (scripts/paging-test.mjs, §3.3), rather than trusting
+   * that a build option reached the allocator.
+   */
+  async function readPageTable(): Promise<Int32Array> {
+    const size = S.poolPages * 4
+    const rb = device.createBuffer({
+      size,
+      usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+      label: 'pageTableReadback',
+    })
+    try {
+      const enc = device.createCommandEncoder()
+      enc.copyBufferToBuffer(B.pageValues, 0, rb, 0, size)
+      device.queue.submit([enc.finish()])
+      await rb.mapAsync(GPUMapMode.READ)
+      const out = new Int32Array(rb.getMappedRange().slice(0))
+      rb.unmap()
+      return out
+    } finally {
+      rb.destroy()
+    }
   }
 
   // ============================================================
@@ -2914,6 +3006,22 @@ export async function buildDecodeEngine(
    */
   function writeStepState(inputId: number | null, position: number): void {
     const nnzPages = Math.floor(position / S.pageSize) + 1
+    // Map the page holding this position BEFORE the submit that reads it. On
+    // a monotonic first pass this allocates a column exactly at page
+    // boundaries and writes its pageValues entry; a replay (a rewind,
+    // debugCompareReuse's fresh pass, an imported snapshot) finds every
+    // needed page mapped and writes nothing. The table is the authority on
+    // which pages exist, so the count the attention kernels walk is only
+    // valid while the sequence table covers it — equality holds on that first
+    // pass, ≤ on every replay.
+    if (pageTable) {
+      writePageAssignments(pageTable.ensurePosition(position))
+      if (nnzPages > pageTable.pageCount) {
+        throw new Error(
+          `writeStepState: position ${position} needs ${nnzPages} page(s) but the sequence table maps ${pageTable.pageCount}`,
+        )
+      }
+    }
     if (inputId !== null) {
       device.queue.writeBuffer(B.inputIds, 0, new Int32Array([inputId]))
     }
@@ -3713,11 +3821,13 @@ export async function buildDecodeEngine(
    * PAGING PHASE 1 (docs/PAGING_PLAN.md) — export the KV state that encodes
    * `absorbed`, as bytes a later engine can swallow.
    *
-   * The whole trick is the plan's §1 insight: a prefix always restores to its
-   * OWN positions, so under the identity page table this is a contiguous slice
-   * off the front of each attention layer's buffer — no page table, no kernel
-   * change, no address translation. Chunked at 64 MiB, the measured readback
-   * sweet spot (BENCH.md, KV paging feasibility; 16 MiB costs ~30%).
+   * Phase 1 wrote the cache slice straight off the front of each layer buffer,
+   * under the identity page table. Since Phase 3.3 the bytes are gathered in
+   * LOGICAL page order through the sequence table (page p from columnOf(p)),
+   * so a snapshot is the same bytes whatever physical columns the allocator
+   * handed the sequence, and the on-disk format is unchanged. Readback is
+   * chunked at 64 MiB, the measured readback sweet spot (BENCH.md, KV paging
+   * feasibility; 16 MiB costs ~30%).
    *
    * Hybrid specs carry the GDN recurrence too: fixed-size conv+recur blobs,
    * valid ONLY at exactly `absorbed.length` tokens — the recurrence cannot be
@@ -3742,10 +3852,21 @@ export async function buildDecodeEngine(
     if (hybrid && gdnStatePos !== absorbed.length) return null   // mid-chunk state: not attachable
     const tokens = absorbed.length
     const pages = Math.ceil(tokens / S.pageSize)
-    // int8 pages are packed u32 words, not f16 values — a different width, so
-    // the length must follow the mode rather than the f16 stride.
-    const byteLen = pages * (int8Mode ? S.kvI8PageWords * 4 : S.kvPageStride * 2)
-    const scaleLen = pages * S.kvScalesPerPage * 2
+    if (!pageTable || pages > pageTable.pageCount) {
+      throw new Error(
+        `exportKV: absorbed ${tokens} tokens need ${pages} mapped page(s); sequence table maps ${pageTable?.pageCount ?? 0}`,
+      )
+    }
+    // Physical layout: column c occupies bytes [c×rowBytes, (c+1)×rowBytes).
+    // A snapshot is stored in LOGICAL page order (page p at offset p×rowBytes),
+    // so it is independent of which physical columns the allocator handed this
+    // sequence (PAGING_PLAN §3.3): gather page p from columnOf(p). Under the
+    // default ascending allocation columns are 0..pages-1 and the bytes equal
+    // the old contiguous slice.
+    const pageBytes = int8Mode ? S.kvI8PageWords * 4 : S.kvPageStride * 2
+    const scalePageBytes = S.kvScalesPerPage * 2
+    const cols: number[] = []
+    for (let p = 0; p < pages; p++) cols.push(pageTable.columnOf(p))
     const CHUNK = 64 * 1024 * 1024
     const readBack = async (src: GPUBuffer, len: number): Promise<ArrayBuffer> => {
       const out = new Uint8Array(len)
@@ -3762,10 +3883,37 @@ export async function buildDecodeEngine(
       }
       return out.buffer
     }
+    // Gather logical pages from their physical columns, batching as many page
+    // copies per readback as fit under the same 64 MiB staging budget.
+    const gather = async (src: GPUBuffer, rowBytes: number): Promise<ArrayBuffer> => {
+      const out = new Uint8Array(pages * rowBytes)
+      const perRead = Math.max(1, Math.floor(CHUNK / rowBytes))
+      for (let p0 = 0; p0 < pages; p0 += perRead) {
+        const count = Math.min(perRead, pages - p0)
+        const staging = device.createBuffer({
+          size: count * rowBytes,
+          usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+          label: 'kvExportStaging',
+        })
+        try {
+          const enc = device.createCommandEncoder()
+          for (let i = 0; i < count; i++) {
+            enc.copyBufferToBuffer(src, cols[p0 + i] * rowBytes, staging, i * rowBytes, rowBytes)
+          }
+          device.queue.submit([enc.finish()])
+          await staging.mapAsync(GPUMapMode.READ)
+          out.set(new Uint8Array(staging.getMappedRange()), p0 * rowBytes)
+          staging.unmap()
+        } finally {
+          staging.destroy()
+        }
+      }
+      return out.buffer
+    }
     const layers: ArrayBuffer[] = []
-    for (const buf of kvPages) layers.push(await readBack(buf, byteLen))
+    for (const buf of kvPages) layers.push(await gather(buf, pageBytes))
     const scales: ArrayBuffer[] = []
-    if (int8Mode && kvScales) for (const buf of kvScales) scales.push(await readBack(buf, scaleLen))
+    if (int8Mode && kvScales) for (const buf of kvScales) scales.push(await gather(buf, scalePageBytes))
     const gdn: ArrayBuffer[] = []
     if (hybrid) {
       for (let L = 0; L < S.layers; L++) {
@@ -3795,11 +3943,45 @@ export async function buildDecodeEngine(
     if (int8Mode && (!kvScales || (snap.scales?.length ?? 0) !== kvScales.length)) return false
     if (!int8Mode && (snap.scales?.length ?? 0) > 0) return false
     if (snap.tokens > MAX_CONTEXT || snap.ids.length !== snap.tokens) return false
+    const pages = Math.ceil(snap.tokens / S.pageSize)
+    const pageBytes = int8Mode ? S.kvI8PageWords * 4 : S.kvPageStride * 2
+    const scalePageBytes = S.kvScalesPerPage * 2
+    // Validate shapes BEFORE mapping pages or writing anything: a short
+    // snapshot must be refused whole, never partially applied.
+    for (const l of snap.layers) if (l.byteLength < pages * pageBytes) return false
+    if (int8Mode && snap.scales) {
+      for (const s of snap.scales) if (s.byteLength < pages * scalePageBytes) return false
+    }
+    if (!pageTable) return false
+    // Map the restored prefix's logical pages; entries for newly mapped pages
+    // are written before the next submit, exactly as on prefill. Pool
+    // exhaustion refuses the restore outright (ensurePages is atomic).
+    let added: readonly PageAssignment[]
+    try {
+      added = pageTable.ensurePages(pages)
+    } catch {
+      return false
+    }
+    writePageAssignments(added)
+    // The snapshot is logical page order (exportKV gathers through the table);
+    // scatter each logical page into its physical column.
     for (let i = 0; i < kvPages.length; i++) {
-      device.queue.writeBuffer(kvPages[i], 0, snap.layers[i])
+      const data = snap.layers[i]
+      for (let p = 0; p < pages; p++) {
+        device.queue.writeBuffer(
+          kvPages[i], pageTable.columnOf(p) * pageBytes, data, p * pageBytes, pageBytes,
+        )
+      }
     }
     if (int8Mode && kvScales && snap.scales) {
-      for (let i = 0; i < kvScales.length; i++) device.queue.writeBuffer(kvScales[i], 0, snap.scales[i])
+      for (let i = 0; i < kvScales.length; i++) {
+        const data = snap.scales[i]
+        for (let p = 0; p < pages; p++) {
+          device.queue.writeBuffer(
+            kvScales[i], pageTable.columnOf(p) * scalePageBytes, data, p * scalePageBytes, scalePageBytes,
+          )
+        }
+      }
     }
     if (hybrid) {
       let g = 0
@@ -4381,7 +4563,24 @@ export async function buildDecodeEngine(
 
     async function record(promptIds: number[], start: number, seqLen: number, packed?: PackedChunk): Promise<void> {
       const n = seqLen
-      if (packed && !packedOK) throw new Error('chunk prefill: packed mode is not available on this engine (int8 KV, hybrid, MoE or pooled)')
+      if (packed && !packedOK) throw new Error('chunk prefill: packed mode is not available on this engine (int8 KV, MoE or pooled)')
+      if (packed) {
+        // A packed chunk writes no cache page. It reads the cached prefix
+        // [0, stateLen) through the table, so those pages must already be
+        // mapped by the pass that prefilled the state.
+        if (pageTable) {
+          const prefixPages = Math.ceil(packed.stateLen / S.pageSize)
+          if (prefixPages > pageTable.pageCount) {
+            throw new Error(
+              `chunk prefill: packed state needs ${prefixPages} mapped page(s) but the sequence table maps ${pageTable.pageCount}`,
+            )
+          }
+        }
+      } else if (pageTable) {
+        // Map every page this chunk's KV writes and attendance can touch
+        // before the submit (queue-ordered): one 4-byte entry per new page.
+        writePageAssignments(pageTable.ensureTokenRange(start, n))
+      }
       // Per-chunk state + uniform writes — queue-ordered before the submit.
       const ids = new Int32Array(n)
       const posv = new Int32Array(n)
@@ -5456,6 +5655,7 @@ export async function buildDecodeEngine(
     exportKV: guard('exportKV', exportKV),
     importKV: guard('importKV', importKV),
     setPageTable: guard('setPageTable', setPageTable),
+    readPageTable: guard('readPageTable', readPageTable),
     resetKVTracking: guard('resetKVTracking', resetKVTracking),
     debugCompareReuse: guard('debugCompareReuse', debugCompareReuse),
     getLastPrefill: guard('getLastPrefill', getLastPrefill),

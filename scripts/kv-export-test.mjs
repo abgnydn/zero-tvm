@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // KV-EXPORT-TEST — does an exportKV/importKV round trip preserve the session?
 //
-//   node scripts/kv-export-test.mjs [llama32|qwen35] [--int8]
+//   node scripts/kv-export-test.mjs [llama32|qwen35] [--int8] [--reverse]
 //
 // kv-pool-test.mjs covers the integrated pool path (f16, through kv-pool.ts).
 // This covers the RAW snapshot contract directly: the exported shape (layer
@@ -9,11 +9,18 @@
 // continuation after import into a FRESH engine, against an uninterrupted
 // control. A serialization bug (wrong scale stride, dropped GDN slice) shows
 // up as fluent wrong text here instead of in a user's restored session.
+//
+// --reverse runs every arm on DESCENDING page-column allocation (logical page
+// 0 → the highest physical column). A snapshot is logical-page order, so
+// export must gather and import must scatter through the sequence table; a
+// contiguous offset-0 copy would restore zeroed pages and diverge from the
+// control (PAGING_PLAN §3.3).
 
 import { startHarness, stopHarness, newPage } from '../tests/e2e/harness.ts'
 
 const param = process.argv.slice(2).find((a) => !a.startsWith('--')) ?? 'llama32'
 const useInt8 = process.argv.includes('--int8')
+const useReverse = process.argv.includes('--reverse')
 const PROMPT = Array.from({ length: 60 }, (_, i) => 3000 + ((i * 41) % 700))
 
 let failed = false
@@ -31,7 +38,10 @@ try {
     throw new Error(await page.evaluate(() => window.__error))
   }
   const r = await page.evaluate(
-    (p) => window.__kvRoundTrip(p, 8, 16, useInt8), PROMPT)
+    (p, int8, order) => window.__kvRoundTrip(p, 8, 16, int8, order),
+    PROMPT, useInt8, useReverse ? 'descending' : 'ascending')
+  console.log(`      allocation order: ${useReverse ? 'descending (reverse)' : 'ascending (identity)'}`
+    + `${useInt8 ? ', int8 KV' : ', f16 KV'}`)
   check('export produced a snapshot', r.exported === true)
   if (!r.exported) throw new Error('exportKV returned null — engine refused a state it should attach')
   check('import accepted', r.imported === true)

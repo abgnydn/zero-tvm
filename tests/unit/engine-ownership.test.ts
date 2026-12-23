@@ -24,7 +24,7 @@
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { allocKVPages, buildDecodeEngine } from '../../src/zero-tvm/engine-core.js'
-import { makeModelSpec, PHI3 } from '../../src/compiler/model-spec.js'
+import { DEEPSEEK_V2_LITE, makeModelSpec, PHI3 } from '../../src/compiler/model-spec.js'
 import { SCALAR_VARIANTS } from '../../src/zero-tvm/variants.js'
 
 class FakeBuffer {
@@ -72,10 +72,22 @@ afterAll(() => {
   else (globalThis as Record<string, unknown>).GPUMapMode = SAVED_MAP
 })
 
-function fakeDevice(): { device: GPUDevice; created: FakeBuffer[] } {
+interface FakeWrite { buffer: unknown; offset: number; data: unknown; rest: unknown[] }
+
+function fakeDevice(): { device: GPUDevice; created: FakeBuffer[]; writes: FakeWrite[] } {
   const created: FakeBuffer[] = []
+  const writes: FakeWrite[] = []
   const queue = {
-    writeBuffer(): void {},
+    writeBuffer(buffer: unknown, offset: number, data: unknown, ...rest: unknown[]): void {
+      // Real queue.writeBuffer copies the view's bytes at call time; the engine
+      // reuses one scratch element per page entry, so record a snapshot.
+      const copy: unknown = data instanceof Int32Array
+        ? data.slice()
+        : ArrayBuffer.isView(data)
+          ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength).slice()
+          : data
+      writes.push({ buffer, offset, data: copy, rest })
+    },
     submit(): void {},
     onSubmittedWorkDone(): Promise<void> { return Promise.resolve() },
   }
@@ -105,7 +117,7 @@ function fakeDevice(): { device: GPUDevice; created: FakeBuffer[] } {
     createCommandEncoder: () => encoder,
     createQuerySet: () => ({}),
   } as unknown as GPUDevice
-  return { device, created }
+  return { device, created, writes }
 }
 
 /** Minimal LoadedWeights: every field a buffer stub, optional blocks absent. */
@@ -220,6 +232,7 @@ describe('buildDecodeEngine derived buffer ownership', () => {
     expect(() => engine.forwardLogits([1])).toThrow(/destroyed/)
     expect(() => engine.readMoeTrace()).toThrow(/destroyed/)
     expect(() => engine.generate([1], 0, 1, () => {})).toThrow(/destroyed/)
+    expect(() => engine.readPageTable()).toThrow(/destroyed/)
   })
 
   it('sizes pageValues by poolPages while maxContext stays maxPages × pageSize', async () => {
@@ -238,10 +251,104 @@ describe('buildDecodeEngine derived buffer ownership', () => {
     expect(pageValues?.size).toBe(spec.poolPages * 4)
     // Physical capacity is larger; the sequence ceiling is NOT.
     expect(engine.maxContext).toBe(PHI3.maxPages * PHI3.pageSize)
-    // setPageTable validates against the physical table, not maxPages.
+    // setPageTable validates against the physical table, not maxPages, and
+    // only accepts a permutation of the pool's columns.
     expect(() => engine.setPageTable(new Int32Array(PHI3.maxPages)))
       .toThrow(new RegExp(`${spec.poolPages} entries`))
-    expect(() => engine.setPageTable(new Int32Array(spec.poolPages))).not.toThrow()
+    const ident = Int32Array.from({ length: spec.poolPages }, (_, i) => i)
+    expect(() => engine.setPageTable(ident)).not.toThrow()
     engine.destroy()
+  })
+
+  it('maps pages lazily from the pool: one 4-byte table entry per new page, no identity fill', async () => {
+    const spec = makeModelSpec({ ...PHI3, poolPages: PHI3.maxPages + 43 })
+    const { device, created, writes } = fakeDevice()
+    const kv = allocKVPages(device, spec)
+    const { weights } = fakeWeights(device, spec.layers)
+    const engine = await buildDecodeEngine(
+      device,
+      weights as unknown as Parameters<typeof buildDecodeEngine>[1],
+      kv,
+      { spec, variants: SCALAR_VARIANTS, fused: false, chunkGemm: 'matvec' },
+    )
+    const pageValues = created.find((b) => b.label === 'pageValues')!
+    const tableWrites = () => writes
+      .filter((w) => w.buffer === pageValues)
+      .map((w) => ({ offset: w.offset, value: (w.data as Int32Array)[0], bytes: (w.data as Int32Array).byteLength }))
+
+    // Lazy: building the engine no longer fills the table with the identity.
+    expect(tableWrites()).toEqual([])
+
+    // Position 0 maps page 0 → column 0 (ascending default): one entry, 4 bytes.
+    await engine.forwardLogits([1])
+    expect(tableWrites()).toEqual([{ offset: 0, value: 0, bytes: 4 }])
+
+    // Replaying page 0 writes nothing; token 16 (first of page 1) appends one entry.
+    await engine.forwardLogits(Array.from({ length: 17 }, () => 1))
+    expect(tableWrites()).toEqual([
+      { offset: 0, value: 0, bytes: 4 },
+      { offset: 4, value: 1, bytes: 4 },
+    ])
+    engine.destroy()
+  })
+
+  it('pageColumnOrder descending maps page 0 to the highest pool column', async () => {
+    const spec = makeModelSpec({ ...PHI3, poolPages: PHI3.maxPages + 43 })
+    const { device, created, writes } = fakeDevice()
+    const kv = allocKVPages(device, spec)
+    const { weights } = fakeWeights(device, spec.layers)
+    const engine = await buildDecodeEngine(
+      device,
+      weights as unknown as Parameters<typeof buildDecodeEngine>[1],
+      kv,
+      { spec, variants: SCALAR_VARIANTS, fused: false, chunkGemm: 'matvec', pageColumnOrder: 'descending' },
+    )
+    const pageValues = created.find((b) => b.label === 'pageValues')!
+    await engine.forwardLogits([1, 2]) // both positions live on logical page 0
+    const tw = writes.filter((w) => w.buffer === pageValues)
+    expect(tw).toHaveLength(1)
+    expect(tw[0].offset).toBe(0)
+    expect((tw[0].data as Int32Array)[0]).toBe(spec.poolPages - 1)
+
+    // The readback seam returns one entry per physical pool column.
+    const table = await engine.readPageTable()
+    expect(table).toBeInstanceOf(Int32Array)
+    expect(table.length).toBe(spec.poolPages)
+    engine.destroy()
+  })
+
+  it('setPageTable adopts a permutation only once, before any page is mapped', async () => {
+    const { device } = fakeDevice()
+    const kv = allocKVPages(device, PHI3)
+    const { weights } = fakeWeights(device, PHI3.layers)
+    const mk = () => buildDecodeEngine(
+      device,
+      weights as unknown as Parameters<typeof buildDecodeEngine>[1],
+      kv,
+      { spec: PHI3, variants: SCALAR_VARIANTS, fused: false, chunkGemm: 'matvec' },
+    )
+    const ident = () => Int32Array.from({ length: PHI3.poolPages }, (_, i) => i)
+
+    const e1 = await mk()
+    expect(() => e1.setPageTable(ident())).not.toThrow()
+    expect(() => e1.setPageTable(ident())).toThrow(/already mapped/)
+    e1.destroy()
+
+    const e2 = await mk()
+    expect(() => e2.setPageTable(new Int32Array(PHI3.poolPages).fill(0))).toThrow(/more than once/)
+    expect(() => e2.setPageTable(ident())).not.toThrow() // a rejected table consumed nothing
+    e2.destroy()
+  })
+
+  it('refuses a page-column pool request for MLA (flat cache until Phase 4)', async () => {
+    const { device } = fakeDevice()
+    const kv = allocKVPages(device, DEEPSEEK_V2_LITE)
+    const { weights } = fakeWeights(device, DEEPSEEK_V2_LITE.layers)
+    await expect(buildDecodeEngine(
+      device,
+      weights as unknown as Parameters<typeof buildDecodeEngine>[1],
+      kv,
+      { spec: DEEPSEEK_V2_LITE, variants: SCALAR_VARIANTS, fused: false, pageColumnOrder: 'descending' },
+    )).rejects.toThrow(/MLA|Phase 4/)
   })
 })

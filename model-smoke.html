@@ -201,7 +201,7 @@ try{
     C.destroy()
 
     // Restored: a fresh engine attaches the saved prefix, prefills the delta.
-    const R = mk()
+    const R = await mk()
     const res = await poolTryRestore(R, cfg('per-token'), full)
     const t0 = performance.now()
     const restored = []
@@ -211,7 +211,7 @@ try{
     R.destroy()
 
     // Negative: a fingerprint that differs in one field must refuse.
-    const T = mk()
+    const T = await mk()
     const bad = await poolTryRestore(T, cfg(tamper ? 'chunked' : 'per-token'), full)
     T.destroy()
 
@@ -220,11 +220,12 @@ try{
              tamperRestored: tamper ? bad.restored : null, tamperReason: tamper ? (bad.reason ?? '') : null }
   }
 
-  // PAGE TABLE falsifier (docs/PAGING_PLAN.md §0.4). Runs the same ids twice on
-  // a FRESH engine each time — identity table, then `perm` — and returns both
-  // logit vectors. The readers (attention*.wgsl) go through the table; the
-  // writers do not, so today the permuted run must differ. When the writers are
-  // taught the table the two must become bit-identical.
+  // PAGE TABLE falsifier (docs/PAGING_PLAN.md §0.4 / §3.3). Runs the same ids
+  // twice on a FRESH engine each time — the pool's own ascending allocation
+  // (identity on first use) vs an explicit `perm` adopted through setPageTable
+  // — and returns both logit vectors. The readers (attention*.wgsl) and the
+  // writers (kv_append, qk_norm_rope_append, kv_quantize_int8, qkv_fused*)
+  // both resolve page_table_values, so the two must be bit-identical.
   //
   // A fresh engine per arm is load-bearing: the KV cache written under one
   // table would otherwise still be sitting there under the next.
@@ -248,6 +249,56 @@ try{
     return { identity: await run(null), permuted: await run(perm) }
   }
   window.__maxPages = () => S.maxPages
+  // Physical pool capacity: the page table addresses poolPages columns
+  // (Phase 3.1 split it from maxPages), so permutation gates build their
+  // tables over this length.
+  window.__poolPages = () => S.poolPages
+  window.__pageSize = () => S.pageSize
+
+  // PAGE-ALLOCATION ORDER (docs/PAGING_PLAN.md §3.3). Logical pages are mapped
+  // to pool columns as pages are first touched. Two fresh engines — one with
+  // an ascending pool (page 0 → column 0), one descending (page 0 → the
+  // highest column) — must write DIFFERENT GPU page tables and still produce
+  // bit-identical logits and the same 8 greedy tokens. The prompt is >48
+  // tokens and the decode crosses a page boundary, so the table write during
+  // pipelined decode (PIPELINE_DEPTH = 2 in flight) is exercised too.
+  window.__pageAllocCheck = async (ids, v) => {
+    const V = { ...SCALAR_VARIANTS, subgroups: true, matmul: 'tiled', ...(v || {}) }
+    const run = async (pageColumnOrder) => {
+      const kv = V.int8KV ? allocKVPagesInt8(dev, S) : allocKVPages(dev, S)
+      const e = await buildDecodeEngine(dev, weights, kv, {
+        spec: S, variants: V, pageColumnOrder,
+      })
+      try {
+        const tokens = []
+        await e.generatePipelined(ids, 8, (t) => tokens.push(t), () => false)
+        const logits = Array.from(await e.forwardLogits(ids))
+        const table = Array.from(await e.readPageTable())
+        return { tokens, logits, table }
+      } finally {
+        e.destroy()
+        if (Array.isArray(kv)) for (const b of kv) b.destroy()
+        else { for (const b of kv.pages) b.destroy(); for (const b of kv.scales) b.destroy() }
+      }
+    }
+    return { identity: await run('ascending'), reverse: await run('descending') }
+  }
+
+  // Prefix-reuse assertion on the pool-allocated page table (§3.3): prefill
+  // the prompt so it is fully absorbed, then debugCompareReuse runs the
+  // reused-tail pass against a fresh full prefill — both must be bit-identical.
+  window.__reuseCheck = async (ids) => {
+    const V = { ...SCALAR_VARIANTS, subgroups: true, matmul: 'tiled' }
+    const kv = allocKVPages(dev, S)
+    const e = await buildDecodeEngine(dev, weights, kv, { spec: S, variants: V })
+    try {
+      await e.forwardLogits(ids)
+      return await e.debugCompareReuse(ids)
+    } finally {
+      e.destroy()
+      for (const b of kv) b.destroy()
+    }
+  }
 
   // Per-token NLL — the perplexity primitive scripts/quality-eval.mjs drives.
   // The only measurement here that can see a model quantized into uselessness;
@@ -381,14 +432,19 @@ try{
   // runs prompt+pre uninterrupted as control. All arms use the blocking
   // generate() so absorbed-token accounting is deterministic. Set useInt8
   // for the int8-KV snapshot shape (per-row scales must be present).
-  window.__kvRoundTrip = async (promptIds, genA, genB, useInt8) => {
+  // `order` ('ascending' default | 'descending') runs every arm on that
+  // page-column allocation order: with descending, snapshots must still
+  // round-trip because export gathers and import scatters through the table.
+  window.__kvRoundTrip = async (promptIds, genA, genB, useInt8, order) => {
     const V = { ...SCALAR_VARIANTS, subgroups: true, matmul: 'tiled', int8KV: !!useInt8 }
     const mk = async () => {
       const kv = useInt8 ? allocKVPagesInt8(dev, S) : allocKVPages(dev, S)
       // Per-token prefill in ALL arms (mirroring __poolRun): the round trip
       // must stand on its own, not inherit chunked-vs-per-token equivalence
       // from a separate gate.
-      return await buildDecodeEngine(dev, weights, kv, { spec: S, variants: V, chunkedPrefill: false })
+      return await buildDecodeEngine(dev, weights, kv, {
+        spec: S, variants: V, chunkedPrefill: false, pageColumnOrder: order || 'ascending',
+      })
     }
     const A = await mk()
     const pre = Array.from(await A.generate(promptIds, 0, genA, () => {}))
