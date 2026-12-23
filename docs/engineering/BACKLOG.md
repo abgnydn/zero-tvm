@@ -865,20 +865,28 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
   `src/zero-tvm/page-column-pool.ts` (`setReclaimer`),
   `tests/unit/resident-entry-pool.test.ts`, docs.
 - **Status**: `done` for the policy + allocator layer (2026-12-23; E-028).
-  `ResidentEntryPool` registers entries, tracks last-attach ticks, truncates
+  `ResidentEntryPool` registers entries (pooled entry-owned columns only;
+  unpooled sequence columns refused), tracks last-attach ticks, truncates
   tail-first into page-aligned prefixes (floor 4), reclaims up to `needed`
   columns on demand with cost-aware victim order (fewest reclaimable tail
   pages, last-attach LRU tie-break); never frees external-live-ref or pinned
   columns (stops, no holes). `PageColumnPool.alloc()` calls the installed
   reclaimer only after free + cold are exhausted and returns null if it cannot
-  free anything.
+  free anything; the reclaimer slot is exclusive (`setReclaimer` throws on a
+  different installed hook), `clearReclaimer(fn)` removes only its own,
+  `ResidentEntryPool.dispose()` clears it (idempotent), and a nested `alloc()`
+  from inside the reclaimer returns null instead of recursing.
 - **Verification commands**: `npm run typecheck`, `npm run test:unit`
-  (1627/1627; 10 new eviction tests), `npm run build`,
+  (1629/1629; 12 new eviction tests), `npm run build`,
   `node --experimental-strip-types scripts/paging-test.mjs llama32`,
   `node --experimental-strip-types scripts/attach-test.mjs llama32`.
 - **Mutations**: M5 plain LRU victim order red (1 failed — large-entry test);
-  M6 floor off-by-one red (3 failed); restored green.
+  M6 floor off-by-one red (3 failed); restored green. Independent reviewer
+  (`opencode/hy4-flash-free#high`): approve with nits, all addressed;
+  typecheck/unit/build/paging-test/attach-test re-run green.
 - **Remaining uncertainty / UNRUN**: engine-level registry + attach-by-id is
   not wired (no engine path registers entries / triggers eviction yet);
-  cross-entry shared columns refused at registration; §3.6 decoy; prior
-  checkpoint/hybrid/MLA/subgroup-matrix UNRUN set unchanged.
+  eviction frees synchronously, so engine wiring must route frees through
+  DeferredReleases after GPU completion; cross-entry shared columns refused
+  at registration; §3.6 decoy; prior checkpoint/hybrid/MLA/subgroup-matrix
+  UNRUN set unchanged.

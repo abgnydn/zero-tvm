@@ -1195,15 +1195,18 @@ Red→green evidence for the audit-driven fixes:
   - `src/zero-tvm/resident-entry-pool.ts`: `ResidentEntryPool({pool,
     pageSize, floorPages?})`, default `RESIDENT_ENTRY_FLOOR_PAGES = 4`.
     `register(id, entry)` adopts the entry's entry-owned live references
-    (validates shape, distinct columns, `stateOf === 'referenced'`, no other
-    registered owner; marks pooled); `touch(id)` bumps the last-attach tick;
-    `truncate(id, keepPages)` drops tail pages (refuses below floor);
+    (validates shape, distinct columns, `stateOf === 'referenced'`, >= 1 live
+    reference, `isPooled` — an unpooled live-sequence column is refused
+    because its later release would send it COLD while the entry still names
+    it — and no other registered owner); `touch(id)` bumps the last-attach
+    tick; `truncate(id, keepPages)` drops tail pages (refuses below floor);
     `reclaim(needed)` frees at most `needed` columns by truncating victims
     tail-first, one page per step. `dropTo` releases `pool.release(col)`
     (pooled -> COLD) then `pool.evict(col)` (-> FREE); stops if the tail
     column has `liveRefCount !== 1` (external live reference) or is pinned,
     never skipping a page; `ids` becomes `ids.slice(0, keptPages * pageSize)`.
-    `get(id)` returns a snapshot copy.
+    `get(id)` returns a snapshot copy; `dispose()` clears this registry's
+    allocator hook (idempotent).
   - Victim order: `pages - floorPages` ascending (fewest reclaimable tail
     pages first), tie-break last-attach LRU, then id. Rationale recorded in
     PAGING_PLAN §3.5 RESULT: the plan's own 3-col-hot vs 1250-col-cold example
@@ -1211,32 +1214,46 @@ Red→green evidence for the audit-driven fixes:
     cheap excess tail exists and the floor stops erosion.
   - `src/zero-tvm/page-column-pool.ts`: `alloc()` split into `takeAvailable()`
     + `alloc()`; new `setReclaimer(fn)` called only when free and cold are
-    exhausted, retried once when `fn()` returns > 0, else null. Constructor of
-    `ResidentEntryPool` installs `() => this.reclaim(1)`.
-  - `tests/unit/resident-entry-pool.test.ts`: 10 tests — registration +
-    validation; tail-first truncation 85 tokens (6 pages) -> 80 -> 32 on
-    floor 2 with exact ids/column prefixes; floor stops `reclaim(10)` at 4
-    pages returning 2 and `reclaim(1)` returns 0; pinned tail skipped;
-    live-attach verify (entry 85 tokens/6 pages, attached sequence shares
-    5 full pages + private COW col 6 on cap 10; holding allocations yields
-    free 7,8,9 then the entry's unshared tail col 5 (ids 85 -> 80); final
-    `alloc()` returns null; live table `[0..4,6]` intact at refs 2; counts
-    `{free:0,cold:0,referenced:10}`); large/small policy (cap 40, large 24
-    pages, small 12, floor 4: 6 touch+demand cycles drain small 12 -> 6
-    (alloc cols 35..30) with large untouched though its lastUsed is older;
-    2 cycles put small at floor 4; next demand truncates large 24 -> 23 only;
-    both prefixes contiguous); equal-size tie-break picks LRU; reclaimer hook
-    fires only after free+cold exhaustion, retries once, prefers cold, null on 0.
+    exhausted, retried once when `fn()` returns > 0, else null. Exclusive
+    slot: installing a different reclaimer while one is present throws;
+    `clearReclaimer(fn)` removes only its own. Reentrancy guard: an `alloc()`
+    made from INSIDE the reclaimer returns null instead of recursing.
+    `ResidentEntryPool` installs `reclaim(1)` and `dispose()` clears it.
+  - `tests/unit/resident-entry-pool.test.ts`: 12 tests — registration +
+    validation (including unpooled live-sequence column refused without
+    mutating the pool); tail-first truncation 85 tokens (6 pages) -> 80 -> 32
+    on floor 2 with exact ids/column prefixes; floor stops a 6-page entry at
+    4 pages (`truncate('e', 5)` frees 1; `reclaim(10)` then frees 1 more;
+    `reclaim(1)` returns 0); pinned tail skipped; live-attach verify (entry 85
+    tokens/6 pages, attached sequence shares 5 full pages + private COW col 6
+    on cap 10; holding allocations yields free 7,8,9 then the entry's unshared
+    tail col 5 (ids 85 -> 80); final `alloc()` returns null; live table
+    `[0..4,6]` intact at refs 2; counts `{free:0,cold:0,referenced:10}`);
+    large/small policy (cap 40, large 24 pages, small 12, floor 4: 6
+    touch+demand cycles drain small 12 -> 6 (alloc cols 35..30) with large
+    untouched though its lastUsed is older; 2 cycles put small at floor 4;
+    next demand truncates large 24 -> 23 only; both prefixes contiguous);
+    equal-size tie-break picks LRU; exclusive reclaimer ownership + idempotent
+    `dispose()` + second registry after dispose; reclaimer hook fires only
+    after free+cold exhaustion, retries once, prefers cold, null on 0; nested
+    `alloc()` from the reclaimer returns null.
 - **Mutations (restored green)**:
   - M5 victim order = plain last-attach LRU: 1 failed | 9 passed (the
     large-entry survives test fails — large truncated first).
   - M6 floor off-by-one (`reclaimable <= 0` -> `< 0`): 3 failed (truncation,
     floor, large-entry tests).
-- **Verified**: `npm run typecheck` 0; `npm run test:unit` 1627/1627;
+- **Verified**: `npm run typecheck` 0; `npm run test:unit` 1629/1629;
   `npm run build` 0; `paging-test.mjs llama32` PASS; `attach-test.mjs llama32`
   PASS (allocator refactor leaves engine behavior intact).
+- **Review**: independent reviewer (`opencode/hy4-flash-free#high`): approve
+  with nits; all addressed — pooled-only registration, exclusive reclaimer
+  with `dispose()` + reentrancy guard, corrected floor figure (`reclaim(10)`
+  returns 1 after `truncate('e', 5)`), stale comments, sync-free caveat; units
+  re-run 1629/1629 with typecheck/build/attach-test/paging-test green.
 - **UNRUN / not built**: engine-level entry registry / attach-by-id
   (eviction is not triggered by engine allocations yet; no shipped path
-  registers entries); cross-entry shared-column registration is refused
+  registers entries); eviction frees synchronously, so engine wiring must
+  route those frees through DeferredReleases after GPU completion (module
+  header caveat); cross-entry shared-column registration is refused
   (chain-hash dedupe is the index's job); §3.6 decoy; phi3/qwen3/qwen35/embed,
   hybrid/MoE, MLA, subgroup-matrix variants as before.

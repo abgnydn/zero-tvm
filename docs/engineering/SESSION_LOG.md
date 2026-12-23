@@ -985,18 +985,28 @@ exercise a distinct free fallback model (ZTVM-009).
 - **Owner**: continue inference-first; §3.5 after §3.4 shipped and deployed
   (`688987c`).
 - **Change**: new `src/zero-tvm/resident-entry-pool.ts` — `ResidentEntryPool`
-  registry (`register` adopts entry-owned pooled columns, `touch`, `truncate`,
-  `reclaim`, `get`) with tail-first truncation to page-aligned prefixes,
+  registry (`register` adopts entry-owned POOLED columns only — an unpooled
+  live-sequence column is refused — `touch`, `truncate`, `reclaim`, `get`,
+  `dispose`) with tail-first truncation to page-aligned prefixes,
   `RESIDENT_ENTRY_FLOOR_PAGES = 4` floor, external-live-ref and pin
   protection, and cost-aware victim order (fewest reclaimable tail pages, then
   last-attach LRU, then id). `PageColumnPool` gains `setReclaimer(fn)` called
   only when free + cold are exhausted (retries once when > 0 freed, null
-  otherwise); the registry installs `reclaim(1)`. 10 headless tests in
-  `tests/unit/resident-entry-pool.test.ts` including the plan's live-attach
-  and large-vs-small-touches scenarios.
-- **Verification**: typecheck 0; unit 1627/1627; build 0; `paging-test.mjs
+  otherwise; exclusive slot — a second registry throws; `clearReclaimer(fn)`;
+  nested `alloc()` from the reclaimer returns null instead of recursing); the
+  registry installs `reclaim(1)` and `dispose()` clears it. 12 headless tests
+  in `tests/unit/resident-entry-pool.test.ts` including the plan's live-attach
+  and large-vs-small-touches scenarios, disposal/reclaimer ownership and the
+  recursion guard.
+- **Verification**: typecheck 0; unit 1629/1629; build 0; `paging-test.mjs
   llama32` PASS; `attach-test.mjs llama32` PASS. Mutations: M5 plain LRU victim
   order → 1 failed (large-entry test); M6 floor off-by-one → 3 failed; both
-  restored green. Recorded E-028, ZTVM-027, PAGING_PLAN §3.5 RESULT.
+  restored green. Independent reviewer (`opencode/hy4-flash-free#high`):
+  approve with nits; nits fixed (pooled-only registration, reclaimer
+  exclusivity + `dispose()` + recursion guard, corrected `reclaim(10)` figure,
+  stale comments, sync-free caveat). Recorded E-028, ZTVM-027, PAGING_PLAN
+  §3.5 RESULT.
 - **UNRUN / notes**: no engine registry/attach-by-id yet (eviction not
-  triggered by engine paths); §3.6 decoy; prior UNRUN set unchanged.
+  triggered by engine paths; eviction frees synchronously, so wiring must
+  route frees through DeferredReleases after GPU completion); §3.6 decoy;
+  prior UNRUN set unchanged.

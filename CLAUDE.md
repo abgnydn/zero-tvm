@@ -637,7 +637,10 @@ reclaimable tail pages first, then last-attach LRU), tail-first page drops, a
 floor (`RESIDENT_ENTRY_FLOOR_PAGES = 4`), and no reclaim of columns with an
 external live reference or pinned; `PageColumnPool.setReclaimer` lets
 exhausted `alloc()` ask it for one column and still return null otherwise
-(pinned by `tests/unit/resident-entry-pool.test.ts`). No engine path registers
+(slot exclusive — a second registry throws, `dispose()` clears it; a nested
+`alloc()` from the reclaimer returns null; pinned by
+`tests/unit/resident-entry-pool.test.ts`). Registration accepts only pooled
+entry-owned columns. No engine path registers
 entries yet, and the decoy (§3.6) is not built.
 
 ```bash

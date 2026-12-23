@@ -461,21 +461,27 @@ Truncate entries from the tail in last-attach LRU order; an entry truncated to i
 > **RESULT, 2026-12-23 — eviction policy layer landed (E-028; ZTVM-027).**
 > New `src/zero-tvm/resident-entry-pool.ts`: `ResidentEntryPool({pool,
 > pageSize, floorPages?})` (default floor `RESIDENT_ENTRY_FLOOR_PAGES = 4`)
-> registers resident entries (adopting their existing entry-owned pooled
-> references; rejects malformed shapes, free/cold columns, duplicates and
-> columns already owned by another entry), tracks last-attach ticks (`touch`),
-> and reclaims by tail-first truncation: `reclaim(needed)` frees at most
-> `needed` columns, one logical page per step; `truncate(id, keepPages)` is
-> the explicit form (refuses below the floor). Every truncation drops a
-> suffix only — `ids` is cut to `keptPages * pageSize`, the column list is
-> the original prefix, and if the tail column has an external reference
-> (`liveRefCount > 1`, i.e. a live attached sequence) or is pinned, the drop
-> STOPS rather than skipping the page (no holes). Freeing is
-> `pool.release(entryRef)` (pooled -> COLD) then `pool.evict(col)` -> FREE.
-> `PageColumnPool` gains `setReclaimer(fn)`: `alloc()` calls it only after
-> free and cold are exhausted, retries once when it freed columns, and
-> returns null (never throws) otherwise. `ResidentEntryPool` installs
-> `reclaim(1)` as the pool's reclaimer.
+> registers resident entries (adopting their existing entry-owned references;
+> requires every column pooled, state `referenced`, >= 1 live reference — an
+> unpooled live-sequence column is refused because its later release would
+> send it COLD while the entry still names it — and rejects malformed shapes,
+> free/cold columns, duplicates and columns already owned by another entry),
+> tracks last-attach ticks (`touch`), and reclaims by tail-first truncation:
+> `reclaim(needed)` frees at most `needed` columns, one logical page per
+> step; `truncate(id, keepPages)` is the explicit form (refuses below the
+> floor). Every truncation drops a suffix only — `ids` is cut to
+> `keptPages * pageSize`, the column list is the original prefix, and if the
+> tail column has an external reference (`liveRefCount > 1`, i.e. a live
+> attached sequence) or is pinned, the drop STOPS rather than skipping the
+> page (no holes). Freeing is `pool.release(entryRef)` (pooled -> COLD) then
+> `pool.evict(col)` -> FREE. `PageColumnPool` gains `setReclaimer(fn)`:
+> `alloc()` calls it only after free and cold are exhausted, retries once
+> when it freed columns, and returns null (never throws) otherwise; an
+> `alloc()` made from INSIDE the reclaimer gets null instead of recursing;
+> installing a different reclaimer while one is present throws, and
+> `clearReclaimer(fn)` removes only its own. `ResidentEntryPool` installs
+> `reclaim(1)` as the pool's reclaimer and `dispose()` clears that hook
+> (idempotent).
 > *Policy vs the plan text:* the plan asks for "last-attach LRU order" and in
 > the same paragraph rejects plain entry-level LRU (a hot 3-column system
 > prompt vs a cold 1250-column conversation prefix). Victim order is therefore
@@ -483,12 +489,13 @@ Truncate entries from the tail in last-attach LRU order; an entry truncated to i
 > last-attach LRU, then id; within the victim strictly tail-first. Small
 > cheap entries are trimmed before an expensive prefix is touched, and the
 > floor keeps every entry a valid prefix.
-> *Verified headlessly (`tests/unit/resident-entry-pool.test.ts`, 10 tests;
-> units 1627/1627, typecheck 0, build 0):* registration adopts refs 1 /
+> *Verified headlessly (`tests/unit/resident-entry-pool.test.ts`, 12 tests;
+> units 1629/1629, typecheck 0, build 0):* registration adopts refs 1 /
 > pooled; truncation 85 tokens (5 full + 5-slot tail, 6 pages) -> 80 (tail
 > page dropped, column freed) -> 32 after reclaim(3) with floor 2, ids exact
-> prefixes and columns `original.slice(0, k)`; floor holds (`reclaim(10)`
-> returns 2, entry stops at 4 pages, `reclaim(1)` returns 0); pinned tail
+> prefixes and columns `original.slice(0, k)`; floor holds (`truncate('e',
+> 5)` frees 1 from a 6-page entry; `reclaim(10)` then frees 1 more (5 -> 4)
+> and stops at the 4-page floor; `reclaim(1)` returns 0); pinned tail
 > skipped; live-attach case: entry 85 tokens / 6 pages, a `SequencePageTable`
 > attaches 5 full pages + private COW tail col 6 on a cap-10 pool, allocating
 > and holding yields free cols 7,8,9 then the entry's unshared tail col 5
@@ -500,14 +507,27 @@ Truncate entries from the tail in last-attach LRU order; an entry truncated to i
 > (its `lastUsed` is older than the touched small entry, so plain LRU would
 > have picked it), two more cycles put small at the floor (4 pages), the next
 > demand truncates large 24 -> 23 only, both prefixes contiguous; equal-size
-> tie-break picks the LRU entry; reclaimer hook fires only on exhaustion,
-> retries once when it freed a column, prefers cold columns and returns null
-> on 0.
+> tie-break picks the LRU entry; unpooled sequence columns refused without
+> mutating the pool; reclaimer ownership exclusive (second registry throws,
+> `dispose()` idempotent and stops auto-eviction, manual `reclaim` still
+> works); reclaimer hook fires only on exhaustion, retries once when it freed
+> a column, prefers cold columns, returns null on 0, and a nested `alloc()`
+> from the reclaimer gets null.
 > *Mutations (restored green):* M5 plain last-attach LRU victim order -> the
 > large-entry test fails (1 failed | 9 passed); M6 floor off-by-one
 > (`reclaimable <= 0` -> `< 0`) -> 3 tests fail (truncation/floor/large).
 > *Regression:* `paging-test.mjs llama32` PASS; `attach-test.mjs llama32`
 > PASS (allocator refactor did not change engine behavior).
+> *Review:* independent reviewer (`opencode/hy4-flash-free#high`): approve
+> with nits; nits addressed — pooled-only registration, exclusive reclaimer
+> with `dispose()` + recursion guard, corrected floor figure (`reclaim(10)`
+> returns 1 after `truncate('e', 5)`), stale comments, and the sync-free
+> caveat below.
+> *Free-ordering caveat:* eviction releases columns synchronously
+> (release -> cold -> evict). No engine path constructs this registry, so
+> nothing GPU-resident still reads those columns; wiring it into an engine
+> must route the frees through DeferredReleases after GPU completion, like
+> SequencePageTable.detach (§3.3/§3.4).
 > *Scope / UNRUN:* this is the policy + allocator layer: no engine entry
 > registry exists yet, so no shipped path registers entries or evicts during
 > attach (capture/attach entries remain caller-held; wiring a registry /
