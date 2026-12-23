@@ -22,7 +22,12 @@
    deliberately not touched, since it already fills the viewport exactly at
    1440x900 and one more line under ENTER took it past. */
 @media (max-width: 720px) {
-  .nav .nav-links a[href="#swarm"] { display: inline; }
+  /* inline-flex, not inline: the touch rule above sets .nav a to
+     inline-flex + align-items:center for 40px targets. This rule wins on
+     specificity, and `display: inline` blockified inside the flex nav dropped
+     align-items:center — the Swarm text sat ~10px above Docs. Restate the
+     same display so the two labels share a centre line. */
+  .nav .nav-links a[href="#swarm"] { display: inline-flex; align-items: center; }
 }
 
 /* The explainer band. .band styles its cells as `a` — these are not links, so

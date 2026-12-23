@@ -32,7 +32,9 @@
        entrance (landing-chat.ts), so this page renders bubbles and the
        composer too. Before landing.css, which carries the panel chrome. -->
   <link rel="stylesheet" href="/chat-ui.css">
-  <link rel="stylesheet" href="/landing.css">
+  <!-- ?v busts copies cached before public/_headers made unhashed files
+       revalidate every load; keep the header rule as the long-term guard. -->
+  <link rel="stylesheet" href="/landing.css?v=20261223">
   <!-- swarm.css: the NO-JS fallback section only. The swarm is a mode of the
        character-select scene now (landing.css carries it); this dresses the
        #swarm section a browser without JavaScript still gets. -->

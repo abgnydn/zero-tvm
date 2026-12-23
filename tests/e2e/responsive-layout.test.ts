@@ -113,6 +113,14 @@ describe('landing layout across phone/tablet/laptop/desktop sizes', () => {
               w: Math.round(r.width), h: Math.round(r.height),
             }
           })
+          // Text centres of the visible nav labels: on phones Swarm and Docs
+          // are both shown, and their text must sit on one centre line.
+          const navLinks = Array.from(document.querySelectorAll<HTMLElement>('.nav-links a')).filter(vis).map((a) => {
+            const range = document.createRange()
+            range.selectNodeContents(a)
+            const tr = range.getBoundingClientRect()
+            return { text: (a.textContent || '').trim(), center: Math.round((tr.top + tr.height / 2) * 10) / 10, height: tr.height }
+          })
           return {
             innerW: innerWidth, innerH: innerHeight,
             docW: document.documentElement.scrollWidth,
@@ -127,6 +135,7 @@ describe('landing layout across phone/tablet/laptop/desktop sizes', () => {
             ctaStage: overlap(cta, stage),
             panelRoster: overlap(panel, roster),
             smallTargets: targets.filter((t) => t.h < 40 || t.w < 40),
+            navLinks,
           }
         })
 
@@ -162,6 +171,12 @@ describe('landing layout across phone/tablet/laptop/desktop sizes', () => {
           expect(m.ctaBottom, `${at}: ENTER slab below the first screen`).not.toBeNull()
           expect(m.ctaBottom!, `${at}: ENTER slab below the first screen`).toBeLessThanOrEqual(m.innerH + 1)
           expect(m.smallTargets, `${at}: touch targets under 40px: ${JSON.stringify(m.smallTargets)}`).toEqual([])
+          const navVisible = m.navLinks.filter((l) => l.height > 0)
+          expect(navVisible.length, `${at}: nav lost a link`).toBeGreaterThanOrEqual(2)
+          const centers = navVisible.map((l) => l.center)
+          const spread = Math.max(...centers) - Math.min(...centers)
+          expect(spread, `${at}: nav labels misaligned vertically: ${JSON.stringify(navVisible)}`)
+            .toBeLessThanOrEqual(1)
         }
       }
     } finally {

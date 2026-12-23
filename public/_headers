@@ -6,3 +6,20 @@
 
 /assets/*
   Cache-Control: public, max-age=31536000, immutable
+
+# Unhashed public assets are referenced by plain filename, so a deploy can
+# leave a browser holding yesterday's stylesheet (14,400s default) beside
+# fresh HTML — the landing value header shipped into exactly that window.
+# Revalidate them every load; the hashed /assets/* rule above stays immutable.
+/landing.css
+  Cache-Control: public, max-age=0, must-revalidate
+/swarm.css
+  Cache-Control: public, max-age=0, must-revalidate
+/chat-ui.css
+  Cache-Control: public, max-age=0, must-revalidate
+/tokens.css
+  Cache-Control: public, max-age=0, must-revalidate
+/fonts.css
+  Cache-Control: public, max-age=0, must-revalidate
+/weights-cache-sw.js
+  Cache-Control: public, max-age=0, must-revalidate
