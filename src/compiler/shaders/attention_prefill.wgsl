@@ -10,9 +10,14 @@
 // IDENTICAL to attention.wgsl with that kv_len, so outputs are bit-exact vs
 // the per-token decode dispatch chain.
 //
-// Page table: identity mapping via page_table_values (same buffer the decode
-// path binds); pages 0 .. ceil(kv_len/PAGE_SIZE)-1 are traversed directly —
-// no per-batch indptr (a shared indptr cannot express per-token page counts).
+// Page table: logical pages 0 .. ceil(kv_len/PAGE_SIZE)-1 are resolved through
+// page_table_values[page_idx] (the same buffer the decode path binds), so any
+// physical placement of those pages is valid. PRECONDITION: the cached sequence
+// starts at logical page 0 (table slot 0) — there is no per-batch indptr or base
+// offset (a shared indptr cannot express per-token page counts), so a window
+// starting at a nonzero logical page is not expressible here. Verified up to a
+// 1024-token chunk across 128 shuffled pages (tests/kernels/compile-qwen35.mjs,
+// attention_prefill_paged).
 //
 // Grid: (seq_len, HEADS). Model-shape constants are injected by
 // src/compiler/shader-prelude.ts.

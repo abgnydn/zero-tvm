@@ -1488,6 +1488,118 @@ async function testAttentionPrefill(device) {
   return { name: 'attention_prefill seq=5', pass: bad === 0, detail: `${bad} mismatches vs per-token decode attention (must be bit-exact)` }
 }
 
+// ── attention_prefill at 1024 tokens across 128 shuffled pages ───────────────
+// Old coverage was 5 query tokens on ONE identity page (NUM_PAGES = 1): the
+// shipped 1024-token chunk and any non-identity page table were untested.
+// This fills a 1024-token prefix + 1024-token chunk (2048 positions = 128 pages)
+// through a shuffled logical→physical page map and checks:
+//   - every one of the 1024×Q_DIM outputs against four 256-token prefill
+//     dispatches (same kernel, different chunk split) — bit-exact;
+//   - sampled tokens at page boundaries and both chunk edges against the
+//     independent decode attention kernel (attention.wgsl) — bit-exact;
+//   - negative control: the identity page table must change the output, else
+//     the comparison is not exercising page-table traversal.
+async function testAttentionPrefillPaged(device) {
+  const r = rng(61)
+  const BASE = 1024, SEQ = 1024, CHUNK = 256
+  const PS = Q.pageSize
+  const T = BASE + SEQ
+  const NUM_PAGES = Math.ceil(T / PS)
+
+  // Deterministic shuffled logical→physical page map: logical page p lives at
+  // physical page order[p]; the table handed to both kernels is `order`.
+  const order = arr(NUM_PAGES, (_, i) => i)
+  for (let i = NUM_PAGES - 1; i > 0; i--) {
+    const j = Math.floor(r() * (i + 1))
+    const tmp = order[i]; order[i] = order[j]; order[j] = tmp
+  }
+  if (order.every((p, i) => p === i)) { const tmp = order[0]; order[0] = order[1]; order[1] = tmp }
+
+  // Random K/V for positions 0..T-1 written through the shuffled map. Generate
+  // f16 bits directly; decoding to f32 first would only add work.
+  const pageData = new Uint16Array(NUM_PAGES * Q.kvPageStride)
+  for (let lp = 0; lp < NUM_PAGES; lp++) {
+    const phys = order[lp]
+    const slots = Math.min(PS, T - lp * PS)
+    for (let h = 0; h < Q.kvHeads; h++) {
+      for (let s = 0; s < slots; s++) {
+        for (let dd = 0; dd < Q.headDim; dd++) {
+          const kOff = phys * Q.kvPageStride + h * Q.headPageStride + s * Q.headDim + dd
+          pageData[kOff] = f32ToF16Bits(r() * 2 - 1)
+          pageData[kOff + Q.vPageOffset] = f32ToF16Bits(r() * 2 - 1)
+        }
+      }
+    }
+  }
+  const pages = buffer(device, pageData, BU.STORAGE | BU.COPY_DST)
+  const pageValsShuffled = buffer(device, new Int32Array(order), BU.STORAGE | BU.COPY_DST)
+  const pageValsIdentity = buffer(device, Int32Array.from({ length: NUM_PAGES }, (_, i) => i), BU.STORAGE | BU.COPY_DST)
+  const indptr = buffer(device, new Int32Array([0, NUM_PAGES]), BU.STORAGE | BU.COPY_DST)
+
+  const qAll = new Uint16Array(SEQ * Q.qDim)
+  for (let i = 0; i < qAll.length; i++) qAll[i] = f32ToF16Bits(r() * 2 - 1)
+  const scale = 1 / Math.sqrt(Q.headDim)
+  const prefillAttn = pipelineFor(device, wgsl('attention_prefill.wgsl'), 'attention_prefill')
+
+  const runPrefill = async (q, lenBase, pageVals, seqLen) => {
+    const qBuf = buffer(device, q, BU.STORAGE | BU.COPY_DST)
+    const out = device.createBuffer({ size: seqLen * Q.qDim * 2, usage: BU.STORAGE | BU.COPY_SRC | BU.COPY_DST })
+    device.queue.writeBuffer(out, 0, new Uint16Array(seqLen * Q.qDim))
+    const pod = podBuffer(device, [{ i32: seqLen }, { i32: lenBase }, { f32: scale }])
+    const bytes = await runCompute(device, prefillAttn, [qBuf, pageVals, pages, out, pod], [seqLen, Q.heads], 3, seqLen * Q.qDim * 2)
+    return new Uint16Array(bytes)
+  }
+
+  // One 1024-token dispatch vs four 256-token dispatches (every output row).
+  const full = await runPrefill(qAll, BASE + 1, pageValsShuffled, SEQ)
+  const chunked = new Uint16Array(SEQ * Q.qDim)
+  for (let c = 0; c < SEQ / CHUNK; c++) {
+    const rowStart = c * CHUNK
+    const qChunk = qAll.slice(rowStart * Q.qDim, (rowStart + CHUNK) * Q.qDim)
+    const got = await runPrefill(qChunk, BASE + rowStart + 1, pageValsShuffled, CHUNK)
+    chunked.set(got, rowStart * Q.qDim)
+  }
+  let splitBad = 0
+  for (let i = 0; i < full.length; i++) if (full[i] !== chunked[i]) splitBad++
+
+  // Independent decode-attention reference on page boundaries and chunk edges.
+  const decodeAttn = pipelineFor(device, wgsl('attention.wgsl'), 'attention')
+  const sampleTokens = [0, 1, PS - 1, PS, PS + 1, 511, 512, 513, SEQ - PS, SEQ - 2, SEQ - 1]
+  let sampleBad = 0
+  for (const t of sampleTokens) {
+    const qRow = qAll.slice(t * Q.qDim, (t + 1) * Q.qDim)
+    const qBuf = buffer(device, qRow, BU.STORAGE | BU.COPY_DST)
+    const out = device.createBuffer({ size: Q.qDim * 2, usage: BU.STORAGE | BU.COPY_SRC | BU.COPY_DST })
+    device.queue.writeBuffer(out, 0, new Uint16Array(Q.qDim))
+    const lenBuf = buffer(device, new Int32Array([BASE + 1 + t]), BU.STORAGE | BU.COPY_DST)
+    const pod = podBuffer(device, [
+      { i32: 1 }, { i32: NUM_PAGES }, { i32: NUM_PAGES },
+      { i32: 0 }, { i32: 0 }, { i32: 0 }, { i32: 0 },
+      { f32: scale }, { u32: 1 },
+    ])
+    const bytes = await runCompute(
+      device, decodeAttn,
+      [qBuf, indptr, pageValsShuffled, pages, lenBuf, out, pod],
+      [1, Q.heads], 5, Q.qDim * 2,
+    )
+    const refRow = new Uint16Array(bytes)
+    const gotRow = full.subarray(t * Q.qDim, (t + 1) * Q.qDim)
+    for (let i = 0; i < refRow.length; i++) if (gotRow[i] !== refRow[i]) sampleBad++
+  }
+
+  // Negative control: identity table (ignoring the shuffle) must differ.
+  const identityOut = await runPrefill(qAll, BASE + 1, pageValsIdentity, SEQ)
+  let ctrlDiff = 0
+  for (let i = 0; i < full.length; i++) if (full[i] !== identityOut[i]) ctrlDiff++
+
+  const pass = splitBad === 0 && sampleBad === 0 && ctrlDiff > 0
+  return {
+    name: 'attention_prefill paged 1024',
+    pass,
+    detail: `${splitBad} full-vs-4x256 mismatches (0 required), ${sampleBad} sampled-decode mismatches (0 required), identity-page control differs in ${ctrlDiff} values (>0 required)`,
+  }
+}
+
 // ── attention_prefill_int8 — chunk BIT-EXACT vs per-token int8 decode ───────
 // The f16 pair above proves chunked attention equals per-token attention. This
 // proves the SAME for the int8 pair, on identical quantized bytes, so the only
@@ -1577,6 +1689,113 @@ async function testAttentionPrefillInt8(device) {
     name: 'attention_prefill_int8 seq=5',
     pass: bad === 0,
     detail: `${bad} mismatches vs per-token int8 decode attention (must be bit-exact)`,
+  }
+}
+
+// ── attention_prefill_int8 at 1024 tokens across 128 shuffled pages ─────────
+// Same gap as attention_prefill_paged, for the int8-KV path. The old int8 test
+// was 5 tokens on one identity page. The int8 page layout has TWO arrays (packed
+// words and per-(page, head, slot, side) scales), both addressed via page_no;
+// the shuffled map catches a kernel that applies the table to one and not the
+// other, and the sampled decode comparison pins addressing at scale.
+async function testAttentionPrefillInt8Paged(device) {
+  const r = rng(67)
+  const BASE = 1024, SEQ = 1024, CHUNK = 256
+  const PS = Q.pageSize
+  const T = BASE + SEQ
+  const NUM_PAGES = Math.ceil(T / PS)
+
+  const order = arr(NUM_PAGES, (_, i) => i)
+  for (let i = NUM_PAGES - 1; i > 0; i--) {
+    const j = Math.floor(r() * (i + 1))
+    const tmp = order[i]; order[i] = order[j]; order[j] = tmp
+  }
+  if (order.every((p, i) => p === i)) { const tmp = order[0]; order[0] = order[1]; order[1] = tmp }
+
+  const words = new Uint32Array(NUM_PAGES * Q.kvI8PageWords)
+  for (let i = 0; i < words.length; i++) words[i] = (r() * 0xffffffff) >>> 0
+  const scales = new Uint16Array(NUM_PAGES * Q.kvScalesPerPage)
+  for (let p = 0; p < NUM_PAGES; p++) {
+    for (let h = 0; h < Q.kvHeads; h++) {
+      for (let s = 0; s < PS; s++) {
+        for (let side = 0; side < 2; side++) {
+          const idx = p * Q.kvScalesPerPage + h * Q.kvScalesPerHead + s * Q.kvScalesPerSlot + side
+          scales[idx] = f32ToF16Bits(0.001 + r() * 0.01)
+        }
+      }
+    }
+  }
+  const pagesI8 = buffer(device, words, BU.STORAGE | BU.COPY_DST)
+  const scaleBuf = buffer(device, scales, BU.STORAGE | BU.COPY_DST)
+  const pageValsShuffled = buffer(device, new Int32Array(order), BU.STORAGE | BU.COPY_DST)
+  const pageValsIdentity = buffer(device, Int32Array.from({ length: NUM_PAGES }, (_, i) => i), BU.STORAGE | BU.COPY_DST)
+  const indptr = buffer(device, new Int32Array([0, NUM_PAGES]), BU.STORAGE | BU.COPY_DST)
+
+  const qAll = new Uint16Array(SEQ * Q.qDim)
+  for (let i = 0; i < qAll.length; i++) qAll[i] = f32ToF16Bits(r() * 2 - 1)
+  const scale = 1 / Math.sqrt(Q.headDim)
+  const prefillI8 = pipelineFor(device, wgsl('attention_prefill_int8.wgsl'), 'attention_prefill_int8')
+
+  const runPrefill = async (q, lenBase, pageVals, seqLen) => {
+    const qBuf = buffer(device, q, BU.STORAGE | BU.COPY_DST)
+    const out = device.createBuffer({ size: seqLen * Q.qDim * 2, usage: BU.STORAGE | BU.COPY_SRC | BU.COPY_DST })
+    device.queue.writeBuffer(out, 0, new Uint16Array(seqLen * Q.qDim))
+    const pod = podBuffer(device, [
+      { i32: seqLen }, { i32: lenBase }, { f32: scale },
+      { i32: 0 }, { i32: 0 },
+    ])
+    const bytes = await runCompute(
+      device, prefillI8,
+      [qBuf, pageVals, pagesI8, scaleBuf, out, pod],
+      [seqLen, Q.heads], 4, seqLen * Q.qDim * 2,
+    )
+    return new Uint16Array(bytes)
+  }
+
+  const full = await runPrefill(qAll, BASE + 1, pageValsShuffled, SEQ)
+  const chunked = new Uint16Array(SEQ * Q.qDim)
+  for (let c = 0; c < SEQ / CHUNK; c++) {
+    const rowStart = c * CHUNK
+    const qChunk = qAll.slice(rowStart * Q.qDim, (rowStart + CHUNK) * Q.qDim)
+    const got = await runPrefill(qChunk, BASE + rowStart + 1, pageValsShuffled, CHUNK)
+    chunked.set(got, rowStart * Q.qDim)
+  }
+  let splitBad = 0
+  for (let i = 0; i < full.length; i++) if (full[i] !== chunked[i]) splitBad++
+
+  const decodeI8 = pipelineFor(device, wgsl('attention_int8.wgsl'), 'attention_int8')
+  const sampleTokens = [0, 1, PS - 1, PS, PS + 1, 511, 512, 513, SEQ - PS, SEQ - 2, SEQ - 1]
+  let sampleBad = 0
+  for (const t of sampleTokens) {
+    const qRow = qAll.slice(t * Q.qDim, (t + 1) * Q.qDim)
+    const qBuf = buffer(device, qRow, BU.STORAGE | BU.COPY_DST)
+    const out = device.createBuffer({ size: Q.qDim * 2, usage: BU.STORAGE | BU.COPY_SRC | BU.COPY_DST })
+    device.queue.writeBuffer(out, 0, new Uint16Array(Q.qDim))
+    const lenBuf = buffer(device, new Int32Array([BASE + 1 + t]), BU.STORAGE | BU.COPY_DST)
+    const pod = podBuffer(device, [
+      { i32: 1 }, { i32: NUM_PAGES }, { i32: NUM_PAGES },
+      { i32: 0 }, { i32: 0 }, { i32: 0 }, { i32: 0 }, { i32: 0 },
+      { f32: scale }, { u32: 1 },
+    ])
+    const bytes = await runCompute(
+      device, decodeI8,
+      [qBuf, indptr, pageValsShuffled, pagesI8, scaleBuf, lenBuf, out, pod],
+      [1, Q.heads], 6, Q.qDim * 2,
+    )
+    const refRow = new Uint16Array(bytes)
+    const gotRow = full.subarray(t * Q.qDim, (t + 1) * Q.qDim)
+    for (let i = 0; i < refRow.length; i++) if (gotRow[i] !== refRow[i]) sampleBad++
+  }
+
+  const identityOut = await runPrefill(qAll, BASE + 1, pageValsIdentity, SEQ)
+  let ctrlDiff = 0
+  for (let i = 0; i < full.length; i++) if (full[i] !== identityOut[i]) ctrlDiff++
+
+  const pass = splitBad === 0 && sampleBad === 0 && ctrlDiff > 0
+  return {
+    name: 'attention_prefill_int8 paged 1024',
+    pass,
+    detail: `${splitBad} full-vs-4x256 mismatches (0 required), ${sampleBad} sampled-decode mismatches (0 required), identity-page control differs in ${ctrlDiff} values (>0 required)`,
   }
 }
 
@@ -1684,6 +1903,7 @@ function testKvQuantizeInt8Wide(device) {
 const TESTS = [
   { label: 'kv_quantize_int8_wide', fn: testKvQuantizeInt8Wide },
   { label: 'attention_prefill_int8', fn: testAttentionPrefillInt8 },
+  { label: 'attention_prefill_int8_paged', fn: testAttentionPrefillInt8Paged },
   { label: 'gdn_conv', fn: testGdnConv },
   { label: 'gdn_gates', fn: testGdnGates },
   { label: 'gdn_recur_seq', fn: (d) => testGdnRecurSeq(d, recurFixture) },
@@ -1737,6 +1957,7 @@ const TESTS = [
     }),
   },
   { label: 'attention_prefill', fn: testAttentionPrefill },
+  { label: 'attention_prefill_paged', fn: testAttentionPrefillPaged },
   { label: 'attention_prefill_seg', fn: testAttentionPrefillSeg },
   { label: 'silu_mul', fn: testSiluMul },
 ]

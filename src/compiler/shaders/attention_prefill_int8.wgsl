@@ -4,8 +4,11 @@
 // This is a MERGE of two kernels that are already verified, and deliberately
 // nothing more:
 //   - the chunk/causal structure, page walk and online softmax come from
-//     attention_prefill.wgsl verbatim (identity page mapping, kv_len =
-//     len_base + t, so chunk token t sees exactly slots [0, chunkStart + t]);
+//     attention_prefill.wgsl verbatim (prefix from logical page 0, resolved
+//     through page_table_values; kv_len = len_base + t, so chunk token t sees
+//     exactly slots [0, chunkStart + t]); verified up to a 1024-token chunk
+//     across 128 shuffled pages (tests/kernels/compile-qwen35.mjs,
+//     attention_prefill_int8_paged);
 //   - the unpacking, scale handling and dequant order come from
 //     attention_int8.wgsl verbatim (one f16 scale per (page, kv_head, slot,
 //     side); K's scale factored out of the dot, V's folded into scale_new).
