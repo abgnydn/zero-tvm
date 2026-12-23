@@ -814,3 +814,32 @@ exercise a distinct free fallback model (ZTVM-009).
   (compiled); no qwen3/Phi-3 weights, so qk_norm_rope_append/qkv_fused*
   end-to-end UNRUN; `real-weights.mjs` UNRUN; MLA flat (Phase 4); engine table
   still identity until Phase 3. Recorded E-022 and ZTVM-021.
+
+## 2026-12-23 — Session 1, phase 29: qk-norm page-table full-model gate + embed fixture
+
+- **Owner**: continue inference-first; close E-022's qk_norm_rope_append
+  end-to-end gap.
+- **New mirror**: primed public `Qwen3-Embedding-0.6B-4bit-DWQ` (335,296,756 B
+  safetensors + config/tokenizer/index) into gitignored
+  `.weights-local/Qwen3-Embedding-0.6B-4bit-DWQ`; `?model=embed`, `qkNorm:true`,
+  MLX affine, maxPages 512.
+- **Change**:
+  - `scripts/paging-test.mjs`: added `fuseqk` mode (`{ fuseQkNorm: true }`) —
+    on qkNorm specs routes decode through `qk_norm_rope_append`.
+  - `tests/e2e/embed.test.ts`: replaced gibberish prompt ids (decoded
+    "What is the helloROM" vs "ки the verify", cosine 0.9994) with meaningful
+    ChatML-framed prompts ("The capital of France is Paris" vs
+    "def add(a, b): return a", cosine -0.05995). Assertions unchanged.
+- **Verification**: `paging-test.mjs embed` 16/16 PASS `max|Δ|` 0.00
+  (0/151,669 differ) in scalar/shipped/fuseqk/int8KV; verbose engine log shows
+  the fuseqk arms build `fuseqk=on`. `paging-test.mjs llama32` 16/16 PASS with
+  the new mode. Mutation of `qk_norm_rope_append` to ignore the table past
+  page 0 failed the kernel test (max abs err 2.31, 1024 V mismatches) and only
+  the embed fuseqk reverse/rotate arms (max|Δ| 11.5 / 16.6, 151,668/151,669
+  differ); restored green. Embed e2e PASS 1/1 (18.95s); fresh-page/order
+  determinism cos 1.000000; meaningful prompts separate 0.977 / 0.584 / -0.060.
+  `test:kernels:qwen` 18/18 (8 skipped); typecheck 0; unit 1576/1576; build 0.
+- **UNRUN / notes**: `qkv_fused*` full-model page-table still UNRUN (llama32
+  and embed are affine; no Phi-3/MLC weights); 32-lane `_sg` variants runtime
+  UNRUN (compiled); `real-weights.mjs` needs mlx refs; MLA Phase 4; table
+  still identity until Phase 3. Recorded E-023 and ZTVM-022.

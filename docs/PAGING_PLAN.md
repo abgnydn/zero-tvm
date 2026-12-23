@@ -255,6 +255,14 @@ This also closes a gap that exists **today**, independent of paging: the engine 
 > (`test:kernels` 33/33, `test:kernels:qwen` 18/18, qwen35/qwen38 27/0/4
 > unrun). `mla_kv_write` stays flat (Phase 4), and the engine's own table is
 > still the identity until Phase 3.
+>
+> **Also verified 2026-12-23 (E-023):** `.weights-local/Qwen3-Embedding-0.6B-4bit-DWQ`
+> (public mirror, ~0.33 GB, `?model=embed`, `qkNorm`) with
+> `paging-test.mjs embed`: 16/16 PASS `max|Δ| = 0` (0/151,669 logits differ)
+> in scalar, shipped, `fuseqk` and int8KV modes. The `fuseqk` arms build
+> `fuseqk=on` (verbose engine log), so `qk_norm_rope_append` is exercised
+> end-to-end; mutating it to ignore the table past page 0 failed the kernel
+> test and only the fuseqk reverse/rotate arms (`max|Δ|` 11.5 / 16.6).
 
 **2.3 — The hot-path control.**
 2.2 adds an indirect load to `qkv_fused*`, which runs per layer per token on **every** decode step of every workload, including every published tok/s number. Measure steady-state decode tok/s with the change against HEAD, same session, interleaved halves, and report the run-to-run spread alongside the medians — the protocol BENCH.md:302-356 arrived at. Prediction is ~0% (one i32 from a tiny hot buffer), but BENCH.md's negative-results section is full of "should be free".

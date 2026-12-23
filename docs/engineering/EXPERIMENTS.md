@@ -835,3 +835,58 @@ Red→green evidence for the audit-driven fixes:
   `real-weights.mjs` needs mlx reference dumps; MLA stays flat (Phase 4); the
   engine's own table remains the identity until Phase 3; `validate-model`
   still ~20 tokens vs 32k.
+
+## E-023 — qk-norm page-table full-model coverage + embed fixture fix (2026-12-23)
+
+- **Goal**: close the E-022 gap for `qk_norm_rope_append` by exercising the
+  `fuseqk` decode path end-to-end under a permuted page table, using the
+  smallest public qkNorm fixture.
+- **New local mirror**: downloaded public
+  `mlx-community/Qwen3-Embedding-0.6B-4bit-DWQ` into gitignored
+  `.weights-local/Qwen3-Embedding-0.6B-4bit-DWQ` (model.safetensors
+  335,296,756 B + config/tokenizer/index). Registered spec `?model=embed`,
+  `qkNorm: true`, MLX affine, maxPages 512.
+- **Change**:
+  - `scripts/paging-test.mjs`: added a `fuseqk` mode
+    (`{ fuseQkNorm: true }`). On qkNorm specs this routes decode through
+    `qk_norm_rope_append`; on llama32 (no qkNorm) it is the scalar path.
+    `model-smoke.html` `__pageTableCheck` already takes arbitrary variants, so
+    no page change was needed.
+  - `tests/e2e/embed.test.ts`: fixed the prompt fixture. The old ids
+    (`151644,198,3838,374,279,14990,3361,151643` vs
+    `151644,198,16748,279,10146,151643`) decode through the checkpoint's
+    tokenizer to `"What is the helloROM"` vs `"ки the verify"` and are
+    near-collinear in this checkpoint (cosine 0.9994 > the 0.99 assertion).
+    New ids decode to `"The capital of France is Paris"` and
+    `"def add(a, b): return a"` (both ChatML-framed, terminator 151643):
+    measured cosine **-0.05995**. The dimension/norm/cosine assertions are
+    unchanged.
+- **Configuration check**: verbose log (`ZTVM_PAGE_LOG=1`) shows the `fuseqk`
+  arms build engines with `fuseqk=on` (8 of 32 builds; scalar/shipped/int8KV
+  build `fuseqk=off`), so the bit-identity is the qk-norm writer being
+  exercised, not a relabeled scalar arm.
+- **Measured** (Intel UHD gen-12lp, local Chrome/WebGPU, portable Node 26.15.1):
+  - `node scripts/paging-test.mjs embed`: **16/16 PASS, `max|Δlogit|` 0.00
+    (0/151,669 differ)** for identity/reverse/rotate/page-0→high in scalar,
+    shipped, fuseqk and int8KV modes; weights ready 10–13s.
+  - `node scripts/paging-test.mjs llama32`: **16/16 PASS, `max|Δ|` 0.00
+    (0/128,256 differ)** with the added fuseqk mode (same path as scalar there).
+  - `tests/e2e/embed.test.ts`: PASS 1/1 (18.95s); cosine after fixture fix.
+  - Fresh-page vs resident-engine and reversed-order embeddings are identical
+    (cos 1.000000); order/reuse contamination ruled out. Meaningful prompt
+    separation: France/Germany 0.977, sentence/code 0.584 unframed and -0.060
+    framed; the old gibberish pair 0.9994.
+  - `npm run test:kernels:qwen`: 18/18 correct (8 skipped); typecheck 0;
+    `npm run test:unit` 1576/1576; `npm run build` 0.
+- **Teeth check**: mutated `qk_norm_rope_append.wgsl` to honor the table only
+  for logical page 0 (`select(page_table_values[logical], logical, logical !=
+  0)`). `test:kernels:qwen` failed `qk_norm_rope_append` (max abs err 2.31e+0,
+  1024 V mismatches); `paging-test.mjs embed` failed only the fuseqk
+  reverse/rotate arms (`max|Δ|` 1.15e+1 / 1.66e+1, 151,668/151,669 differ),
+  while scalar/shipped/int8KV stayed green and page-0→high passed as expected.
+  Restored; final paging runs 16/16 on both specs.
+- **Limits / UNRUN**: `qkv_fused*` still has no full-model page-table run —
+  llama32 and embed are MLX-affine and cannot run the fused path, and no
+  Phi-3/MLC weights are primed; `_sg` variants remain runtime-UNRUN on this
+  16-lane adapter (compiled only); `real-weights.mjs` needs mlx reference
+  dumps; MLA stays Phase 4; engine table still identity until Phase 3.

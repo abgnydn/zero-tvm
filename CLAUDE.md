@@ -626,7 +626,8 @@ Phase 0 is complete and its four results are load-bearing:
 - A permuted table leaves logits bit-identical now that the writers take it:
   `paging-test.mjs llama32` asserts max|Δ| = 0 in scalar, shipped and int8KV
   modes (E-022); before §2.2 it recorded max|Δ| 9.55–10.4, all 128,256 logits
-  differing.
+  differing. `paging-test.mjs embed` covers the qk-norm `fuseqk` writer path
+  (`qk_norm_rope_append`) with the same max|Δ| = 0 bar (E-023).
 
 ## Cross-site context
 

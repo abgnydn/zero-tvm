@@ -679,3 +679,32 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
 - **Remaining uncertainty**: `_sg` qkv_fused variants runtime UNRUN on 16-lane
   adapter; no qwen3/Phi-3 weights so qk_norm_rope_append/qkv_fused* full-model
   UNRUN; MLA flat (Phase 4); engine table still identity until Phase 3.
+
+## ZTVM-022 — qk-norm page-table full-model coverage + embed e2e fixture
+
+- **Priority**: P1 (closes the qkNorm writer end-to-end gap left by ZTVM-021;
+  fixes a wrong-inputs test fixture unlocked by the local embed mirror)
+- **Evidence**: E-022 limit (qk_norm_rope_append kernel-only); paging-test had
+  no mode selecting `fuseQkNorm`; `tests/e2e/embed.test.ts` prompt ids decoded
+  to gibberish near-collinear prompts (cosine 0.9994 > 0.99 assertion).
+- **Affected modules**: `scripts/paging-test.mjs`, `tests/e2e/embed.test.ts`,
+  docs; gitignored mirror `.weights-local/Qwen3-Embedding-0.6B-4bit-DWQ`.
+- **Acceptance criteria**: `fuseqk` mode actually builds `fuseqk=on` engines;
+  `paging-test embed` bit-identical (`max|Δ| = 0`) across scalar/shipped/fuseqk/
+  int8KV; mutation of `qk_norm_rope_append` fails only fuseqk arms + kernel
+  test; embed e2e passes with meaningful prompts and unchanged assertions;
+  llama32 paging still passes with the new mode.
+- **Verification commands**: `node scripts/paging-test.mjs embed`,
+  `node scripts/paging-test.mjs llama32`, `npm run test:kernels:qwen`,
+  `vitest run tests/e2e/embed.test.ts`, `npm run typecheck`,
+  `npm run test:unit`, `npm run build`.
+- **Hardware requirements**: GPU with f16; embed mirror (~0.33 GB public
+  mlx-community); 32-lane subgroups still not needed for the qk-norm scalar
+  writer.
+- **Status**: `done` (2026-12-23, E-023). embed paging 16/16 PASS max|Δ| 0.00
+  (0/151,669 differ); llama32 paging 16/16 PASS; mutation failed kernel test
+  (2.31, 1024 V mismatches) and fuseqk reverse 11.5 / rotate 16.6; embed e2e
+  PASS 1/1 (18.95s, fixed cosine -0.05995); typecheck/unit(1576)/build green.
+- **Remaining uncertainty**: `qkv_fused*` full-model page-table still UNRUN
+  (llama32/embed are affine; no Phi-3/MLC weights); 32-lane `_sg` variants
+  runtime UNRUN; MLA Phase 4; engine table still identity until Phase 3.
