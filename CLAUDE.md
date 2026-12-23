@@ -654,13 +654,19 @@ optional `release` sink so eviction frees route through `DeferredReleases`
 (confirmed after `onSubmittedWorkDone`; dropped columns are unmarked pooled so
 a stale re-register is refused, and `detach()` drains pending eviction
 releases even with no mapped columns) — `residentChainRoot` sets the 32-hex
-root, default all-zero; MLA refuses any explicit value. Automatic attach in
-the chat loop is not wired yet.
+root, default all-zero; MLA refuses any explicit value. §3.7 adds engine
+capacity-pressure headroom: `awaitGpuCompletion()` confirms queue completion
+and releases pending `DeferredReleases` frees; `ensurePoolHeadroom(pages)`
+reclaims idle entry tails through the registry and confirms the resulting
+frees BEFORE `generatePipelined` prefill / decode page crossings and
+`decodeToken` enter the synchronous page-table allocation (which can only
+throw on exhaustion). Automatic attach in the chat loop is not wired yet.
 
 ```bash
 node scripts/paging-test.mjs llama32     # writers honour the table; --expect-fail for pre-§2.2 behaviour
 node scripts/attach-test.mjs llama32     # §3.4 attach + tail-page COW; --descending for reverse pool order
 node scripts/decoy-test.mjs llama32      # §3.6 decoy: 1 token changed at 900/1000; teeth arm proves it
+node scripts/capacity-test.mjs llama32   # §3.7 engine eviction under small-pool capacity pressure
 node scripts/paging-measure.mjs --full   # the four transfer rates
 node scripts/prefix-stability-test.mjs --list
 ```

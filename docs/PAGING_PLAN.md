@@ -620,6 +620,56 @@ Plus an overlap test: two conversations sharing 56 full pages plus a partial —
 > hybrid/MoE real weights, GDN blob attach, MLA, 32-lane subgroup / matrix-unit
 > variants.
 
+**3.7 — Engine capacity-pressure headroom + completion-confirmed eviction.**
+Follow-up to §3.6's UNRUN item: a registered resident pool cannot actually
+rescue an engine allocation under pressure until the engine confirms
+completions and reclaims BEFORE a synchronous `SequencePageTable.ensure*`
+entry point.
+
+> **RESULT, 2026-12-23 — landed (E-030; ZTVM-029).** `submitEncoder` returns
+> the `DeferredReleases` ordinal; `awaitGpuCompletion()` captures
+> `issuedSubmits`, awaits `queue.onSubmittedWorkDone()`, then
+> `noteCompleted(through)` (the three prefill waits in `generatePipelined` now
+> use it). `ensurePoolHeadroom(pagesNeeded)` checks `free + cold`; when short it
+> awaits completion, calls `residentRegistry.reclaim(deficit)` (dropped columns
+> are unmarked pooled and released on confirmation), awaits completion again so
+> those pending frees become FREE, and repeats until headroom exists or no
+> victim remains. `generatePipelined` secures headroom for every prompt page
+> before prefill and before each decode step that opens a new logical page
+> (async `submitChained`); `decodeToken` does the same before `writeStepState`
+> (covers `forwardLogits`/`generate`/`scoreSequence`).
+> *Gate (`scripts/capacity-test.mjs` + `model-smoke.html` `__capacityCheck`):*
+> llama32 `specWithCtx(S, 256)` → poolPages 16 × pageSize 16,
+> `chunkedPrefill:false`, plus a blocking-path arm on a third engine. Entries V
+> 96t/6pg, M 64t/4pg, F 96t/6pg fill the pool (free 0 / referenced 16); prompt
+> = M's 64 tokens + 33 new = 97 tokens (7 pages); lookup M 4 blocks/64 tokens
+> (`unknown-block`), attach shares 4 pages (refs 2, pooled).
+> `generatePipelined` (17 tokens; last chained step at pos 112 → page 7) evicts
+> 3 pages before prefill — V 6→4 (floor), F 6→5 — then 1 more at the decode
+> crossing (F 5→4), M intact; frees confirmed (pending 0); output tokens
+> bit-identical to a no-entry control `[37668×17]`; after generate 16
+> referenced / 8 mapped; `detach()` frees only the 4 private columns → free 4 /
+> referenced 12 / pending 0 / mapped 0, registry unchanged V4 M4 F4. Blocking
+> arm: G 96t/6pg registered, `forwardLogits` on 192 tokens (12 pages) evicts
+> G 6→4 at the page 11/12 crossings, mapped 12, pending 0, 16 referenced;
+> logits equal the no-entry control bit-for-bit (max|Δ| 0.00e+0, argmax 3715
+> both). 0 GPU errors.
+> *Mutations (restored green):* M9 disable registry reclaim in
+> `ensurePoolHeadroom` → red `SequencePageTable: pool exhausted at logical page
+> 4 (capacity 16, {"free":0,"cold":0,"referenced":16})`; M10 drop
+> `noteCompleted` in `awaitGpuCompletion` → red at the same allocation. (Manual
+> GPU-gate mutations; not registered in the unit-only mutation harness.)
+> *Review:* independent reviewer (`opencode/hy4-flash-free#high`): approve with
+> nits; addressed — comment wording tightened, decode-crossing budget (17) and
+> blocking `forwardLogits` arm added to cover `submitChained` and `decodeToken`
+> headroom.
+> *Regression:* typecheck 0; unit 1634/1634; build 0; `capacity-test.mjs`
+> PASS (13 checks); `decoy-test.mjs` PASS; `attach-test.mjs` PASS (f16 +
+> int8KV); `paging-test.mjs` PASS; 0 GPU errors.
+> *UNRUN:* hybrid/GDN rewind under pressure, MoE/other checkpoints, MLA,
+> 32-lane/matrix variant stress, chunked prefill under pressure, automatic
+> attach in the chat/generation loop.
+
 ---
 
 ### PHASE 4 — Deferred, with what breaks meanwhile

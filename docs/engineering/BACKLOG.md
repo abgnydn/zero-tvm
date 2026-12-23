@@ -936,3 +936,61 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
   exercised (llama32 poolPages 2048; sink pinned headlessly); automatic attach
   in chat/generation loop not wired; prior checkpoint/hybrid/MoE/GDN-blob/
   MLA/subgroup-matrix UNRUN set unchanged.
+
+## ZTVM-029 — PAGING_PLAN Phase 3.7: engine capacity-pressure headroom + completion-confirmed eviction
+
+- **Priority**: P1 (closes §3.6's UNRUN item; without it a full resident pool
+  throws mid-prefill even when idle entries have reclaimable tail pages).
+- **Affected modules**: `src/zero-tvm/engine-core.ts`, `model-smoke.html`
+  (`__capacityCheck`), `scripts/capacity-test.mjs` (new), docs.
+- **Status**: `done` (2026-12-23; E-030). `submitEncoder` returns the
+  DeferredReleases ordinal; `awaitGpuCompletion()` confirms completion and
+  calls `noteCompleted(through)`; `ensurePoolHeadroom(pagesNeeded)` awaits
+  completion, reclaims deficit via the registry (frees unmarked pooled → sink),
+  awaits completion so pending frees become FREE, repeats until headroom or no
+  victim. `generatePipelined` secures prompt-page headroom before prefill and
+  per decode page crossing; `decodeToken` before `writeStepState`.
+- **Verification commands**: `npm run typecheck`, `npm run test:unit`
+  (1634/1634), `npm run build`,
+  `node --experimental-strip-types scripts/capacity-test.mjs llama32`,
+  `node --experimental-strip-types scripts/decoy-test.mjs llama32`,
+  `node --experimental-strip-types scripts/attach-test.mjs llama32`,
+  `node --experimental-strip-types scripts/paging-test.mjs llama32`.
+- **Measured (llama32, ctx 256 → poolPages 16 × pageSize 16, chunkedPrefill
+  off)**: entries V6 + M4 + F6 fill the pool; prompt 97t/7pg (M 64t + 33);
+  lookup/attach M 4 blocks/64 tokens (refs 2, pooled); generatePipelined
+  17 tokens (last chained step pos 112) evicts V 6→4 (floor), F 6→5 at
+  prefill and F 5→4 at the decode crossing, M intact; pending 0; tokens equal
+  control `[37668×17]`; after generate 16 referenced/8 mapped; detach frees
+  only 4 private pages → free 4 / referenced 12 / pending 0; registry
+  V4 M4 F4. Blocking arm: G 6pg + 192-token/12-page forwardLogits → G 6→4,
+  mapped 12, pending 0, logits equal control max|Δ| 0.00e+0, argmax 3715;
+  0 GPU errors.
+- **Mutations**: M9 disable registry reclaim red ("pool exhausted at logical
+  page 4"); M10 drop noteCompleted red at same allocation; restored
+  byte-identical. Independent reviewer (`opencode/hy4-flash-free#high`):
+  approve with nits; addressed — comments tightened, gate extended with
+  decode-crossing + blocking-arm coverage.
+- **Remaining uncertainty / UNRUN**: hybrid/GDN rewind under pressure,
+  MoE/other checkpoints, MLA, 32-lane/matrix variant stress, chunked prefill
+  under pressure, automatic attach in chat/generation loop.
+
+## ZTVM-030 — Phone value header stale-cache fix + Swarm/Docs nav alignment
+
+- **Priority**: P1 (user-facing landing regression report).
+- **Affected modules**: `public/_headers`, `public/swarm.css`, `index.html`,
+  `share.html`, `tests/e2e/responsive-layout.test.ts`, docs.
+- **Status**: `done` (2026-12-23; E-031). Live site was verified correct for the
+  value header on phone viewports (390×844 top 75px, 360×740 top 75px,
+  landscape headline top 63px); stale unhashed `/landing.css` (max-age 14400)
+  explained the phone miss. `_headers` now revalidates unhashed root assets
+  and HTML links `/landing.css?v=20261223`. Nav alignment fixed: swarm.css
+  mobile rule uses `inline-flex; align-items:center`, restoring the touch
+  rule's centring (Swarm y=12 → aligned with Docs at y≈21.7).
+- **Verification commands**: `npm run typecheck`,
+  `node node_modules/vitest/vitest.mjs run tests/e2e/responsive-layout.test.ts`,
+  live headless phone probe against `https://zerotvm.com/`.
+- **Mutations**: revert swarm.css rule to `display:inline` → responsive-layout
+  nav assertion fails (1 failed | 7 passed); restored byte-identical.
+- **Remaining uncertainty**: phones holding pre-fix cached CSS need one reload;
+  live probe covers Chromium emulation, not iOS Safari.

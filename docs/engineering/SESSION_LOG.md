@@ -1059,3 +1059,65 @@ exercise a distinct free fallback model (ZTVM-009).
   chat/generation loop not wired; prior UNRUN set (phi3/qwen3/qwen35/embed,
   hybrid/MoE weights, GDN blob attach, MLA, 32-lane/matrix variants)
   unchanged.
+
+## 2026-12-23 — Session 1, phase 36: PAGING_PLAN Phase 3.7 engine capacity-pressure headroom
+
+- **Owner**: continue inference-first; closes §3.6's UNRUN item: engine-level
+  eviction under real capacity pressure.
+- **Change**: `engine-core.ts` — `submitEncoder` returns the DeferredReleases
+  ordinal; new `awaitGpuCompletion()` (captures issuedSubmits, awaits
+  onSubmittedWorkDone, `noteCompleted(through)`; used by the three prefill
+  waits in `generatePipelined`); new `availablePoolColumns()` and async
+  `ensurePoolHeadroom(pagesNeeded)` (await completion → ask registry to
+  `reclaim(deficit)` → await completion so sunk pending frees become FREE →
+  repeat). `generatePipelined` secures headroom for the prompt pages before
+  prefill and for each decode page crossing (`submitChained` async);
+  `decodeToken` secures headroom before `writeStepState` (covers forward/
+  generate/score blocking paths). `model-smoke.html`
+  `window.__capacityCheck` + new `scripts/capacity-test.mjs` (llama32 with
+  `specWithCtx(S, 256)` → 16 × 16-token pages, chunkedPrefill false, pooled
+  arm + no-entry control).
+- **Verification**: typecheck 0; unit 1634/1634; build 0; new
+  `capacity-test.mjs llama32` PASS (13 checks, 0 GPU errors): entries V6 +
+  M4 + F6 fill 16/16; lookup/attach M 4 blocks/64 tokens refs 2 pooled;
+  generatePipelined on 97-token/7-page prompt (17 tokens, last chained step
+  pos 112 → page 7) evicts 3 pages at prefill (V 6→4 floor, F 6→5, M intact)
+  and 1 more at the decode crossing (F 5→4); pending 0; output tokens equal
+  control `[37668×17]`; after generate 16 referenced / 8 mapped; detach frees
+  only 4 private pages → free 4 / referenced 12 / pending 0, registry
+  V4 M4 F4. Blocking arm: G 6pg + 192-token/12-page forwardLogits → G 6→4,
+  mapped 12, pending 0, logits equal no-entry control max|Δ| 0.00e+0 (argmax
+  3715 both). Regression: `decoy-test.mjs llama32` PASS, `attach-test.mjs
+  llama32` PASS, `paging-test.mjs llama32` PASS. Mutations: M9 disable
+  registry reclaim in ensurePoolHeadroom → red "pool exhausted at logical
+  page 4"; M10 remove noteCompleted → red at same allocation; restored
+  byte-identical. Independent reviewer (`opencode/hy4-flash-free#high`):
+  approve with nits; addressed — comment tightening + decode-crossing and
+  blocking-arm gate coverage. Recorded E-030, ZTVM-029, PAGING_PLAN §3.7
+  RESULT.
+- **UNRUN / notes**: hybrid/GDN rewind under pressure, MoE/other checkpoints,
+  MLA, 32-lane/matrix variant stress, chunked prefill under pressure,
+  automatic attach in chat/generation loop.
+
+## 2026-12-23 — Session 1, phase 37: phone value-header cache fix + Swarm/Docs nav alignment
+
+- **Owner report**: value text not visible at top on phone; Swarm and Docs nav
+  text misaligned.
+- **Findings**: deployed site correct for the header (live JS/CSS contain it;
+  headless phone viewports show it at top 75 below 61px nav; landscape headline
+  top 63). Root cause of the phone miss: unhashed `/landing.css` default
+  `max-age=14400` lets a browser pair fresh HTML/JS with a stale stylesheet.
+  Nav misalignment reproduced live: phone Swarm text y=12 vs Docs y=21.7
+  because swarm.css's mobile `display:inline` override dropped the touch
+  rule's inline-flex/align-center.
+- **Change**: `public/_headers` revalidate (`max-age=0, must-revalidate`) for
+  unhashed root assets (landing/swarm/chat-ui/tokens/fonts CSS,
+  weights-cache-sw.js); `/landing.css?v=20261223` in index.html + share.html;
+  swarm.css mobile rule `display:inline-flex; align-items:center`;
+  responsive-layout e2e asserts visible nav text centres within 1px on mobile
+  viewports.
+- **Verification**: typecheck 0; responsive-layout 8/8 PASS; mutation back to
+  `display:inline` → 1 failed | 7 passed; restored byte-identical. Build to be
+  re-run with the §3.7 push. Recorded E-031.
+- **Note**: existing phones holding the old CSS need one reload; future CSS
+  deploys revalidate automatically.

@@ -1339,3 +1339,92 @@ Red→green evidence for the audit-driven fixes:
   poolPages 2048; sink pinned headlessly); automatic attach in chat/generation
   not wired; phi3/qwen3/qwen35/embed, hybrid/MoE, GDN blob attach, MLA,
   32-lane/matrix variants as before.
+
+## E-030 — PAGING_PLAN §3.7: engine capacity-pressure headroom + completion-confirmed eviction (2026-12-23)
+
+- **Scope**: closes §3.6's UNRUN item "engine-level eviction under real capacity
+  pressure on GPU" — a registered resident pool can rescue an engine
+  allocation only if the engine confirms completions and reclaims before the
+  synchronous `SequencePageTable.ensure*` allocation path.
+- **Change** (`src/zero-tvm/engine-core.ts`):
+  - `submitEncoder()` returns the 1-based `DeferredReleases` ordinal (0 without
+    a pool). New `awaitGpuCompletion()`: snapshots `issuedSubmits`, awaits
+    `queue.onSubmittedWorkDone()`, calls `deferred.noteCompleted(through)`.
+    The three prefill completion waits in `generatePipelined` use it.
+  - New `availablePoolColumns()` (`counts().free + cold`) and async
+    `ensurePoolHeadroom(pagesNeeded)`: if short, awaits completion; asks
+    `residentRegistry.reclaim(deficit)` (dropped columns unmarked pooled →
+    queued on DeferredReleases at `after = issued`); awaits completion again so
+    the pending frees become FREE; repeats until headroom or no victim
+    (`reclaim` returns 0) — then the allocator's own exhaustion error is
+    honest. Never evicts columns a live sequence pins/shared (registry stop
+    rules).
+  - `generatePipelined`: before prefill ensures headroom for
+    `ceil(promptLength/pageSize) - pageTable.pageCount` pages (already-attached
+    prefix pages count); decode `submitChained` became async and ensures
+    headroom before a step opening a new logical page; both call sites await.
+  - `decodeToken`: ensures headroom before `writeStepState` when the position
+    opens a new page (covers `forwardLogits`, `generate`, `scoreSequence`).
+- **New gate**: `model-smoke.html` `window.__capacityCheck` (small-pool spec
+  via `specWithCtx(S, 256)` → poolPages 16 × pageSize 16, `chunkedPrefill:
+  false`; pooled arm + no-entry control + blocking arm) + NEW
+  `scripts/capacity-test.mjs` (13 checks).
+- **Measured (llama32, pageSize 16, ctx 256)**: V 96t/6pg, M 64t/4pg,
+  F 96t/6pg registered → free 0 / referenced 16 / pending 0; lookup M 4
+  blocks/64 tokens `unknown-block`; attach M refs 2 pooled true, mapped 4;
+  `generatePipelined(prompt 97t/7pg, 17)` evicts 3 pages at prefill (V 6→4
+  floor, F 6→5, M intact) and 1 more at the decode crossing into page 7
+  (position 112 → F 5→4); pending 0; output tokens equal control
+  `[37668×17]`; after generate 16 referenced / 8 mapped; detach frees only 4
+  private cols → free 4 / referenced 12 / pending 0 / mapped 0, registry
+  unchanged V4 M4 F4. Blocking arm: G 6pg + 192-token (12-page) `forwardLogits`
+  → G 6→4, mapped 12, pending 0, counts 16 referenced, logits equal no-entry
+  control max|Δ| 0.00e+0 (argmax 3715 both); 0 GPU errors.
+- **Mutations (restored byte-identical)**: M9 disable registry reclaim in
+  `ensurePoolHeadroom` → red `pool exhausted at logical page 4 (capacity 16,
+  {"free":0,"cold":0,"referenced":16})`; M10 remove `noteCompleted` from
+  `awaitGpuCompletion` → red at the same allocation. (Manual GPU-gate
+  mutations; not registered in the unit-only mutation harness.)
+- **Review**: independent reviewer (`opencode/hy4-flash-free#high`): approve
+  with nits; addressed — comment wording tightened, gate extended with a
+  decode-crossing token budget (17) and a blocking-path `forwardLogits` arm to
+  cover `submitChained` and `decodeToken` headroom.
+- **Verified**: typecheck 0; `npm run test:unit` 1634/1634; build 0;
+  `capacity-test.mjs llama32` PASS (13 checks, 0 GPU errors); `decoy-test.mjs
+  llama32` PASS; `attach-test.mjs llama32` PASS; `paging-test.mjs llama32`
+  PASS.
+- **UNRUN**: hybrid/GDN rewind under pressure, MoE/other checkpoints, MLA,
+  32-lane/matrix variant stress, chunked prefill under pressure, automatic
+  attach in chat/generation loop.
+
+## E-031 — Landing phone nav alignment + unhashed-CSS cache bust (2026-12-23)
+
+- **Scope**: owner report that the value header was missing at the top on a
+  phone and that the "Swarm" and "Docs" nav text were not aligned.
+- **Finding 1 (phone value header)**: NOT reproducible against the deployed
+  site. Live `/assets/index-Ci9dOP150R.js` contains `.cs-value` + "Run an LLM
+  in your browser tab."; live `/landing.css` contains the `.cs-value` rules;
+  headless phone viewports (390×844, 360×740 touch) render the header visible
+  at `top: 75px` (below the 61px sticky nav), landscape at top 63 (headline
+  only). Cause is a stale phone cache: unhashed `/landing.css` was served
+  `Cache-Control: public, max-age=14400, must-revalidate`, so a browser could
+  pair fresh HTML/JS with yesterday's stylesheet (where `.cs-value` had no
+  place in the grid) for up to 4 hours after a deploy.
+- **Fix 1**: `public/_headers` sets `max-age=0, must-revalidate` for unhashed
+  root assets (`/landing.css`, `/swarm.css`, `/chat-ui.css`, `/tokens.css`,
+  `/fonts.css`, `/weights-cache-sw.js`); hashed `/assets/*` stays immutable.
+  `index.html` and `share.html` link `/landing.css?v=20261223` to bust copies
+  cached before the header rule.
+- **Finding 2 (Swarm/Docs misalignment)**: reproduced on the live phone nav.
+  Both labels are visible under 720px (swarm.css keeps Swarm while landing.css
+  hides Models/Proof), but swarm.css's mobile rule overrode `display` to
+  `inline`; inside the flex nav that blockified and dropped the touch rule's
+  `inline-flex + align-items:center`, so Swarm's text sat at y=12 vs Docs
+  y=21.7 (~9.7px high).
+- **Fix 2**: that rule now sets `display:inline-flex; align-items:center`.
+  `tests/e2e/responsive-layout.test.ts` asserts visible nav-link text centres
+  are within 1px on every mobile viewport.
+- **Verified**: typecheck 0; `vitest run tests/e2e/responsive-layout.test.ts`
+  8/8 PASS after fix; teething mutation (rule back to `display:inline`) fails
+  the phone assertion (1 failed | 7 passed) and restored byte-identical.
+  Deployed phone fix pending this push; live stale-cache users need one reload.
