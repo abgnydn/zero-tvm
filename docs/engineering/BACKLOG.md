@@ -791,3 +791,39 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
   into an adopted non-monotonic table) are statically audited only;
   `DeferredReleases` has no engine call site until 3.4/3.5; attach/tail COW
   and eviction (3.4–3.6) remain.
+
+## ZTVM-025 — landing value proposition above the fold on load
+
+- **Priority**: P2 (product feedback after the mobile improvements: page
+  works with zero lag, but a newcomer saw no product statement above the
+  fold).
+- **Evidence**: `src/landing.ts` rendered no product copy above the fold;
+  splash sub-line was desktop-first-visit-only for 2.6 s and `aria-hidden`;
+  phones skipped the splash; root reserved a second nav-height of dead top
+  padding.
+- **Affected modules**: `src/landing.ts`, `public/landing.css`,
+  `tests/e2e/responsive-layout.test.ts`, docs.
+- **Dependencies**: none.
+- **Acceptance criteria**: a persistent, semantic header with the value
+  proposition is visible above the fold at load on phone portrait, landscape
+  phone, tablet and desktop (including a first desktop visit after the
+  splash clears); it is the page's single visible h1; it never overlaps the
+  nav, nameplate, stage or ENTER; ENTER stays above the fold at all existing
+  test viewports (panel bottom check at 360x740/667x375/844x390 included);
+  the header is hidden in `cs-chatting`, `cs-deciding`, `cs-swarm`; the no-JS
+  path is unchanged.
+- **Verification commands**: `npm run typecheck`, `npm run test:unit`,
+  `npm run build`,
+  `vitest run tests/e2e/responsive-layout.test.ts tests/e2e/entrance-motion-and-mobile.test.ts tests/e2e/mobile-render-weight.test.ts tests/e2e/gate.test.ts tests/e2e/boot-card-fits-the-panel.test.ts`.
+- **Hardware requirements**: none beyond system Chrome for e2e.
+- **Status**: `done` (2026-12-23; E-026). Header copy: "Run an LLM in your
+  browser tab." / "Hand-written WGSL kernels, no ML framework — weights
+  download once, then tokens stay on your GPU." Geometry verified at 390x844,
+  360x740, 844x390, 667x375, 740x360, 768x1024, 1280x720, 1440x900 (header
+  fully within first viewport, no overlaps; ENTER and OPEN A ROOM within fold
+  at phone landscape heights too). e2e: responsive-layout 8/8,
+  entrance+mobile-render 12/12, gate+boot 6/6; mutation hiding `.cs-value`
+  failed the new checks.
+- **Remaining uncertainty**: real iOS/Android devices not profiled; no-JS
+  fallback still lacks a static value line; copy wording is a product choice
+  that may want an owner pass.

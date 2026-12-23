@@ -1041,3 +1041,60 @@ Red→green evidence for the audit-driven fixes:
   shipped spec sets `poolPages > maxPages`. Independent reviewer
   (`opencode/hy4-flash-free#high`): approve with nits, no blocking/major
   findings.
+
+## E-026 — landing value proposition above the fold (2026-12-23)
+
+- **Feedback**: after the mobile render-weight passes a visitor reported the
+  page "works now, zero lag" with one suggestion — put the value proposition
+  above the fold on load.
+- **Findings**: the entrance opened on the character-select screen with no
+  product statement. The only copy naming the product was the 2.6 s splash's
+  `LLM inference in the browser · hand-written WGSL` (desktop first visit
+  only, `aria-hidden`; phones skip the splash), decorative corners, and the
+  meta description. The root also carried a second nav-height of dead top
+  padding (72px mobile / 76px desktop) because the sticky nav is already in
+  flow.
+- **Change**:
+  - `src/landing.ts`: first child of the scene is
+    `<header class="cs-value">` with
+    `<h1 class="cs-value-main">Run an LLM in your browser tab.</h1>` and
+    `<p class="cs-value-sub">Hand-written WGSL kernels, no ML framework —
+    weights download once, then tokens stay on your GPU.</p>` — the page's
+    only `h1` (the model name stays the biggest type).
+  - `public/landing.css`: new `value` grid row in the base and mobile
+    templates; the dead top padding is reclaimed (mobile 72 → 14px, desktop
+    76 → 22px) so the header sits above the nameplate without moving the
+    select screen off the fold; desktop top ornament moved to `top: 6px`
+    inside the root; header hidden in `.cs-chatting` / `.cs-deciding` /
+    `.cs-swarm` (swarm grid row removed so nothing shifts); short landscape
+    (≤1120px, ≤500px height) keeps the headline line only, hides the sub,
+    trims the plate divider/name/char height so both verbs stay on screen.
+  - `tests/e2e/responsive-layout.test.ts`: the all-viewports loop asserts the
+    header is visible, entirely above the fold, non-overlapping
+    nav/plate/stage/ENTER, is the single visible `h1`, carries the
+    browser/WGSL copy, and is not `aria-hidden`; a fresh-tab test proves the
+    first-load splash clears and the header is visible, and that adding
+    `cs-chatting` / `cs-deciding` / `cs-swarm` hides it.
+- **Measured** (system Chrome, layout rects at scrollY 0, final code):
+  - phone 390x844: header 75–131 (h 57; main 19, sub two lines), plate
+    141–297, ENTER 617–675, room 685–725 — all inside 844.
+  - phone 360x740: header 75–131, plate 141–298, ENTER 584–642, room
+    652–692.
+  - tablet 768x1024: header 75–116 (sub single line), plate 126–261, ENTER
+    581–640, room 650–690.
+  - landscape 844x390 / 667x375 / 740x360: header single line 63–78, plate
+    84–162, stage 166–242, ENTER 250–309, room 319–359 — both verbs stay in
+    the fold at all three heights.
+  - desktop 1280x720: header 83–127, ornament 67–79, plate 137–277, stage
+    285–506 (h 220), ENTER 518–577. 1440x900: header 83–128, plate 138–283,
+    stage 291–686 (h 395), ENTER 698–757.
+- **Verification**: `npm run typecheck` exit 0; `npm run test:unit`
+  1612/1612 (68 files); `npm run build` exit 0;
+  `tests/e2e/responsive-layout.test.ts` 8/8 (46.77 s);
+  `entrance-motion-and-mobile` + `mobile-render-weight` 12/12 (144.94 s);
+  `gate` + `boot-card-fits-the-panel` 6/6 (44.41 s). Teeth: temporary
+  `#models .cs-value { display: none !important }` failed both new checks
+  (`value proposition hidden`) and the all-viewports loop; restored green.
+- **Limits / UNRUN**: real phones (iOS Safari / Android) not profiled; CI's
+  lavapipe e2e job will run the geometry assertions headless. The no-JS
+  fallback still has no static value line before `#swarm`.

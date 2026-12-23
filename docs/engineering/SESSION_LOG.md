@@ -915,3 +915,30 @@ exercise a distinct free fallback model (ZTVM-009).
   findings; two pre-existing stale-text nits fixed (packed-mode error text no
   longer names hybrids, page-column-pool header no longer implies 3.4/3.5 are
   wired).
+
+## 2026-12-23 — Session 1, phase 32: landing value proposition above the fold
+
+- **Owner feedback**: after the mobile improvements a visitor reported "works
+  now, zero lag" and advised putting the value proposition above the fold on
+  page load.
+- **Change**: `src/landing.ts` renders a `<header class="cs-value">` as the
+  scene's first element — h1 "Run an LLM in your browser tab." + support line
+  "Hand-written WGSL kernels, no ML framework — weights download once, then
+  tokens stay on your GPU." — the page's only h1. `public/landing.css` adds a
+  `value` grid row and reclaims the dead top padding (72→14px mobile,
+  76→22px desktop), moves the desktop ornament to top:6px, hides the header in
+  chat/deciding/swarm modes (swarm grid row removed), and in short landscape
+  shows only the headline with a compact plate name/divider/char height so
+  ENTER and OPEN A ROOM stay in the fold. `tests/e2e/responsive-layout.test.ts`
+  pins above-fold visibility/non-overlap/single-h1 at all 11 viewports, the
+  fresh-tab first-load splash → header path, and mode hiding.
+- **Verification**: typecheck 0; test:unit 1612/1612; build 0;
+  responsive-layout 8/8 (46.77s); entrance-motion-and-mobile +
+  mobile-render-weight 12/12 (144.94s); gate + boot-card-fits-the-panel 6/6
+  (44.41s). Teeth: temporary `.cs-value { display:none !important }` failed
+  both new assertions and the all-size loop; restored green. Measured header
+  rects: phone 75–131, tablet 75–116, landscape 63–78, desktop 83–128 (all
+  inside the first viewport, no overlaps; ENTER within fold at every size,
+  including 740x360 landscape room bottom 359).
+- **UNRUN / notes**: real phones not profiled; no-JS fallback still has no
+  static value line. Recorded E-026 and ZTVM-025.

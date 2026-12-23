@@ -18,8 +18,10 @@ Head-to-head vs WebLLM numbers live in `BENCH.md`.
 Vite-built multi-page static site. Each HTML file is a standalone demo:
 
 - `index.html` — the ENTRANCE: a full-screen character-select screen
-  (`src/landing.ts` renders splash, stage, roster, sheet, deeds into
-  `#model-browser`). ENTER mounts
+  (`src/landing.ts` renders the value-proposition header, splash, stage,
+  roster, sheet, deeds into `#model-browser`; the header is the page's only
+  `h1` — "Run an LLM in your browser tab." — and stays above the fold at load;
+  it hides in chat/deciding/swarm modes). ENTER mounts
   the chat IN PLACE (`landing-chat.ts`) rather than navigating; the ⟁ Room
   tool hosts from there (`landing-room.ts` over `room-host.ts`). The hero,
   kernel window and carousel left with the 2026-08-15 redesign; docs.html
