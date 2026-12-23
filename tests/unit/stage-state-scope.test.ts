@@ -100,7 +100,7 @@ describe('stageGdnLayers', () => {
 
 describe('allocKVPages / allocKVPagesInt8 / allocKVFor honour layerRange', () => {
   const spec = QWEN36_35B_A3B
-  const pageBytes = spec.maxPages * spec.kvPageStride * 2
+  const pageBytes = spec.poolPages * spec.kvPageStride * 2
 
   it('f16: whole model allocates 10 attention layers, stage [20,40) allocates 5', () => {
     const a = fakeDevice()

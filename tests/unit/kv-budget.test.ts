@@ -55,17 +55,25 @@ describe('per-model KV budget', () => {
         : 2 * spec.kvHeads * spec.headDim * 2 * attnLayers)
       expect(spec.kvBytesPerToken / 1024).toBe(kibPerToken)
 
-      // The ceiling the engine enforces, and the allocation it implies.
+      // The sequence ceiling the engine enforces, and the physical pool
+      // capacity, asserted separately: maxContext stays maxPages × pageSize
+      // while poolPages (the per-layer buffer / page-table size) may exceed
+      // maxPages once a resident pool shares page-columns.
       expect(spec.maxPages * spec.pageSize).toBe(spec.maxContext)
       expect(spec.maxContext).toBe(maxContext)
+      expect(spec.poolPages).toBeGreaterThanOrEqual(spec.maxPages)
+      expect(Number.isInteger(spec.poolPages)).toBe(true)
+      // MLA has no page table (Phase 4) so it cannot pool page-columns.
+      if (spec.mla) expect(spec.poolPages).toBe(spec.maxPages)
       expect((spec.maxContext * spec.kvBytesPerToken) / MiB).toBeCloseTo(totalMiB, 0)
 
       // Never ask the GPU for more KV than the budget the ceilings were
       // chosen against, and never promise more context than the model was
-      // trained for. (Phi-3 is the documented exception on the first bound:
-      // its 4k trained window costs 1.5 GiB under MHA.)
+      // trained for. Price the POOL (page-columns actually allocated), not
+      // just one sequence's ceiling. (Phi-3 is the documented exception on
+      // the first bound: its 4k trained window costs 1.5 GiB under MHA.)
       const budgetMiB = spec.id === PHI3.id ? 1542 : 1024
-      expect((spec.maxContext * spec.kvBytesPerToken) / MiB).toBeLessThanOrEqual(budgetMiB)
+      expect((spec.poolPages * spec.pageSize * spec.kvBytesPerToken) / MiB).toBeLessThanOrEqual(budgetMiB)
       expect(spec.maxContext).toBeLessThanOrEqual(spec.maxSeq + spec.pageSize)
 
       // Each per-layer page buffer must stay inside the WebGPU floor for
@@ -73,7 +81,7 @@ describe('per-model KV budget', () => {
       // kvPageStride describes a per-head K/V page, which an MLA spec never
       // allocates — its per-layer buffer is mlaCacheBytes. Checking the unused
       // stride would fail at 268 MB while the real allocation is 37 MiB.
-      const perLayerBytes = spec.mla ? spec.mlaCacheBytes : spec.maxPages * spec.kvPageStride * 2
+      const perLayerBytes = spec.mla ? spec.mlaCacheBytes : spec.poolPages * spec.kvPageStride * 2
       expect(perLayerBytes).toBeLessThanOrEqual(128 * MiB)
     },
   )

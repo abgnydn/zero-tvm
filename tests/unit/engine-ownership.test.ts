@@ -24,7 +24,7 @@
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { allocKVPages, buildDecodeEngine } from '../../src/zero-tvm/engine-core.js'
-import { PHI3 } from '../../src/compiler/model-spec.js'
+import { makeModelSpec, PHI3 } from '../../src/compiler/model-spec.js'
 import { SCALAR_VARIANTS } from '../../src/zero-tvm/variants.js'
 
 class FakeBuffer {
@@ -220,5 +220,28 @@ describe('buildDecodeEngine derived buffer ownership', () => {
     expect(() => engine.forwardLogits([1])).toThrow(/destroyed/)
     expect(() => engine.readMoeTrace()).toThrow(/destroyed/)
     expect(() => engine.generate([1], 0, 1, () => {})).toThrow(/destroyed/)
+  })
+
+  it('sizes pageValues by poolPages while maxContext stays maxPages × pageSize', async () => {
+    const spec = makeModelSpec({ ...PHI3, poolPages: PHI3.maxPages + 43 })
+    const { device, created } = fakeDevice()
+    const kv = allocKVPages(device, spec)
+    const { weights } = fakeWeights(device, spec.layers)
+    const engine = await buildDecodeEngine(
+      device,
+      weights as unknown as Parameters<typeof buildDecodeEngine>[1],
+      kv,
+      { spec, variants: SCALAR_VARIANTS, fused: false, chunkGemm: 'matvec' },
+    )
+
+    const pageValues = created.find((b) => b.label === 'pageValues')
+    expect(pageValues?.size).toBe(spec.poolPages * 4)
+    // Physical capacity is larger; the sequence ceiling is NOT.
+    expect(engine.maxContext).toBe(PHI3.maxPages * PHI3.pageSize)
+    // setPageTable validates against the physical table, not maxPages.
+    expect(() => engine.setPageTable(new Int32Array(PHI3.maxPages)))
+      .toThrow(new RegExp(`${spec.poolPages} entries`))
+    expect(() => engine.setPageTable(new Int32Array(spec.poolPages))).not.toThrow()
+    engine.destroy()
   })
 })

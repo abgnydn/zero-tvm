@@ -41,7 +41,7 @@ const HEAD_DIM        = ${P.headDim};        // dims per head
 const FFN_DIM         = ${P.ffn};      // FFN intermediate dim (also gate→up row stride)
 const VOCAB           = ${P.vocab};     // vocabulary size
 const PAGE_SIZE       = ${P.pageSize};        // KV-cache slots per page
-const MAX_PAGES       = ${P.maxPages};       // KV-cache page budget
+const MAX_PAGES       = ${P.poolPages};      // KV-cache physical page-columns
 const QKV_DIM         = ${P.qkvDim};      // Q_DIM + 2*KV_DIM (Q,K,V stacked projection rows)
 const HALF_HEAD_DIM   = ${P.halfHeadDim};        // HEAD_DIM / 2 (RoPE pair distance)
 const D_PACKED        = ${P.dPacked};       // d*bits/32 (u32 words per K=D weight row)

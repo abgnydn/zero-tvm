@@ -141,12 +141,16 @@ export function bootChatEngine(opts: BootChatOptions): Promise<BootResult> {
         bootLog(`?kv8=1 ignored for ${s.id} — int8 KV does not cover MLA, which caches a latent rather than per-head K/V`)
       }
       // KV cache: int8 halves memory at the cost of one extra dispatch per layer.
+      // Size and price follow poolPages (physical page-columns); maxContext is
+      // the per-sequence ceiling (maxPages × pageSize).
       const kvMiB = Math.round(
-        (s.maxContext * s.kvBytesPerToken) / (1024 * 1024) / (int8KV ? 2 : 1),
+        (s.poolPages * s.pageSize * s.kvBytesPerToken) / (1024 * 1024) / (int8KV ? 2 : 1),
       )
+      const pagesText = s.poolPages === s.maxPages
+        ? `${s.poolPages} pages × ${s.pageSize} = ${s.maxContext} tokens`
+        : `${s.poolPages} pool pages (${s.maxPages} max per context) × ${s.pageSize} = ${s.maxContext} tokens`
       bootLog(
-        `Allocating ${int8KV ? 'int8 ' : ''}KV cache — ${s.maxPages} pages × ` +
-        `${s.pageSize} = ${s.maxContext} tokens · ~${kvMiB} MiB`,
+        `Allocating ${int8KV ? 'int8 ' : ''}KV cache — ${pagesText} · ~${kvMiB} MiB`,
       )
       const kv = int8KV ? allocKVPagesInt8(device, s) : allocKVPages(device, s)
       bootLog('Building decode engine…')

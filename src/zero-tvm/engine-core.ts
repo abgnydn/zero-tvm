@@ -168,7 +168,7 @@ export function allocKVPages(device: GPUDevice, spec: ModelSpec = PHI3, layerRan
       makeBuf(device, spec.mlaCacheBytes, `mlaKV_${i}`))
   }
   const bytesPerPage = spec.kvPageStride * 2  // kvHeads * pageSize slots * headDim * 2 (K+V) * 2 bytes
-  const pages = spec.maxPages * bytesPerPage  // Phi-3: 257 * 161280 ≈ 41MB
+  const pages = spec.poolPages * bytesPerPage  // physical page-columns, >= maxPages
   // One pages buffer per ATTENTION layer IN THIS STAGE: hybrid specs (Qwen3.5)
   // have KV only on their 'attn' layers, and the engine indexes its own
   // attention layers 0..n-1 (stageKvIndex). Pure-attention specs have
@@ -403,8 +403,8 @@ export function allocKVPagesInt8(
 ): { pages: GPUBuffer[]; scales: GPUBuffer[] } {
   const bytesPerPage = spec.kvI8PageWords * 4       // Phi-3: 96 KB
   const scalesPerPage = spec.kvScalesPerPage        // Phi-3: 1024 f16 per page
-  const pagesBytes = spec.maxPages * bytesPerPage
-  const scalesBytes = spec.maxPages * scalesPerPage * 2
+  const pagesBytes = spec.poolPages * bytesPerPage
+  const scalesBytes = spec.poolPages * scalesPerPage * 2
   // One pair per ATTENTION layer in this stage (stage-local ordinal indexing).
   // This once counted spec.layers while int8 was fused-only, where the two are
   // equal — on a hybrid it would allocate 40 buffers for 10 KV layers and
@@ -600,7 +600,8 @@ export interface DecodeEngine {
    * worth an error at the call, not a validation failure inside Dawn.
    */
   destroy(): void
-  /** Hard KV ceiling in tokens: spec.maxPages × spec.pageSize. */
+  /** Hard per-sequence KV ceiling in tokens: spec.maxPages × spec.pageSize.
+   *  Physical buffer capacity is spec.poolPages columns (>= spec.maxPages). */
   maxContext: number
   /** The ModelSpec this engine was built for. */
   spec: ModelSpec
@@ -1009,7 +1010,7 @@ export async function buildDecodeEngine(
     inputIds:  makeBuf(device, 4, 'inputIds'),
     posMap:    makeBuf(device, 4, 'posMap'),
     pageIndptr: makeBuf(device, 8, 'pageIndptr'),
-    pageValues: makeBuf(device, S.maxPages * 4, 'pageValues'),
+    pageValues: makeBuf(device, S.poolPages * 4, 'pageValues'),
     lengthInfo: makeBuf(device, 12, 'lengthInfo'),
     // Mode-conditional entries (see above)
     qkvOut: null as GPUBuffer | null,
@@ -1573,7 +1574,7 @@ export async function buildDecodeEngine(
     device.queue.writeBuffer(b, 0, ropeInvFreqTable(S))
     return b
   })()
-  const kvAppU = fused ? null : uniformBuf(device, [i32(1), i32(S.maxPages), i32(0), i32(0), u32(KV_WGS)])
+  const kvAppU = fused ? null : uniformBuf(device, [i32(1), i32(S.poolPages), i32(0), i32(0), u32(KV_WGS)])
   // Qwen3 per-head Q/K RMSNorm — one 32-thread WG per (token, head), heads
   // ordered Q then K: grid = seq_len × (HEADS + KV_HEADS). seq_len is 1 on
   // the decode path, so the uniform is fully constant.
@@ -1670,7 +1671,7 @@ export async function buildDecodeEngine(
     const init = new ArrayBuffer(48)
     const dv = new DataView(init)
     dv.setInt32(0, 1, true)                    // batch
-    dv.setInt32(4, S.maxPages, true)           // max_num_pages
+    dv.setInt32(4, S.poolPages, true)          // max_num_pages (pool capacity)
     // offset 8: nnz_pages — updated per token via writeBuffer
     dv.setInt32(12, 0, true)                   // pages_elem_offset
     dv.setInt32(16, 0, true)                   // page_indptr_elem_offset
@@ -1696,7 +1697,7 @@ export async function buildDecodeEngine(
     const init = new ArrayBuffer(48)
     const dv = new DataView(init)
     dv.setInt32(0, 1, true)                    // B
-    dv.setInt32(4, S.maxPages, true)           // max_num_pages
+    dv.setInt32(4, S.poolPages, true)          // max_num_pages (pool capacity)
     // offset 8: nnz_pages — updated per token via writeBuffer
     dv.setInt32(12, 0, true)                   // pages_elem_offset
     dv.setInt32(16, 0, true)                   // page_indptr_elem_offset
@@ -1716,7 +1717,7 @@ export async function buildDecodeEngine(
     const tmpl = new ArrayBuffer(48)
     const dv = new DataView(tmpl)
     dv.setInt32(0, 1, true)                    // B
-    dv.setInt32(4, S.maxPages, true)           // max_num_pages
+    dv.setInt32(4, S.poolPages, true)          // max_num_pages (pool capacity)
     // offset 8: nnz_pages — rewritten per token
     dv.setInt32(12, 0, true)                   // pages_elem_offset
     dv.setInt32(16, 0, true)                   // page_indptr_elem_offset
@@ -1795,32 +1796,31 @@ export async function buildDecodeEngine(
   // Allocated lazily on first call.
   let logitsReadBuf: GPUBuffer | null = null
 
-  // Initialize identity page table (page i → physical page i)
+  // Initialize identity page table (logical page i → physical page column i).
+  // Length is poolPages: the table addresses the whole physical pool, while a
+  // single sequence uses logical pages 0..ceil(position/pageSize).
   {
-    const pageVals = new Int32Array(S.maxPages)
-    for (let i = 0; i < S.maxPages; i++) pageVals[i] = i
+    const pageVals = new Int32Array(S.poolPages)
+    for (let i = 0; i < S.poolPages; i++) pageVals[i] = i
     device.queue.writeBuffer(B.pageValues, 0, pageVals)
   }
 
   /**
    * TEST SEAM. Overwrite the page table with an arbitrary permutation.
    *
-   * The table has been the identity since the day it was written, so nothing
-   * in this repo has ever run with a non-identity one end to end — and the
-   * kernels that WRITE the cache (`kv_append`, `qkv_fused`,
-   * `qk_norm_rope_append`, `kv_quantize_int8`, `mla_kv_write`) do not take the
-   * table at all; they compute `position / PAGE_SIZE` directly. So today a
-   * permutation is expected to produce WRONG output, and
-   * scripts/paging-test.mjs asserts exactly that before any of them is taught
-   * the table (docs/PAGING_PLAN.md §0.4). Once they are, the same script
-   * flips to asserting bit-identical logits.
+   * Both the attention readers and every KV cache writer resolve pages through
+   * this table (2026-12-23, PAGING_PLAN §2.2), so a permutation must leave the
+   * logits bit-identical — scripts/paging-test.mjs asserts that, and
+   * --expect-fail keeps the pre-fix assertion available. The table is the
+   * identity in normal use until the Phase 3 resident allocator assigns
+   * per-sequence columns.
    *
    * Not part of any shipping path. `B` is closed over, so without this seam
    * the falsifier cannot be written at all.
    */
   function setPageTable(pageVals: Int32Array<ArrayBuffer>): void {
-    if (pageVals.length !== S.maxPages) {
-      throw new Error(`setPageTable: expected ${S.maxPages} entries, got ${pageVals.length}`)
+    if (pageVals.length !== S.poolPages) {
+      throw new Error(`setPageTable: expected ${S.poolPages} entries, got ${pageVals.length}`)
     }
     device.queue.writeBuffer(B.pageValues, 0, pageVals)
   }
@@ -4189,7 +4189,7 @@ export async function buildDecodeEngine(
       gatedSplit: uniformBuf(device, [i32(0), u32(0)]),
       qkNorm: uniformBuf(device, [i32(0), u32(0)]),
       rope:   uniformBuf(device, [i32(1), i32(0), i32(0), u32(0)]),
-      kvApp:  uniformBuf(device, [i32(0), i32(S.maxPages), i32(0), i32(0), u32(0)]),
+      kvApp:  uniformBuf(device, [i32(0), i32(S.poolPages), i32(0), i32(0), u32(0)]),
       attn:   uniformBuf(device, [i32(0), i32(0), (() => { const a = new ArrayBuffer(4); new DataView(a).setFloat32(0, SM_SCALE, true); return a })()]),
       // packed mode: [seq_len, state_len, sm_scale] for attention_prefill_seg
       attnSeg: uniformBuf(device, [i32(0), i32(0), (() => { const a = new ArrayBuffer(4); new DataView(a).setFloat32(0, SM_SCALE, true); return a })()]),

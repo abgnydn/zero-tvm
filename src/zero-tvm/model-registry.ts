@@ -127,7 +127,13 @@ export function specWithCtx(base: ModelSpec, ctx: number): ModelSpec {
     Math.ceil(ctx / base.pageSize),
     Math.floor(base.maxSeq / base.pageSize)))
   if (pages === base.maxPages) return base
-  return makeModelSpec({ ...base, maxPages: pages })
+  // A default spec has poolPages === maxPages and follows the context. A spec
+  // whose pool was explicitly sized larger than its sequence ceiling keeps
+  // that capacity, widened only if the new ceiling would exceed it.
+  const poolPages = base.poolPages > base.maxPages
+    ? Math.max(pages, base.poolPages)
+    : pages
+  return makeModelSpec({ ...base, maxPages: pages, poolPages })
 }
 
 /**

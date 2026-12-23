@@ -222,6 +222,19 @@ export interface ModelSpecBase {
    * a third of it for no user benefit if squeezed into 1 GiB (see PHI3).
    */
   maxPages: number
+  /**
+   * Physical page-columns allocated in every attention layer's KV buffer —
+   * the capacity of the shared pool, independent of the per-sequence ceiling
+   * `maxPages`. Optional; defaults to `maxPages` (no sharing). Must be an
+   * integer >= maxPages. Phase 3 of docs/PAGING_PLAN.md raises this so
+   * several sequences can share page-columns without raising maxContext; the
+   * engine's own table stays identity until the allocator is wired in.
+   *
+   * MLA cannot use it: its cache is flat-indexed by position with no page
+   * table (PAGING_PLAN Phase 4), so an MLA spec must leave poolPages ===
+   * maxPages.
+   */
+  poolPages?: number
   maxSeq: number     // model's trained context length
   ropeTheta: number
   /** llama3 frequency remapping (Llama-3.1/3.2). Absent = plain RoPE. */
@@ -387,12 +400,15 @@ export interface ModelSpec extends ModelSpecBase {
   headPageStride: number // pageSize * headDim (f16 per head per page)
   kvPageStride: number   // kvHeads * pageSize * headDim * 2 (f16 per page, K+V)
   vPageOffset: number    // kvHeads * pageSize * headDim (V region start in a page)
-  maxContext: number     // maxPages * pageSize (hard KV ceiling in tokens)
+  maxContext: number     // maxPages * pageSize (per-sequence KV ceiling in tokens)
+  /** Physical page-columns in every attention layer's KV buffer (>= maxPages).
+   *  `maxContext` is the sequence ceiling; this is the pool capacity. */
+  poolPages: number
   /** f16 KV bytes ONE context position costs, summed over every attention
    *  layer: 2 (K+V) × kvHeads × headDim × 2 B × attnLayers. This is what sets
-   *  the VRAM price of maxPages, and it differs by ~12× across our specs
+   *  the VRAM price of poolPages, and it differs by ~12× across our specs
    *  (Qwen3.5 keeps KV on 8 of 32 layers, Phi-3 on all 32 with MHA), so a
-   *  shared page budget is never the right answer. `maxContext ×
+   *  shared page budget is never the right answer. `poolPages × pageSize ×
    *  kvBytesPerToken` is the total KV allocation (halved by ?kv8=1). */
   kvBytesPerToken: number
   // ── MLA derivations (0 for every non-MLA spec, so consumers can branch on
@@ -566,6 +582,17 @@ export function makeModelSpec(base: ModelSpecBase): ModelSpec {
   // the default 1 and build a 64-entry yarn table for a 128-wide rotation.
   const attnLayerCount = layerKinds.filter((k) => k === 'attn').length
   const M = base.mla
+  // Physical pool capacity. Kept separate from maxPages/maxContext from here
+  // on: maxPages still bounds ONE sequence's logical pages; poolPages bounds
+  // the buffers and the page table. Identity by default.
+  const poolPages = base.poolPages ?? base.maxPages
+  if (!Number.isInteger(poolPages) || poolPages < base.maxPages) {
+    throw new Error(`${base.id}: poolPages ${poolPages} must be an integer >= maxPages ${base.maxPages}`)
+  }
+  if (M && poolPages !== base.maxPages) {
+    throw new Error(`${base.id}: MLA caches are flat-indexed by position and have no page table `
+      + `(PAGING_PLAN Phase 4) — poolPages ${poolPages} must equal maxPages ${base.maxPages}`)
+  }
   if (M) {
     // headDim IS vHeadDim. o_proj contracts over heads*vHeadDim, and the engine
     // derives its packed-row count from qDim = heads*headDim — so a spec that
@@ -624,6 +651,7 @@ export function makeModelSpec(base: ModelSpecBase): ModelSpec {
     kvPageStride: 2 * base.kvHeads * base.pageSize * base.headDim,
     vPageOffset: base.kvHeads * base.pageSize * base.headDim,
     maxContext: base.maxPages * base.pageSize,
+    poolPages,
     // MLA caches one latent + one shared key per token, NOT K and V per head.
     // Left unbranched this over-reports ~7x, which decides maxPages, the
     // "fits in your GPU" copy, and the context-overflow message.

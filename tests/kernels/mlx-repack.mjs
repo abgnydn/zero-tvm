@@ -400,7 +400,7 @@ if (!existsSync(CKPT)) {
     tally(planGlobal(S))
     // KV lives only on attention layers; the GDN recurrent state only on the rest.
     const attnLayers = S.layerKinds.filter((k) => k === 'attn').length
-    const kv = attnLayers * S.maxPages * S.kvPageStride * 2
+    const kv = attnLayers * S.poolPages * S.kvPageStride * 2
     const gdnState = (S.layers - attnLayers) * S.gdnVHeads * S.gdnStatePerHead * 4
     const GB = (n) => (n / 1e9).toFixed(2)
     const LIMIT = 134217728   // WebGPU's default maxStorageBufferBindingSize

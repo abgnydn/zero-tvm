@@ -475,6 +475,6 @@ export function allocateLayerWeights(device: GPUDevice, spec: ModelSpec = PHI3):
     ffnScales: createBuf(device, 2 * S.ffn * S.dScales * f16, storage()),
     ffnDownWeights: createBuf(device, S.d * (S.ffn / 8) * 4, storage()),
     ffnDownScales: createBuf(device, S.d * (S.ffn / 32) * f16, storage()),
-    kvPages: createBuf(device, S.maxPages * S.kvPageStride * f16, storage()),
+    kvPages: createBuf(device, S.poolPages * S.kvPageStride * f16, storage()),
   }
 }
