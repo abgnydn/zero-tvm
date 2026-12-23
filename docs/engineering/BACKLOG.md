@@ -856,3 +856,29 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
   attach (refused); MLA; 32-lane/matrix variants; `poolPages > maxPages`
   pressure; §3.5 eviction + §3.6 decoy; entry cold/storage ownership move on
   in-place extension deferred to the live-entry/eviction slice.
+
+## ZTVM-027 — PAGING_PLAN Phase 3.5: resident entry registry + eviction policy
+
+- **Priority**: P1 (inference-first paging plan; eviction is what makes a
+  multi-entry resident pool safe at capacity).
+- **Affected modules**: `src/zero-tvm/resident-entry-pool.ts` (new),
+  `src/zero-tvm/page-column-pool.ts` (`setReclaimer`),
+  `tests/unit/resident-entry-pool.test.ts`, docs.
+- **Status**: `done` for the policy + allocator layer (2026-12-23; E-028).
+  `ResidentEntryPool` registers entries, tracks last-attach ticks, truncates
+  tail-first into page-aligned prefixes (floor 4), reclaims up to `needed`
+  columns on demand with cost-aware victim order (fewest reclaimable tail
+  pages, last-attach LRU tie-break); never frees external-live-ref or pinned
+  columns (stops, no holes). `PageColumnPool.alloc()` calls the installed
+  reclaimer only after free + cold are exhausted and returns null if it cannot
+  free anything.
+- **Verification commands**: `npm run typecheck`, `npm run test:unit`
+  (1627/1627; 10 new eviction tests), `npm run build`,
+  `node --experimental-strip-types scripts/paging-test.mjs llama32`,
+  `node --experimental-strip-types scripts/attach-test.mjs llama32`.
+- **Mutations**: M5 plain LRU victim order red (1 failed — large-entry test);
+  M6 floor off-by-one red (3 failed); restored green.
+- **Remaining uncertainty / UNRUN**: engine-level registry + attach-by-id is
+  not wired (no engine path registers entries / triggers eviction yet);
+  cross-entry shared columns refused at registration; §3.6 decoy; prior
+  checkpoint/hybrid/MLA/subgroup-matrix UNRUN set unchanged.

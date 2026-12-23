@@ -458,6 +458,62 @@ Reject the alternative (truncate to a page boundary, re-prefill the ≤15-token 
 Truncate entries from the tail in last-attach LRU order; an entry truncated to its first k pages is still a valid entry for a `16k`-token prefix. Never punch a hole: a global page-granular LRU across entries evicts column 600 of a 1250-column entry and leaves something that costs full memory and serves 600 tokens. Plain entry-level LRU is also wrong on its own — a three-column system-prompt entry is touched every turn and a 1250-column conversation prefix is not, so unbiased LRU evicts precisely the expensive thing the pool exists for. Floor: never evict an entry below a few pages.
 *Verify:* fill to capacity, attach a live sequence, demand more columns than exist — the live sequence's columns are never reclaimed, `alloc()` returns null rather than throwing, and every surviving entry's column list is a contiguous prefix `0..k`, never a hole. A second test asserts a large entry survives repeated touches of a small one.
 
+> **RESULT, 2026-12-23 — eviction policy layer landed (E-028; ZTVM-027).**
+> New `src/zero-tvm/resident-entry-pool.ts`: `ResidentEntryPool({pool,
+> pageSize, floorPages?})` (default floor `RESIDENT_ENTRY_FLOOR_PAGES = 4`)
+> registers resident entries (adopting their existing entry-owned pooled
+> references; rejects malformed shapes, free/cold columns, duplicates and
+> columns already owned by another entry), tracks last-attach ticks (`touch`),
+> and reclaims by tail-first truncation: `reclaim(needed)` frees at most
+> `needed` columns, one logical page per step; `truncate(id, keepPages)` is
+> the explicit form (refuses below the floor). Every truncation drops a
+> suffix only — `ids` is cut to `keptPages * pageSize`, the column list is
+> the original prefix, and if the tail column has an external reference
+> (`liveRefCount > 1`, i.e. a live attached sequence) or is pinned, the drop
+> STOPS rather than skipping the page (no holes). Freeing is
+> `pool.release(entryRef)` (pooled -> COLD) then `pool.evict(col)` -> FREE.
+> `PageColumnPool` gains `setReclaimer(fn)`: `alloc()` calls it only after
+> free and cold are exhausted, retries once when it freed columns, and
+> returns null (never throws) otherwise. `ResidentEntryPool` installs
+> `reclaim(1)` as the pool's reclaimer.
+> *Policy vs the plan text:* the plan asks for "last-attach LRU order" and in
+> the same paragraph rejects plain entry-level LRU (a hot 3-column system
+> prompt vs a cold 1250-column conversation prefix). Victim order is therefore
+> cost-aware: fewest reclaimable tail pages (`pages - floorPages`) first, then
+> last-attach LRU, then id; within the victim strictly tail-first. Small
+> cheap entries are trimmed before an expensive prefix is touched, and the
+> floor keeps every entry a valid prefix.
+> *Verified headlessly (`tests/unit/resident-entry-pool.test.ts`, 10 tests;
+> units 1627/1627, typecheck 0, build 0):* registration adopts refs 1 /
+> pooled; truncation 85 tokens (5 full + 5-slot tail, 6 pages) -> 80 (tail
+> page dropped, column freed) -> 32 after reclaim(3) with floor 2, ids exact
+> prefixes and columns `original.slice(0, k)`; floor holds (`reclaim(10)`
+> returns 2, entry stops at 4 pages, `reclaim(1)` returns 0); pinned tail
+> skipped; live-attach case: entry 85 tokens / 6 pages, a `SequencePageTable`
+> attaches 5 full pages + private COW tail col 6 on a cap-10 pool, allocating
+> and holding yields free cols 7,8,9 then the entry's unshared tail col 5
+> (entry ids 85 -> 80), after which `alloc()` returns null with the live
+> sequence's table `[0..4, 6]` intact at refs 2 and counts
+> `{free:0,cold:0,referenced:10}`; large/small policy: pool cap 40, large 24
+> pages, small 12, floor 4 — six touch+demand cycles drain the small entry
+> 12 -> 6 pages (cols 35..30 allocated) while the large entry is untouched
+> (its `lastUsed` is older than the touched small entry, so plain LRU would
+> have picked it), two more cycles put small at the floor (4 pages), the next
+> demand truncates large 24 -> 23 only, both prefixes contiguous; equal-size
+> tie-break picks the LRU entry; reclaimer hook fires only on exhaustion,
+> retries once when it freed a column, prefers cold columns and returns null
+> on 0.
+> *Mutations (restored green):* M5 plain last-attach LRU victim order -> the
+> large-entry test fails (1 failed | 9 passed); M6 floor off-by-one
+> (`reclaimable <= 0` -> `< 0`) -> 3 tests fail (truncation/floor/large).
+> *Regression:* `paging-test.mjs llama32` PASS; `attach-test.mjs llama32`
+> PASS (allocator refactor did not change engine behavior).
+> *Scope / UNRUN:* this is the policy + allocator layer: no engine entry
+> registry exists yet, so no shipped path registers entries or evicts during
+> attach (capture/attach entries remain caller-held; wiring a registry /
+> attach-by-id is the next step). Cross-entry shared columns are refused at
+> registration (dedupe is the chain-hash index's job); §3.6 decoy unbuilt.
+
 **3.6 — The decoy: the only test that asks the pool for a chain it must refuse.**
 Prime the pool with conversation D whose tokens match B's **except at a single position deep in the prefix** — token 900 of 1000. Then run B. Assert (i) B's logits equal a fresh full prefill of B bit-exactly, and (ii) B's logits **differ** from a run where the pool was deliberately allowed to serve D past the divergence. Assertion (ii) is what proves the test has teeth: one changed token at position 900 of 1000 produces a small nonzero logit delta, which is the realistic shape of the leak — not a garbage blowup. Run under the **shipped** variant set, not scalar.
 Plus an overlap test: two conversations sharing 56 full pages plus a partial — assert the shared columns are physically **aliased** (refcount 2, same index) and the partial is private to each.

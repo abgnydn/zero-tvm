@@ -630,7 +630,15 @@ and while attached any pass that would rewrite below the entry boundary throws
 (GDN blob), MLA and stage attach are refused. `pageColumnOrder`,
 `readPageTable`/`readPagePool` are seams (`paging-test.mjs`,
 `attach-test.mjs`), `kv-export-test.mjs --reverse` runs export/import on
-descending allocation. Eviction (§3.5) and the decoy (§3.6) are not wired yet.
+descending allocation. §3.5's eviction policy layer landed in
+`src/zero-tvm/resident-entry-pool.ts`: a registry over one pool with
+`register`/`touch`/`truncate`/`reclaim`, cost-aware victim order (fewest
+reclaimable tail pages first, then last-attach LRU), tail-first page drops, a
+floor (`RESIDENT_ENTRY_FLOOR_PAGES = 4`), and no reclaim of columns with an
+external live reference or pinned; `PageColumnPool.setReclaimer` lets
+exhausted `alloc()` ask it for one column and still return null otherwise
+(pinned by `tests/unit/resident-entry-pool.test.ts`). No engine path registers
+entries yet, and the decoy (§3.6) is not built.
 
 ```bash
 node scripts/paging-test.mjs llama32     # writers honour the table; --expect-fail for pre-§2.2 behaviour
