@@ -284,6 +284,139 @@ try{
     return { identity: await run('ascending'), reverse: await run('descending') }
   }
 
+  // ATTACH + tail-page COPY-ON-WRITE gate (docs/PAGING_PLAN.md §3.4;
+  // drives scripts/attach-test.mjs). One engine on a fresh KV allocation:
+  //   1. forwardLogits(entryIds) prefills the prefix; captureEntry() freezes
+  //      it as a resident entry (every page-column pooled + referenced once by
+  //      the entry) and leaves the engine empty;
+  //   2. for each continuation arm: attachEntry(entry) shares full pages by
+  //      reference and COWs the partial tail into a fresh column; the arm runs
+  //      reuseForwardLogits(entryIds + cont) (must start at entryIds.length);
+  //      detach() releases the sequence refs; a from-zero forwardLogits of the
+  //      same prompt is the control; then detach() empties the engine again;
+  //   3. a divergent prompt rewinding BELOW the attached boundary must throw
+  //      rather than overwrite shared slots, and the entry's bytes must stay
+  //      unchanged (COW); a chunked pipelined continuation (when `chunkCont` is
+  //      given and is long enough for the chunk path) must reproduce the fresh
+  //      from-zero tokens.
+  // Returns pool views, GPU table at attach, logits vectors, byte-diff counts
+  // and the guard result for the node side to assert.
+  window.__attachCheck = async (entryIds, arms, opts) => {
+    const o = opts || {}
+    const int8 = !!o.int8KV
+    const V = { ...SCALAR_VARIANTS, subgroups: true, matmul: 'tiled', ...(int8 ? { int8KV: true } : {}) }
+    const kv = int8 ? allocKVPagesInt8(dev, S) : allocKVPages(dev, S)
+    const kvp = int8 ? kv.pages : kv
+    const kvs = int8 ? kv.scales : null
+    const e = await buildDecodeEngine(dev, weights, kv, {
+      spec: S, variants: V, pageColumnOrder: o.order || 'ascending',
+    })
+    const pageBytes = int8 ? S.kvI8PageWords * 4 : S.kvPageStride * 2
+    const scalePageBytes = S.kvScalesPerPage * 2
+    const readPage = async (buf, col, bytes) => {
+      const stage = dev.createBuffer({ size: bytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+      try {
+        const enc = dev.createCommandEncoder()
+        enc.copyBufferToBuffer(buf, col * bytes, stage, 0, bytes)
+        dev.queue.submit([enc.finish()])
+        await stage.mapAsync(GPUMapMode.READ)
+        const out = new Uint8Array(stage.getMappedRange().slice(0))
+        stage.unmap()
+        return out
+      } finally { stage.destroy() }
+    }
+    const diffBytes = (a, b) => {
+      if (!a || !b || a.length !== b.length) return -1
+      let n = 0
+      for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) n++
+      return n
+    }
+    try {
+      const L = entryIds.length
+      const pageSize = S.pageSize
+      const pages = Math.ceil(L / pageSize)
+      const full = Math.floor(L / pageSize)
+      const hasTail = L % pageSize !== 0
+      await e.forwardLogits(entryIds)
+      const afterPrefill = e.readPagePool()
+      const entry = e.captureEntry()
+      const captured = e.readPagePool()
+      const entryTail = hasTail ? entry.columns[full] : null
+      const baseTail = hasTail ? await readPage(kvp[0], entryTail, pageBytes) : null
+      const baseTailScales = hasTail && kvs ? await readPage(kvs[0], entryTail, scalePageBytes) : null
+      const baseFull0 = await readPage(kvp[0], entry.columns[0], pageBytes)
+      const armOut = []
+      for (const cont of arms) {
+        const prompt = [...entry.ids, ...cont]
+        e.attachEntry(entry)
+        const attached = e.readPagePool()
+        const tableAttached = Array.from(await e.readPageTable()).slice(0, pages)
+        const reused = await e.reuseForwardLogits(prompt)
+        const mappedAfterReuse = e.readPagePool()
+        const tailAfter = hasTail ? await readPage(kvp[0], entryTail, pageBytes) : null
+        const tailScalesAfter = hasTail && kvs ? await readPage(kvs[0], entryTail, scalePageBytes) : null
+        const full0After = await readPage(kvp[0], entry.columns[0], pageBytes)
+        await e.detach()
+        const detached = e.readPagePool()
+        const fresh = await e.forwardLogits(prompt)
+        await e.detach()
+        const clean = e.readPagePool()
+        armOut.push({
+          promptLen: prompt.length,
+          startPos: reused.startPos,
+          reusedLogits: Array.from(reused.logits),
+          freshLogits: Array.from(fresh),
+          attached, mappedAfterReuse, detached, clean, tableAttached,
+          tailBytesChanged: hasTail ? diffBytes(baseTail, tailAfter) : 0,
+          tailScaleBytesChanged: hasTail && kvs ? diffBytes(baseTailScales, tailScalesAfter) : 0,
+          full0BytesChanged: diffBytes(baseFull0, full0After),
+        })
+      }
+      e.attachEntry(entry)
+      const divAt = L > 1 ? L - 1 : 0
+      const divergent = entry.ids.slice()
+      divergent[divAt] = (divergent[divAt] + 1) % 997
+      let guard = { threw: false, message: '', doubleAttach: '', captureAttached: '', tailBytesChanged: 0 }
+      try {
+        await e.reuseForwardLogits(divergent)
+      } catch (err) {
+        guard.threw = true
+        guard.message = String(err && err.message || err)
+      }
+      try { e.attachEntry(entry) } catch (err) { guard.doubleAttach = String(err && err.message || err) }
+      try { e.captureEntry() } catch (err) { guard.captureAttached = String(err && err.message || err) }
+      const tailAfterGuard = hasTail ? await readPage(kvp[0], entryTail, pageBytes) : null
+      guard.tailBytesChanged = hasTail ? diffBytes(baseTail, tailAfterGuard) : 0
+      await e.detach()
+      const chunk = o.chunkCont ? await (async () => {
+        const prompt = [...entry.ids, ...o.chunkCont]
+        e.attachEntry(entry)
+        const attachedTokens = []
+        await e.generatePipelined(prompt, o.chunkGen ?? 4, (t) => attachedTokens.push(t), () => false)
+        const prefill = e.getLastPrefill()
+        const chunkPool = e.readPagePool()
+        await e.detach()
+        const freshTokens = []
+        await e.generatePipelined(prompt, o.chunkGen ?? 4, (t) => freshTokens.push(t), () => false)
+        await e.detach()
+        return {
+          promptLen: prompt.length, attachedTokens, freshTokens,
+          reused: prefill ? prefill.reused : null, chunks: prefill ? prefill.chunks : null, chunkPool,
+        }
+      })() : null
+      return {
+        spec: { id: S.id, pageSize, poolPages: S.poolPages },
+        kvPageBytes: pageBytes,
+        entry: { tokens: entry.ids.length, pages, full, hasTail, columns: [...entry.columns], tailColumn: entryTail },
+        afterPrefill, captured, arms: armOut, guard, chunk,
+      }
+    } finally {
+      e.destroy()
+      if (Array.isArray(kv)) for (const b of kv) b.destroy()
+      else { for (const b of kv.pages) b.destroy(); for (const b of kv.scales) b.destroy() }
+    }
+  }
+
   // Prefix-reuse assertion on the pool-allocated page table (§3.3): prefill
   // the prompt so it is fully absorbed, then debugCompareReuse runs the
   // reused-tail pass against a fresh full prefill — both must be bit-identical.

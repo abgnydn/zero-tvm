@@ -44,6 +44,19 @@ export interface PageAssignment {
 
 const NONE: readonly PageAssignment[] = Object.freeze([])
 
+/**
+ * A frozen resident KV prefix (docs/PAGING_PLAN.md §3.4): the token ids it
+ * encodes and one physical page-column per logical page, in logical order
+ * (ceil(ids.length / pageSize) columns). While the entry is alive the pool
+ * holds one live reference on every column on the entry's behalf and marks
+ * them `pooled`, so dropping a sequence's reference hands the column back to
+ * the entry (referenced) instead of to `free`.
+ */
+export interface ResidentEntry {
+  readonly ids: readonly number[]
+  readonly columns: readonly number[]
+}
+
 export class SequencePageTable {
   readonly pageSize: number
   private readonly pool: PageColumnPool
@@ -177,6 +190,90 @@ export class SequencePageTable {
       }
       this.columns.push(pageVals[p])
     }
+  }
+
+  /**
+   * ATTACH (§3.4): map a resident entry's FULL logical pages to its existing
+   * columns instead of allocating new ones. The table must be empty.
+   *
+   * `fullColumns` become logical pages 0..n-1; each takes one additional live
+   * reference (`pool.retain`) and is mapped at the same index. With
+   * `tailSource !== null` one fresh column is allocated for the entry's
+   * partial tail page `n` — the CALLER copies the tail bytes from `tailSource`
+   * into it before the next forward — and mapped there. `tailSource` is
+   * validated but NOT referenced: the entry keeps its own tail column
+   * untouched, which is the copy-on-write half of §3.4. Pass `null` for a
+   * page-aligned entry (no tail page, no copy).
+   *
+   * Atomic: refuses without mutating the table or leaking references when the
+   * table is not empty, a column is out of range / free / duplicated, or the
+   * tail allocation finds no free or cold column. Returns every assignment
+   * this call created (shared full pages in order, the fresh tail last).
+   */
+  attachPrefix(fullColumns: readonly number[], tailSource: number | null): readonly PageAssignment[] {
+    if (this.columns.length !== 0) {
+      throw new Error(
+        `attachPrefix: the sequence already maps ${this.columns.length} page(s) — attach on an empty table`,
+      )
+    }
+    for (let i = 0; i < fullColumns.length; i++) {
+      const c = fullColumns[i]
+      if (!Number.isInteger(c) || c < 0 || c >= this.pool.capacity) {
+        throw new RangeError(`attachPrefix: column ${c} outside 0..${this.pool.capacity - 1}`)
+      }
+      if (fullColumns.indexOf(c, i + 1) !== -1) {
+        throw new Error(`attachPrefix: column ${c} appears more than once`)
+      }
+      if (this.pool.stateOf(c) === 'free') {
+        throw new Error(`attachPrefix: column ${c} is free — nothing owns it to share`)
+      }
+    }
+    if (tailSource !== null) {
+      if (!Number.isInteger(tailSource) || tailSource < 0 || tailSource >= this.pool.capacity) {
+        throw new RangeError(`attachPrefix: tail source column ${tailSource} outside 0..${this.pool.capacity - 1}`)
+      }
+      if (fullColumns.includes(tailSource)) {
+        throw new Error(`attachPrefix: tail source column ${tailSource} is also a shared full page`)
+      }
+      if (this.pool.stateOf(tailSource) === 'free') {
+        throw new Error(`attachPrefix: tail source column ${tailSource} is free — cannot copy from an unowned column`)
+      }
+    }
+    // Validation done: retain the shared pages, then allocate the COW tail.
+    // Exhaustion undoes the retains so a failed attach leaves no references.
+    for (const c of fullColumns) this.pool.retain(c)
+    let tailColumn: number | null = null
+    if (tailSource !== null) {
+      tailColumn = this.pool.alloc()
+      if (tailColumn === null) {
+        for (const c of fullColumns) this.pool.release(c)
+        throw new Error(
+          `attachPrefix: pool exhausted allocating the tail copy ` +
+          `(capacity ${this.pool.capacity}, ${JSON.stringify(this.pool.counts())})`,
+        )
+      }
+    }
+    const added: PageAssignment[] = []
+    for (let p = 0; p < fullColumns.length; p++) {
+      this.columns.push(fullColumns[p])
+      added.push({ page: p, column: fullColumns[p] })
+    }
+    if (tailColumn !== null) {
+      added.push({ page: this.columns.length, column: tailColumn })
+      this.columns.push(tailColumn)
+    }
+    return added
+  }
+
+  /**
+   * Drop every logical-page mapping and return the columns in logical-page
+   * order. The sequence's live reference on each is NOT released here: the
+   * caller drops it — synchronously only when another owner (a captured
+   * entry) keeps the column alive, otherwise through DeferredReleases once
+   * GPU work that may still read it has completed (§3.3/§3.4).
+   */
+  dropMappings(): number[] {
+    return this.columns.splice(0, this.columns.length)
   }
 }
 

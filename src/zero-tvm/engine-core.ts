@@ -27,7 +27,9 @@ import { SCALAR_VARIANTS, resolveVariantPipelines, resolveMatmulForSpec, type Va
 import { AbsorbedRecord } from './absorbed-record.js'
 import { GdnRewindRing } from './gdn-rewind.js'
 import { PageColumnPool } from './page-column-pool.js'
-import { SequencePageTable, type PageAssignment } from './sequence-page-table.js'
+import {
+  DeferredReleases, SequencePageTable, type PageAssignment, type ResidentEntry,
+} from './sequence-page-table.js'
 import {
   browserTuneStore, deviceFingerprint, resolveTunedGemm, timeClosures, TUNE_MS,
 } from './gemm-tune.js'
@@ -460,6 +462,24 @@ export interface BatchedBenchResult {
   gbPerSecBatched: number
 }
 
+/**
+ * View of the resident page-column pool for the §3.4 attach gates (TEST SEAM
+ * via DecodeEngine.readPagePool): counters, per-column ownership and the
+ * current sequence's logical-page mapping.
+ */
+export interface PagePoolView {
+  counts: { free: number; cold: number; referenced: number }
+  /** Live reference count per pool column (index = physical column). */
+  refs: number[]
+  /** Whether an entry owns the column (`pooled`), index = physical column. */
+  pooled: boolean[]
+  state: Array<'free' | 'cold' | 'referenced'>
+  /** This sequence's mapped logical pages, in order. */
+  mapped: Array<{ page: number; column: number }>
+  /** Columns released through DeferredReleases still awaiting completion. */
+  pendingReleases: number
+}
+
 export interface DecodeEngine {
   /**
    * Change sampling without rebuilding the engine. `null` (or temperature <= 0)
@@ -490,6 +510,41 @@ export interface DecodeEngine {
    *  CALLER guarantees fingerprint equality (kv-pool.ts); these bytes carry
    *  no self-identification. */
   importKV(snap: { tokens: number; ids: number[]; layers: ArrayBuffer[]; scales?: ArrayBuffer[]; gdn: ArrayBuffer[] }): boolean
+  /**
+   * PAGING_PLAN §3.4 — freeze the valid absorbed prefix as a RESIDENT ENTRY:
+   * the entry takes one live reference on every mapped page-column and marks
+   * them pooled, then this sequence's references are dropped, leaving the
+   * engine empty. Refused for MLA, pipeline stages, hybrids (the GDN state
+   * blob is not attached yet) and an attached sequence.
+   */
+  captureEntry(): ResidentEntry
+  /**
+   * PAGING_PLAN §3.4 — attach a resident entry to an EMPTY sequence: full
+   * pages are shared by reference (no copy), a non-page-aligned entry's tail
+   * page is copied ON WRITE into one fresh column per KV buffer (and int8
+   * scales), and the adopted page-table entries are published before the next
+   * submit. Refused for MLA, stages, hybrids, a non-empty sequence and an
+   * already-attached sequence. While attached, a forward pass that would
+   * rewrite a position below the entry boundary throws — call detach() first.
+   */
+  attachEntry(entry: ResidentEntry): void
+  /**
+   * PAGING_PLAN §3.4 — release this sequence's page-column references and
+   * clear its cache mapping. Shared pages return to their entry; private
+   * pages are freed only after GPU work that may still read them completes
+   * (routed through DeferredReleases and an awaited queue completion).
+   */
+  detach(): Promise<void>
+  /**
+   * The reused-prefix half of debugCompareReuse as a standalone read: prefill
+   * only from computeReuseStart(promptIds) and return the final-position
+   * logits. Used by the §3.4 attach gate (no fresh pass, so it never rewrites
+   * a shared prefix).
+   */
+  reuseForwardLogits(promptIds: number[]): Promise<{ startPos: number; logits: Float32Array }>
+  /** TEST SEAM (§3.4) — pool counters, per-column refs/pooled/state and the
+   *  current logical-page mapping. Null for MLA (no page table). */
+  readPagePool(): PagePoolView | null
   /**
    * Per-token NLL over a sequence — the perplexity primitive. `nll[p]` is
    * `-log P(ids[p+1] | ids[0..p])`, so the result has `ids.length - 1` entries.
@@ -884,9 +939,23 @@ export async function buildDecodeEngine(
       'silently ignoring it.',
     )
   }
-  const pageTable: SequencePageTable | null = S.mla
-    ? null
-    : new SequencePageTable(new PageColumnPool(S.poolPages, pageColumnOrder), S.pageSize)
+  const columnPool = S.mla ? null : new PageColumnPool(S.poolPages, pageColumnOrder)
+  const pageTable: SequencePageTable | null = columnPool
+    ? new SequencePageTable(columnPool, S.pageSize)
+    : null
+  // Every column release (§3.4 attach/detach) is gated on GPU completion
+  // through DeferredReleases; submitEncoder() below is the single submit
+  // choke point that numbers them.
+  const deferred = columnPool ? new DeferredReleases(columnPool) : null
+  /**
+   * Single choke point for every GPU submit in this engine so DeferredReleases
+   * can count the submits whose in-flight work may still read a released
+   * page-column. Every queue.submit goes through here.
+   */
+  function submitEncoder(enc: GPUCommandEncoder): void {
+    device.queue.submit([enc.finish()])
+    deferred?.noteSubmit()
+  }
   // Hybrid specs (Qwen3.5): layerKinds mixes 'gdn' and 'attn' layers. GDN
   // layers run the GatedDeltaNet chain; attention layers run the unfused
   // gated-attention chain (c_attn → split → qk_norm → rope → append →
@@ -1862,6 +1931,32 @@ export async function buildDecodeEngine(
   }
 
   /**
+   * Scratch page for the §3.4 COW copy: WebGPU forbids `copyBufferToBuffer`
+   * with source and destination in the SAME buffer, so the tail page is copied
+   * source-column → scratch → fresh-column (copy commands execute in order).
+   * One page, allocated lazily on the first attach, tracked by the engine.
+   */
+  let cowScratch: GPUBuffer | null = null
+
+  /**
+   * PAGING_PLAN §3.4 attach guard. While `attachedFloor > 0`, tokens
+   * 0..attachedFloor-1 are backed by page-columns shared with a resident entry
+   * (and possibly other sequences). A forward pass that rewrites a position
+   * below that floor would overwrite the entry's cache and every sequence
+   * attached to it — fluent wrong output, not an error — so writeStepState /
+   * chunkPrefill.record refuse and name detach(). Cleared by detach().
+   */
+  let attachedFloor = 0
+  function guardSharedPrefix(position: number, what: string): void {
+    if (attachedFloor > 0 && position < attachedFloor) {
+      throw new Error(
+        `${what}: position ${position} would rewrite tokens 0..${attachedFloor - 1} shared ` +
+        `with a resident entry (PAGING_PLAN §3.4) — call detach() before branching below token ${attachedFloor}`,
+      )
+    }
+  }
+
+  /**
    * TEST SEAM. Overwrite the page table with an arbitrary permutation.
    *
    * Both the attention readers and every KV cache writer resolve pages through
@@ -1907,7 +2002,7 @@ export async function buildDecodeEngine(
     try {
       const enc = device.createCommandEncoder()
       enc.copyBufferToBuffer(B.pageValues, 0, rb, 0, size)
-      device.queue.submit([enc.finish()])
+      submitEncoder(enc)
       await rb.mapAsync(GPUMapMode.READ)
       const out = new Int32Array(rb.getMappedRange().slice(0))
       rb.unmap()
@@ -2680,7 +2775,7 @@ export async function buildDecodeEngine(
       recordOptimisticRange(enc, position, from)
       recordEpilogue(enc)
       tail(enc)
-      device.queue.submit([enc.finish()])
+      submitEncoder(enc)
 
       // The wave: every staged copy from `from` on, one await.
       const layers: number[] = []
@@ -2919,7 +3014,7 @@ export async function buildDecodeEngine(
       moeIdCursor = (moeIdCursor + 1) % moeIdRing.length
       enc.copyBufferToBuffer(B.moeIds!, 0, staging, 0, MOE_ID_BYTES)
       if (ahead >= 0) enc.copyBufferToBuffer(specIds!, 0, staging, MOE_ID_BYTES, SPEC_ID_BYTES)
-      device.queue.submit([enc.finish()])
+      submitEncoder(enc)
 
       await staging.mapAsync(GPUMapMode.READ)
       // slice() before unmap — the mapped range dies with it.
@@ -3005,6 +3100,7 @@ export async function buildDecodeEngine(
    * even while previous submits are still in flight.
    */
   function writeStepState(inputId: number | null, position: number): void {
+    guardSharedPrefix(position, 'writeStepState')
     const nnzPages = Math.floor(position / S.pageSize) + 1
     // Map the page holding this position BEFORE the submit that reads it. On
     // a monotonic first pass this allocates a column exactly at page
@@ -3107,7 +3203,7 @@ export async function buildDecodeEngine(
     const last = L1 === S.layers
     if (last) enc.copyBufferToBuffer(B.tokenOut, 0, readBuf, 0, 4)
     else enc.copyBufferToBuffer(B.residual, 0, residualReadBuf!, 0, S.d * 2)
-    device.queue.submit([enc.finish()])
+    submitEncoder(enc)
     gdnStatePos = position + 1
 
     if (last) {
@@ -3146,7 +3242,7 @@ export async function buildDecodeEngine(
     const enc = pooling ? await recordForwardPooled(position) : recordWholeForward(position)
     // Fold the argmax readback into the same command encoder → one submit per token.
     enc.copyBufferToBuffer(B.tokenOut, 0, readBuf, 0, 4)
-    device.queue.submit([enc.finish()])
+    submitEncoder(enc)
     gdnStatePos = position + 1
     absorbed.note(position, tokenId)
 
@@ -3166,7 +3262,7 @@ export async function buildDecodeEngine(
   async function readLastToken(): Promise<number> {
     const enc = device.createCommandEncoder()
     enc.copyBufferToBuffer(B.tokenOut, 0, readBuf, 0, 4)
-    device.queue.submit([enc.finish()])
+    submitEncoder(enc)
     await readBuf.mapAsync(GPUMapMode.READ)
     const result = new DataView(readBuf.getMappedRange()).getInt32(0, true)
     readBuf.unmap()
@@ -3193,7 +3289,7 @@ export async function buildDecodeEngine(
     }
     const enc = device.createCommandEncoder()
     enc.copyBufferToBuffer(B.logits, 0, logitsReadBuf, 0, S.vocab * 4)
-    device.queue.submit([enc.finish()])
+    submitEncoder(enc)
 
     await logitsReadBuf.mapAsync(GPUMapMode.READ)
     const out = new Float32Array(logitsReadBuf.getMappedRange().slice(0))
@@ -3399,7 +3495,7 @@ export async function buildDecodeEngine(
     }
     const enc = device.createCommandEncoder()
     enc.copyBufferToBuffer(B.hidden1, 0, hiddenReadBuf, 0, S.d * 2)
-    device.queue.submit([enc.finish()])
+    submitEncoder(enc)
 
     await hiddenReadBuf.mapAsync(GPUMapMode.READ)
     const half = new Uint16Array(hiddenReadBuf.getMappedRange().slice(0))
@@ -3490,7 +3586,7 @@ export async function buildDecodeEngine(
             enc.copyBufferToBuffer(src, (p - lo) * rowBytes, readBuf2, (base + i) * rowBytes, rowBytes)
             any = true
           })
-          if (any) device.queue.submit([enc.finish()])
+          if (any) submitEncoder(enc)
         }
         let pos = startPos
         if (chunkPrefill) {
@@ -3630,7 +3726,7 @@ export async function buildDecodeEngine(
             slot++
           }
         })
-        device.queue.submit([enc.finish()])
+        submitEncoder(enc)
       }
 
       await readBuf2.mapAsync(GPUMapMode.READ)
@@ -3722,7 +3818,7 @@ export async function buildDecodeEngine(
             enc.copyBufferToBuffer(src, (row - lo) * rowBytes, readBuf2, (slotIdx + i) * rowBytes, rowBytes)
             any = true
           })
-          if (any) device.queue.submit([enc.finish()])
+          if (any) submitEncoder(enc)
         }
         if (chunkPrefill) {
           while (pos < ids.length) {
@@ -3800,7 +3896,7 @@ export async function buildDecodeEngine(
     if (!moeTraceBuf || !moeTraceRead) return null
     const enc = device.createCommandEncoder()
     enc.copyBufferToBuffer(moeTraceBuf, 0, moeTraceRead, 0, moeTraceRead.size)
-    device.queue.submit([enc.finish()])
+    submitEncoder(enc)
     await moeTraceRead.mapAsync(GPUMapMode.READ)
     const out = new Uint32Array(moeTraceRead.getMappedRange().slice(0))
     moeTraceRead.unmap()
@@ -3875,7 +3971,7 @@ export async function buildDecodeEngine(
         const staging = device.createBuffer({ size: n, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
         const enc = device.createCommandEncoder()
         enc.copyBufferToBuffer(src, off, staging, 0, n)
-        device.queue.submit([enc.finish()])
+        submitEncoder(enc)
         await staging.mapAsync(GPUMapMode.READ)
         out.set(new Uint8Array(staging.getMappedRange()), off)
         staging.unmap()
@@ -3900,7 +3996,7 @@ export async function buildDecodeEngine(
           for (let i = 0; i < count; i++) {
             enc.copyBufferToBuffer(src, cols[p0 + i] * rowBytes, staging, i * rowBytes, rowBytes)
           }
-          device.queue.submit([enc.finish()])
+          submitEncoder(enc)
           await staging.mapAsync(GPUMapMode.READ)
           out.set(new Uint8Array(staging.getMappedRange()), p0 * rowBytes)
           staging.unmap()
@@ -3936,6 +4032,9 @@ export async function buildDecodeEngine(
     tokens: number; ids: number[]; layers: ArrayBuffer[]; scales?: ArrayBuffer[]; gdn: ArrayBuffer[]
   }): boolean {
     if (partial || MLA) return false
+    // An attached sequence holds shared pages in its table; scattering a
+    // snapshot over them would rewrite the resident entry's cache.
+    if (attachedFloor > 0) return false
     if (snap.layers.length !== kvPages.length) return false
     // An int8 engine needs one scales buffer per layer. A snapshot without them
     // is an f16 entry, which the fingerprint should already have excluded —
@@ -4000,12 +4099,224 @@ export async function buildDecodeEngine(
   }
 
   function resetKVTracking(): void {
+    if (attachedFloor > 0) {
+      throw new Error(
+        `resetKVTracking: this sequence is attached to a resident entry (${attachedFloor} tokens) — call detach() first`,
+      )
+    }
     // Drop the absorbed-token record so the next generatePipelined performs a
     // full prefill (the KV pages themselves need no clearing — stale slots
     // are overwritten in order, and a from-0 prefill re-zeroes GDN state).
     // Blocking-path callers additionally track their own prefix length and
     // pass startPos to generate().
     absorbed.clear()
+  }
+
+  // ============================================================
+  // Resident entry attach + tail-page copy-on-write (PAGING_PLAN §3.4)
+  // ============================================================
+
+  /**
+   * PAGING_PLAN §3.4 — freeze the absorbed prefix as a RESIDENT ENTRY.
+   *
+   * Each mapped column becomes pooled entry-owned: the entry takes one extra
+   * live reference and marks it `pooled`, then this sequence's references are
+   * dropped synchronously (safe: the entry keeps every column referenced, so
+   * none can be handed out). The engine is left with an empty sequence —
+   * ready to attach that entry, or another.
+   *
+   * Refused for MLA (no table), pipeline stages (like exportKV), hybrids (the
+   * GDN recurrent-state blob attach does not restore yet) and an attached
+   * sequence.
+   */
+  function captureEntry(): ResidentEntry {
+    if (!pageTable || !columnPool) {
+      throw new Error('captureEntry: MLA addresses its KV cache flat — no resident page table until Phase 4')
+    }
+    if (partial) {
+      throw new Error('captureEntry: a pipeline stage does not hold the whole cache — exportKV refuses stages for the same reason')
+    }
+    if (hybrid) {
+      throw new Error(
+        'captureEntry: a hybrid entry carries a GDN recurrent-state blob; attach does not restore it yet — ' +
+        'pooling a hybrid prefix without its recurrence would serve fluent wrong output',
+      )
+    }
+    if (attachedFloor > 0) {
+      throw new Error(`captureEntry: this sequence is attached to a resident entry (${attachedFloor} tokens) — detach() first`)
+    }
+    if (!absorbed.isValid || absorbed.length === 0) {
+      throw new Error('captureEntry: no valid absorbed prefix to capture (empty, or the last readback failed)')
+    }
+    const tokens = absorbed.length
+    const pages = Math.ceil(tokens / S.pageSize)
+    if (pageTable.pageCount !== pages) {
+      throw new Error(
+        `captureEntry: absorbed ${tokens} tokens need ${pages} page(s) but the sequence table maps ` +
+        `${pageTable.pageCount} — a prefix with stray mapped pages cannot be captured whole`,
+      )
+    }
+    const ids = [...absorbed.ids]
+    const columns = pageTable.columnsSnapshot()
+    for (const c of columns) {
+      columnPool.markPooled(c)
+      columnPool.retain(c)
+    }
+    for (const c of pageTable.dropMappings()) columnPool.release(c)
+    absorbed.clear()
+    return { ids, columns }
+  }
+
+  /**
+   * PAGING_PLAN §3.4 — attach a resident entry to an EMPTY sequence.
+   *
+   * Full logical pages 0..full-1 are SHARED: the sequence takes one live
+   * reference on the entry's existing columns (no copy, no byte transfer).
+   * When the entry length is not page-aligned its partial tail page is copied
+   * ON WRITE into one freshly allocated column — every KV layer buffer (and
+   * int8 scales buffer) copied through one scratch page in ONE encoder, no
+   * kernel, no readback — so continuations write private slots while the
+   * entry's tail stays intact for the next attacher. Adopted page-table
+   * entries are published before the next submit (one 4-byte write per
+   * logical page).
+   *
+   * The absorbed record is set to the entry's ids so reuse starts at the
+   * entry boundary; `attachedFloor` makes any pass that would rewind BELOW
+   * that boundary throw instead of rewriting shared pages.
+   */
+  function attachEntry(entry: ResidentEntry): void {
+    if (!pageTable || !columnPool) {
+      throw new Error('attachEntry: MLA addresses its KV cache flat — no resident page table until Phase 4')
+    }
+    if (partial) throw new Error('attachEntry: a pipeline stage cannot share a resident prefix')
+    if (hybrid) {
+      throw new Error(
+        'attachEntry: a hybrid (GDN) entry needs its recurrent-state blob restored with the KV pages, which is not built yet — ' +
+        'refusing rather than attaching a prefix under a stale recurrence',
+      )
+    }
+    if (attachedFloor > 0) {
+      throw new Error(`attachEntry: this sequence is already attached (${attachedFloor} tokens) — detach() first`)
+    }
+    if (!absorbed.isValid) throw new Error('attachEntry: absorbed record is invalid — resetKVTracking() first')
+    if (absorbed.length !== 0 || pageTable.pageCount !== 0) {
+      throw new Error(
+        `attachEntry: the engine already holds a sequence (${absorbed.length} absorbed token(s), ` +
+        `${pageTable.pageCount} mapped page(s)) — detach() or captureEntry() before attaching an entry`,
+      )
+    }
+    const ids = entry.ids
+    if (!Array.isArray(ids) || ids.length === 0) {
+      throw new Error('attachEntry: entry.ids must be a non-empty token list')
+    }
+    if (ids.length >= MAX_CONTEXT) {
+      throw new RangeError(
+        `attachEntry: entry of ${ids.length} tokens leaves no room under the ${MAX_CONTEXT}-token context to continue`,
+      )
+    }
+    for (const id of ids) {
+      if (!Number.isInteger(id) || id < 0) {
+        throw new RangeError(`attachEntry: token id ${id} is not a non-negative integer`)
+      }
+    }
+    const tokens = ids.length
+    const full = Math.floor(tokens / S.pageSize)
+    const hasTail = tokens % S.pageSize !== 0
+    const pages = full + (hasTail ? 1 : 0)
+    if (!Array.isArray(entry.columns) || entry.columns.length !== pages) {
+      throw new Error(
+        `attachEntry: entry of ${tokens} tokens needs ${pages} page-column(s), got ${entry.columns?.length ?? 0}`,
+      )
+    }
+    const tailSource = hasTail ? entry.columns[full] : null
+    const added = pageTable.attachPrefix(entry.columns.slice(0, full), tailSource)
+    if (hasTail && tailSource !== null) {
+      const newTail = added[added.length - 1].column
+      const pageBytes = int8Mode ? S.kvI8PageWords * 4 : S.kvPageStride * 2
+      const scalePageBytes = S.kvScalesPerPage * 2
+      const need = Math.max(pageBytes, int8Mode ? scalePageBytes : 0)
+      if (cowScratch === null) {
+        cowScratch = track(device.createBuffer({
+          size: need,
+          usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
+          label: 'kvPageCowScratch',
+        }))
+      }
+      const enc = device.createCommandEncoder()
+      const cow = (buf: GPUBuffer, srcOff: number, dstOff: number, bytes: number): void => {
+        enc.copyBufferToBuffer(buf, srcOff, cowScratch!, 0, bytes)
+        enc.copyBufferToBuffer(cowScratch!, 0, buf, dstOff, bytes)
+      }
+      for (const buf of kvPages) cow(buf, tailSource * pageBytes, newTail * pageBytes, pageBytes)
+      if (int8Mode) {
+        for (const buf of kvScales!) cow(buf, tailSource * scalePageBytes, newTail * scalePageBytes, scalePageBytes)
+      }
+      submitEncoder(enc)
+    }
+    writePageAssignments(added)
+    absorbed.setFrom(ids)
+    attachedFloor = tokens
+  }
+
+  /**
+   * PAGING_PLAN §3.4 — release this sequence's page-column references and
+   * empty its cache mapping. Shared pages drop back to the resident entry's
+   * reference; private pages (the COW'd tail, extension pages) lose their
+   * last reference, so the free is routed through DeferredReleases and only
+   * released once GPU completion is observed: generatePipelined keeps
+   * PIPELINE_DEPTH steps in flight and its finally drains readbacks, not GPU
+   * work.
+   */
+  async function detach(): Promise<void> {
+    if (!pageTable || !deferred) {
+      throw new Error('detach: MLA has no resident page table; it addresses the KV cache flat')
+    }
+    const cols = pageTable.dropMappings()
+    attachedFloor = 0
+    absorbed.clear()
+    gdnStatePos = 0
+    gdnRewind.invalidate()
+    if (cols.length === 0) return
+    const issued = deferred.issuedSubmits
+    deferred.release(cols)
+    await device.queue.onSubmittedWorkDone()
+    deferred.noteCompleted(issued)
+  }
+
+  /**
+   * The reused-prefix half of debugCompareReuse as a standalone read: prefill
+   * only from `computeReuseStart(promptIds)` and return the final-position
+   * logits. Used by the §3.4 attach gate — no fresh pass here, since a
+   * from-zero replay would rewrite the shared prefix the entry still owns
+   * (and the floor guard refuses that anyway while attached).
+   */
+  async function reuseForwardLogits(promptIds: number[]): Promise<{ startPos: number; logits: Float32Array }> {
+    if (partial) throw new Error('reuseForwardLogits: this engine is one pipeline stage')
+    if (INT8) throw new Error(`this engine is 8-bit (${S.id}): reuseForwardLogits has no int8 LM head`)
+    if (promptIds.length < 2) throw new Error('reuseForwardLogits: prompt too short')
+    const startPos = absorbed.computeReuseStart(promptIds)
+    for (let i = startPos; i < promptIds.length - 1; i++) {
+      await decodeToken(promptIds[i], i)
+    }
+    const logits = await readLogits(promptIds[promptIds.length - 1], promptIds.length - 1)
+    return { startPos, logits }
+  }
+
+  /** TEST SEAM (§3.4) — pool counters, per-column ownership and the current
+   *  sequence's mapping; null for MLA (no resident pool). */
+  function readPagePool(): PagePoolView | null {
+    if (!pageTable || !columnPool || !deferred) return null
+    const refs: number[] = []
+    const pooled: boolean[] = []
+    const state: Array<'free' | 'cold' | 'referenced'> = []
+    for (let c = 0; c < columnPool.capacity; c++) {
+      refs.push(columnPool.liveRefCount(c))
+      pooled.push(columnPool.isPooled(c))
+      state.push(columnPool.stateOf(c))
+    }
+    const mapped: Array<{ page: number; column: number }> = []
+    for (let p = 0; p < pageTable.pageCount; p++) mapped.push({ page: p, column: pageTable.columnOf(p) })
+    return { counts: columnPool.counts(), refs, pooled, state, mapped, pendingReleases: deferred.pendingCount }
   }
 
   // ============================================================
@@ -4248,7 +4559,7 @@ export async function buildDecodeEngine(
               const enc = device.createCommandEncoder()
               const [gx, gy] = probeGrid[name](m)
               dispatch(enc, probePipes[name]!, group, gx, gy, 1, 'cTuneGemm')
-              device.queue.submit([enc.finish()])
+              submitEncoder(enc)
             }
           }
           const tuned = await resolveTunedGemm({
@@ -4564,6 +4875,9 @@ export async function buildDecodeEngine(
     async function record(promptIds: number[], start: number, seqLen: number, packed?: PackedChunk): Promise<void> {
       const n = seqLen
       if (packed && !packedOK) throw new Error('chunk prefill: packed mode is not available on this engine (int8 KV, MoE or pooled)')
+      // A packed chunk writes no cache page, so only a writing chunk can
+      // rewrite slots below an attached boundary.
+      if (!packed) guardSharedPrefix(start, 'chunk prefill')
       if (packed) {
         // A packed chunk writes no cache page. It reads the cached prefix
         // [0, stateLen) through the table, so those pages must already be
@@ -4654,7 +4968,7 @@ export async function buildDecodeEngine(
        *  slot ids, exactly the contract the serial decode path established. */
       const pooledCut = async (L: number): Promise<void> => {
         enc.copyBufferToBuffer(CM!.moeIds, 0, CM!.idsRead!, 0, n * S.moeSlots * 4)
-        device.queue.submit([enc.finish()])
+        submitEncoder(enc)
         await CM!.idsRead!.mapAsync(GPUMapMode.READ)
         const raw = new Uint32Array(CM!.idsRead!.getMappedRange().slice(0, n * S.moeSlots * 4))
         CM!.idsRead!.unmap()
@@ -4755,7 +5069,7 @@ export async function buildDecodeEngine(
         }
         dispatch(enc, P.addNorm, blk.addNorm2, n, 1, 1, 'cAddNorm2')
       }
-      device.queue.submit([enc.finish()])
+      submitEncoder(enc)
       // A packed chunk wrote no KV slot and moved no recurrent state: the
       // absorbed record still describes the cache exactly, so it is untouched.
       if (packed) return
@@ -4873,7 +5187,7 @@ export async function buildDecodeEngine(
       const slot = readRing[readCursor]
       readCursor = (readCursor + 1) % readRing.length
       enc.copyBufferToBuffer(B.tokenOut, 0, slot, 0, 4)
-      device.queue.submit([enc.finish()])
+      submitEncoder(enc)
       gdnStatePos = position + 1
       if (writeInputId !== null) absorbed.note(position, writeInputId)
       return slot.mapAsync(GPUMapMode.READ).then(() => {
@@ -4883,7 +5197,7 @@ export async function buildDecodeEngine(
       })
     }
 
-    device.queue.submit([enc.finish()])
+    submitEncoder(enc)
     gdnStatePos = position + 1
     if (writeInputId !== null) absorbed.note(position, writeInputId)
     return null
@@ -4948,7 +5262,7 @@ export async function buildDecodeEngine(
       const enc = await recordForwardPooled(position)
       enc.copyBufferToBuffer(B.tokenOut, 0, B.inputIds, 0, 4)
       if (slot) enc.copyBufferToBuffer(B.tokenOut, 0, slot, 0, 4)
-      device.queue.submit([enc.finish()])
+      submitEncoder(enc)
       gdnStatePos = position + 1
       if (writeInputId !== null) absorbed.note(position, writeInputId)
     })
@@ -5334,7 +5648,7 @@ export async function buildDecodeEngine(
       const usedSlots = profile.nextSlot
       enc.resolveQuerySet(querySet, 0, usedSlots, resolveBuf, 0)
       enc.copyBufferToBuffer(resolveBuf, 0, profReadBuf, 0, usedSlots * 8)
-      device.queue.submit([enc.finish()])
+      submitEncoder(enc)
 
       await profReadBuf.mapAsync(GPUMapMode.READ)
       const raw = new BigInt64Array(profReadBuf.getMappedRange().slice(0))
@@ -5471,7 +5785,7 @@ export async function buildDecodeEngine(
         p2.setPipeline(tiledPipeline); p2.setBindGroup(0, tiledBG)
         p2.dispatchWorkgroups(tiledWGs); p2.end()
       }
-      device.queue.submit([enc.finish()])
+      submitEncoder(enc)
       await device.queue.onSubmittedWorkDone()
     }
 
@@ -5483,7 +5797,7 @@ export async function buildDecodeEngine(
         pass.setPipeline(batchedPipeline); pass.setBindGroup(0, batchedBG)
         pass.dispatchWorkgroups(batchedWGs); pass.end()
       }
-      device.queue.submit([enc.finish()])
+      submitEncoder(enc)
       await device.queue.onSubmittedWorkDone()
     }
     const msBatched = performance.now() - tB0
@@ -5496,7 +5810,7 @@ export async function buildDecodeEngine(
         pass.setPipeline(tiledPipeline); pass.setBindGroup(0, cycled[i % cycled.length])
         pass.dispatchWorkgroups(tiledWGs); pass.end()
       }
-      device.queue.submit([enc.finish()])
+      submitEncoder(enc)
       await device.queue.onSubmittedWorkDone()
     }
     const msTiledTotal = performance.now() - tT0
@@ -5554,7 +5868,7 @@ export async function buildDecodeEngine(
       pass.setPipeline(batchedPipeline); pass.setBindGroup(0, batchedBG)
       pass.dispatchWorkgroups(batchedWGs); pass.end()
       enc.copyBufferToBuffer(outBuf, 0, sampleReadBuf, 0, 64)
-      device.queue.submit([enc.finish()])
+      submitEncoder(enc)
     }
     await sampleReadBuf.mapAsync(GPUMapMode.READ)
     const sample = new Uint16Array(sampleReadBuf.getMappedRange().slice(0))
@@ -5654,6 +5968,11 @@ export async function buildDecodeEngine(
     setSampling: guard('setSampling', setSampling),
     exportKV: guard('exportKV', exportKV),
     importKV: guard('importKV', importKV),
+    captureEntry: guard('captureEntry', captureEntry),
+    attachEntry: guard('attachEntry', attachEntry),
+    detach: guard('detach', detach),
+    reuseForwardLogits: guard('reuseForwardLogits', reuseForwardLogits),
+    readPagePool: guard('readPagePool', readPagePool),
     setPageTable: guard('setPageTable', setPageTable),
     readPageTable: guard('readPageTable', readPageTable),
     resetKVTracking: guard('resetKVTracking', resetKVTracking),

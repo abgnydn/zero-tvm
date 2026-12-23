@@ -12,6 +12,14 @@
  * through those submits is observed. Removing the generation check (releasing
  * immediately) breaks the integration test at the end: the second sequence
  * would be handed a column the first sequence's in-flight submit still reads.
+ *
+ * §3.4 attach: `attachPrefix` maps a resident entry's full pages through
+ * `pool.retain` (one additional reference each) and allocates ONE private
+ * column for its partial tail page — the copy-on-write destination the engine
+ * copies the entry's tail bytes into. The entry's tail column is never
+ * retained or referenced by the attaching sequence, so the entry's bytes stay
+ * intact for the next attacher; `dropMappings` hands the sequence's columns
+ * back to the caller to release.
  */
 
 import { describe, expect, it } from 'vitest'
@@ -258,5 +266,131 @@ describe('DeferredReleases (ordering rule)', () => {
     expect(q.noteCompleted(2)).toBe(2)
     expect(b.ensurePages(1)).toEqual([{ page: 0, column: 1 }]) // LIFO free stack: 1 was released last
     expect(pool.counts()).toEqual({ free: 1, cold: 0, referenced: 1 })
+  })
+})
+
+describe('SequencePageTable.attachPrefix + dropMappings (PAGING_PLAN §3.4)', () => {
+  /** Simulate captureEntry: the entry takes one extra pooled live reference on
+   *  every mapped column, then this sequence's references are dropped. */
+  const freeze = (pool: PageColumnPool, seq: SequencePageTable): number[] => {
+    const cols = seq.columnsSnapshot()
+    for (const c of cols) {
+      pool.markPooled(c)
+      pool.retain(c)
+    }
+    for (const c of seq.dropMappings()) pool.release(c)
+    return cols
+  }
+
+  it('shares full pages by reference and allocates a private COW tail', () => {
+    const pool = new PageColumnPool(8)
+    const e = new SequencePageTable(pool, PAGE)
+    e.ensurePages(4) // 3 full pages + 1 partial tail
+    const cols = freeze(pool, e)
+    expect(cols).toEqual([0, 1, 2, 3])
+    expect(pool.counts()).toEqual({ free: 4, cold: 0, referenced: 4 })
+    expect(pool.liveRefCount(3)).toBe(1)
+    expect(pool.isPooled(3)).toBe(true)
+
+    const d = new SequencePageTable(pool, PAGE)
+    const added = d.attachPrefix([0, 1, 2], 3)
+    expect(added).toEqual([
+      { page: 0, column: 0 },
+      { page: 1, column: 1 },
+      { page: 2, column: 2 },
+      { page: 3, column: 4 },
+    ])
+    expect(d.columnsSnapshot()).toEqual([0, 1, 2, 4])
+    // Shared full pages hold two references: the entry and the attaching sequence.
+    expect(pool.liveRefCount(0)).toBe(2)
+    expect(pool.liveRefCount(1)).toBe(2)
+    expect(pool.liveRefCount(2)).toBe(2)
+    // The entry's tail column is untouched and referenced only by the entry.
+    expect(pool.liveRefCount(3)).toBe(1)
+    expect(pool.isPooled(3)).toBe(true)
+    // The COW destination is a fresh, sequence-owned column.
+    expect(pool.liveRefCount(4)).toBe(1)
+    expect(pool.isPooled(4)).toBe(false)
+    expect(pool.stateOf(4)).toBe('referenced')
+    expect(pool.counts()).toEqual({ free: 3, cold: 0, referenced: 5 })
+
+    // Dropping the sequence's references returns shared pages to the entry
+    // and frees the private tail.
+    for (const c of d.dropMappings()) pool.release(c)
+    expect(d.pageCount).toBe(0)
+    expect(pool.liveRefCount(0)).toBe(1)
+    expect(pool.liveRefCount(3)).toBe(1)
+    expect(pool.stateOf(4)).toBe('free')
+    expect(pool.counts()).toEqual({ free: 4, cold: 0, referenced: 4 })
+  })
+
+  it('shares every page by reference and allocates nothing for a page-aligned entry', () => {
+    const pool = new PageColumnPool(6)
+    const e = new SequencePageTable(pool, PAGE)
+    e.ensurePages(2)
+    const cols = freeze(pool, e)
+    const d = new SequencePageTable(pool, PAGE)
+    expect(d.attachPrefix(cols, null)).toEqual([
+      { page: 0, column: 0 },
+      { page: 1, column: 1 },
+    ])
+    expect(pool.liveRefCount(0)).toBe(2)
+    expect(pool.liveRefCount(1)).toBe(2)
+    expect(pool.counts()).toEqual({ free: 4, cold: 0, referenced: 2 })
+  })
+
+  it('refuses a non-empty table, bad/duplicate/free columns and free tail sources without touching refs', () => {
+    const pool = new PageColumnPool(6)
+    const e = new SequencePageTable(pool, PAGE)
+    e.ensurePages(3)
+    freeze(pool, e) // entry owns [0,1,2]; 3,4,5 free
+
+    const busy = new SequencePageTable(pool, PAGE)
+    busy.ensurePages(1) // takes column 3
+    expect(() => busy.attachPrefix([0], null)).toThrow(/empty table/)
+    expect(pool.liveRefCount(0)).toBe(1)
+
+    const d = new SequencePageTable(pool, PAGE)
+    expect(() => d.attachPrefix([0, 0], null)).toThrow(/more than once/)
+    expect(() => d.attachPrefix([0, 6], null)).toThrow(RangeError)
+    expect(() => d.attachPrefix([0, 1.5], null)).toThrow(RangeError)
+    expect(() => d.attachPrefix([4], null)).toThrow(/free/)
+    expect(() => d.attachPrefix([0], 0)).toThrow(/also a shared full page/)
+    expect(() => d.attachPrefix([0], 5)).toThrow(/free/)
+    expect(() => d.attachPrefix([0], 7)).toThrow(RangeError)
+    expect(d.pageCount).toBe(0)
+    expect(pool.liveRefCount(0)).toBe(1)
+    expect(pool.liveRefCount(1)).toBe(1)
+    expect(pool.isPooled(4)).toBe(false)
+  })
+
+  it('rolls back retained references when the COW tail allocation exhausts the pool', () => {
+    const pool = new PageColumnPool(2)
+    const e = new SequencePageTable(pool, PAGE)
+    e.ensurePages(2) // cols 0,1 — pool now full
+    freeze(pool, e)  // entry owns both, one reference each
+
+    const d = new SequencePageTable(pool, PAGE)
+    // Sharing page 0 retains it, then the tail alloc finds nothing free/cold.
+    expect(() => d.attachPrefix([0], 1)).toThrow(/pool exhausted/)
+    expect(d.pageCount).toBe(0)
+    expect(pool.liveRefCount(0)).toBe(1) // retained reference rolled back
+    expect(pool.liveRefCount(1)).toBe(1) // tail source untouched
+    expect(pool.counts()).toEqual({ free: 0, cold: 0, referenced: 2 })
+  })
+
+  it('dropMappings empties the table and later allocations use fresh columns', () => {
+    const pool = new PageColumnPool(4)
+    const t = new SequencePageTable(pool, PAGE)
+    t.ensurePages(2)
+    expect(t.dropMappings()).toEqual([0, 1])
+    expect(t.pageCount).toBe(0)
+    expect(() => t.columnOf(0)).toThrow(/not mapped/)
+    // Dropped columns are still referenced until released; new pages take the
+    // next free columns.
+    expect(t.ensurePages(2)).toEqual([
+      { page: 0, column: 2 },
+      { page: 1, column: 3 },
+    ])
   })
 })
