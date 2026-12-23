@@ -1117,7 +1117,10 @@ exercise a distinct free fallback model (ZTVM-009).
   responsive-layout e2e asserts visible nav text centres within 1px on mobile
   viewports.
 - **Verification**: typecheck 0; responsive-layout 8/8 PASS; mutation back to
-  `display:inline` → 1 failed | 7 passed; restored byte-identical. Build to be
-  re-run with the §3.7 push. Recorded E-031.
-- **Note**: existing phones holding the old CSS need one reload; future CSS
-  deploys revalidate automatically.
+  `display:inline` → 1 failed | 7 passed; restored byte-identical. Deployed
+  `c3bc5da`; post-deploy live check: index links
+  `/landing.css?v=20261223`, Swarm/Docs text both y=21.656, revision matches;
+  `_headers` max-age=0 honored on pages.dev but custom domain keeps zone 4h
+  Browser Cache TTL, so bump `?v=` when landing.css changes. Recorded E-031.
+- **Note**: existing phones holding the old CSS need one reload; the new `?v`
+  URL bypasses their cached `/landing.css`.

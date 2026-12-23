@@ -984,9 +984,12 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
   value header on phone viewports (390×844 top 75px, 360×740 top 75px,
   landscape headline top 63px); stale unhashed `/landing.css` (max-age 14400)
   explained the phone miss. `_headers` now revalidates unhashed root assets
-  and HTML links `/landing.css?v=20261223`. Nav alignment fixed: swarm.css
+  (honored on `*.pages.dev`; the custom domain rewrites CSS to the zone 4h
+  Browser Cache TTL, so `?v=20261223` in HTML is the actual cache-buster and
+  must be bumped when landing.css changes). Nav alignment fixed: swarm.css
   mobile rule uses `inline-flex; align-items:center`, restoring the touch
-  rule's centring (Swarm y=12 → aligned with Docs at y≈21.7).
+  rule's centring (Swarm y=12 → aligned with Docs; live post-deploy both
+  y=21.656).
 - **Verification commands**: `npm run typecheck`,
   `node node_modules/vitest/vitest.mjs run tests/e2e/responsive-layout.test.ts`,
   live headless phone probe against `https://zerotvm.com/`.

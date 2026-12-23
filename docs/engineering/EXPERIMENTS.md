@@ -1414,7 +1414,10 @@ Red→green evidence for the audit-driven fixes:
   root assets (`/landing.css`, `/swarm.css`, `/chat-ui.css`, `/tokens.css`,
   `/fonts.css`, `/weights-cache-sw.js`); hashed `/assets/*` stays immutable.
   `index.html` and `share.html` link `/landing.css?v=20261223` to bust copies
-  cached before the header rule.
+  cached before the header rule. Post-deploy check: `*.pages.dev` honors
+  `max-age=0`, but the `zerotvm.com` custom domain rewrites CSS to the zone
+  Browser Cache TTL (4h) — so the `?v=` query is the actual custom-domain
+  cache-buster and must be bumped whenever `landing.css` changes.
 - **Finding 2 (Swarm/Docs misalignment)**: reproduced on the live phone nav.
   Both labels are visible under 720px (swarm.css keeps Swarm while landing.css
   hides Models/Proof), but swarm.css's mobile rule overrode `display` to
@@ -1427,4 +1430,7 @@ Red→green evidence for the audit-driven fixes:
 - **Verified**: typecheck 0; `vitest run tests/e2e/responsive-layout.test.ts`
   8/8 PASS after fix; teething mutation (rule back to `display:inline`) fails
   the phone assertion (1 failed | 7 passed) and restored byte-identical.
-  Deployed phone fix pending this push; live stale-cache users need one reload.
+  Post-deploy live check (revision `c3bc5da`): index links
+  `/landing.css?v=20261223`, Swarm and Docs text both at y=21.656 (aligned);
+  `pages.dev` serves max-age=0, custom domain 14400 via zone Browser Cache
+  TTL. Phones holding pre-fix CSS need one reload.

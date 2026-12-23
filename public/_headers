@@ -7,10 +7,12 @@
 /assets/*
   Cache-Control: public, max-age=31536000, immutable
 
-# Unhashed public assets are referenced by plain filename, so a deploy can
-# leave a browser holding yesterday's stylesheet (14,400s default) beside
-# fresh HTML — the landing value header shipped into exactly that window.
-# Revalidate them every load; the hashed /assets/* rule above stays immutable.
+# Unhashed root assets are referenced by plain filename. Cloudflare Pages
+# serves max-age=0 for these on *.pages.dev, but the zerotvm.com custom domain
+# rewrites CSS to the zone Browser Cache TTL (4 hours). index.html/share.html
+# therefore carry ?v=YYYYMMDD on landing.css — bump it whenever landing.css
+# changes, since that query is what actually busts the custom-domain cache.
+# Hashed /assets/* above stays immutable and needs no bump.
 /landing.css
   Cache-Control: public, max-age=0, must-revalidate
 /swarm.css

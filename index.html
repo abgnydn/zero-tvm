@@ -32,8 +32,10 @@
        entrance (landing-chat.ts), so this page renders bubbles and the
        composer too. Before landing.css, which carries the panel chrome. -->
   <link rel="stylesheet" href="/chat-ui.css">
-  <!-- ?v busts copies cached before public/_headers made unhashed files
-       revalidate every load; keep the header rule as the long-term guard. -->
+  <!-- ?v busts cached copies: the zerotvm.com custom domain rewrites
+       /landing.css to the zone's 4h Browser Cache TTL (pages.dev honors the
+       max-age=0 rule in public/_headers). Bump this date whenever
+       landing.css changes. -->
   <link rel="stylesheet" href="/landing.css?v=20261223">
   <!-- swarm.css: the NO-JS fallback section only. The swarm is a mode of the
        character-select scene now (landing.css carries it); this dresses the
