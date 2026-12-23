@@ -1431,6 +1431,143 @@ async function testAttentionPrefillSeg(device) {
   }
 }
 
+// ── attention_prefill_seg — multi-page shuffled prefix ───────────────────────
+// The 3+4 test above uses a 5-slot prefix on ONE identity page, so a packed
+// kernel that ignored or mis-mapped page_table_values past page 0 would still
+// pass. Real Kev states are hundreds of tokens long (many pages) and can arrive
+// physically shuffled, and the branch slots after a non-multiple-of-PAGE_SIZE
+// prefix sit inside the partial last page: a kernel that reads past state_len
+// would silently pull them in. This runs a (64*PS + 5)-slot prefix through a
+// shuffled logical→physical page map with four branches packed in one chunk and
+// compares every output row bit-exact against branch-by-branch
+// attention_prefill over the same shuffled table, plus two negative controls.
+async function testAttentionPrefillSegPaged(device) {
+  const r = rng(59)
+  const PS = Q.pageSize
+  const S_LEN = 64 * PS + 5                  // 64 full pages + 5 slots of a 65th
+  const LENS = [3, 4, 2, 5]
+  const SEQ = LENS.reduce((a, b) => a + b, 0)
+  const NUM_PAGES = Math.ceil(S_LEN / PS)
+  if ((S_LEN % PS) + Math.max(...LENS) > PS) {
+    throw new Error('fixture: branch crosses into an extra page')
+  }
+  const kBits = () => f32ToF16Bits(r() * 2 - 1)
+
+  // Deterministic shuffled logical→physical map for the prefix pages.
+  const order = arr(NUM_PAGES, (_, i) => i)
+  for (let i = NUM_PAGES - 1; i > 0; i--) {
+    const j = Math.floor(r() * (i + 1))
+    const tmp = order[i]; order[i] = order[j]; order[j] = tmp
+  }
+  if (order.every((p, i) => p === i)) { const tmp = order[0]; order[0] = order[1]; order[1] = tmp }
+
+  // Prefix K/V written through the shuffled map.
+  const prefixPages = new Uint16Array(NUM_PAGES * Q.kvPageStride)
+  for (let ls = 0; ls < S_LEN; ls++) {
+    const phys = order[(ls / PS) | 0]
+    const slot = ls % PS
+    for (let h = 0; h < Q.kvHeads; h++) {
+      for (let dd = 0; dd < Q.headDim; dd++) {
+        const kOff = phys * Q.kvPageStride + h * Q.headPageStride + slot * Q.headDim + dd
+        prefixPages[kOff] = kBits()
+        prefixPages[kOff + Q.vPageOffset] = kBits()
+      }
+    }
+  }
+
+  // Chunk K/V (token-major [kv_head][head_dim]) and Q; segments per branch.
+  const kChunk = new Uint16Array(SEQ * Q.kvDim)
+  const vChunk = new Uint16Array(SEQ * Q.kvDim)
+  for (let i = 0; i < kChunk.length; i++) { kChunk[i] = kBits(); vChunk[i] = kBits() }
+  const qAll = new Uint16Array(SEQ * Q.qDim)
+  for (let i = 0; i < qAll.length; i++) qAll[i] = kBits()
+  const seg = new Int32Array(SEQ)
+  {
+    let off = 0
+    for (let b = 0; b < LENS.length; b++) {
+      for (let t = 0; t < LENS[b]; t++) seg[off + t] = b
+      off += LENS[b]
+    }
+  }
+  const scale = 1 / Math.sqrt(Q.headDim)
+
+  const pageValsShuffled = buffer(device, new Int32Array(order), BU.STORAGE | BU.COPY_DST)
+  const pageValsIdentity = buffer(device, Int32Array.from({ length: NUM_PAGES }, (_, i) => i), BU.STORAGE | BU.COPY_DST)
+
+  // Prefix physical pages + this branch's K/V appended at logical slots
+  // [S_LEN, S_LEN + len), i.e. the free tail of the partial last page.
+  const withBranch = (b) => {
+    const p = prefixPages.slice()
+    let off = 0
+    for (let i = 0; i < b; i++) off += LENS[i]
+    for (let h = 0; h < Q.kvHeads; h++) {
+      for (let t = 0; t < LENS[b]; t++) {
+        const ls = S_LEN + t
+        const phys = order[(ls / PS) | 0]
+        const slot = ls % PS
+        for (let dd = 0; dd < Q.headDim; dd++) {
+          const kOff = phys * Q.kvPageStride + h * Q.headPageStride + slot * Q.headDim + dd
+          p[kOff] = kChunk[(off + t) * Q.kvDim + h * Q.headDim + dd]
+          p[kOff + Q.vPageOffset] = vChunk[(off + t) * Q.kvDim + h * Q.headDim + dd]
+        }
+      }
+    }
+    return p
+  }
+
+  // Reference, branch by branch: ordinary causal attention_prefill over the
+  // shuffled table with the branch appended after the prefix.
+  const prefillAttn = pipelineFor(device, wgsl('attention_prefill.wgsl'), 'attention_prefill')
+  const ref = new Uint16Array(SEQ * Q.qDim)
+  {
+    let off = 0
+    for (let b = 0; b < LENS.length; b++) {
+      const pages = buffer(device, withBranch(b), BU.STORAGE | BU.COPY_DST)
+      const qB = buffer(device, qAll.slice(off * Q.qDim, (off + LENS[b]) * Q.qDim), BU.STORAGE | BU.COPY_DST)
+      const out = device.createBuffer({ size: LENS[b] * Q.qDim * 2, usage: BU.STORAGE | BU.COPY_SRC | BU.COPY_DST })
+      device.queue.writeBuffer(out, 0, new Uint16Array(LENS[b] * Q.qDim))
+      const pod = podBuffer(device, [{ i32: LENS[b] }, { i32: S_LEN + 1 }, { f32: scale }])
+      const bytes = await runCompute(device, prefillAttn, [qB, pageValsShuffled, pages, out, pod], [LENS[b], Q.heads], 3, LENS[b] * Q.qDim * 2)
+      ref.set(new Uint16Array(bytes), off * Q.qDim)
+      off += LENS[b]
+    }
+  }
+
+  // Packed: prefix pages on the shuffled table, branch K/V ONLY in the chunk
+  // buffers, with the last branch's K/V left stale in the page tail past
+  // state_len (the kernel must never read them).
+  const segAttn = pipelineFor(device, wgsl('attention_prefill_seg.wgsl'), 'attention_prefill_seg')
+  const pagesStale = buffer(device, withBranch(LENS.length - 1), BU.STORAGE | BU.COPY_DST)
+  const qBatch = buffer(device, qAll, BU.STORAGE | BU.COPY_DST)
+  const kBuf = buffer(device, kChunk, BU.STORAGE | BU.COPY_DST)
+  const vBuf = buffer(device, vChunk, BU.STORAGE | BU.COPY_DST)
+  const segBuf = buffer(device, seg, BU.STORAGE | BU.COPY_DST)
+  const outBatch = device.createBuffer({ size: SEQ * Q.qDim * 2, usage: BU.STORAGE | BU.COPY_SRC | BU.COPY_DST })
+  device.queue.writeBuffer(outBatch, 0, new Uint16Array(SEQ * Q.qDim))
+  const pod = podBuffer(device, [{ i32: SEQ }, { i32: S_LEN }, { f32: scale }])
+  const got = new Uint16Array(await runCompute(device, segAttn, [qBatch, pageValsShuffled, pagesStale, kBuf, vBuf, segBuf, outBatch, pod], [SEQ, Q.heads], 6, SEQ * Q.qDim * 2))
+  let bad = 0
+  for (let i = 0; i < ref.length; i++) if (got[i] !== ref[i]) bad++
+
+  // Negative control 1: identity table on the same shuffled pages must differ
+  // (proves the prefix walks page_table_values beyond page 0).
+  const identityGot = new Uint16Array(await runCompute(device, segAttn, [qBatch, pageValsIdentity, pagesStale, kBuf, vBuf, segBuf, outBatch, pod], [SEQ, Q.heads], 6, SEQ * Q.qDim * 2))
+  let tableDiff = 0
+  for (let i = 0; i < ref.length; i++) if (identityGot[i] !== ref[i]) tableDiff++
+
+  // Negative control 2: one segment for every token must differ.
+  const segOne = buffer(device, new Int32Array(SEQ), BU.STORAGE | BU.COPY_DST)
+  const ctrl = new Uint16Array(await runCompute(device, segAttn, [qBatch, pageValsShuffled, pagesStale, kBuf, vBuf, segOne, outBatch, pod], [SEQ, Q.heads], 6, SEQ * Q.qDim * 2))
+  let ctrlDiff = 0
+  for (let i = 0; i < ref.length; i++) if (ctrl[i] !== ref[i]) ctrlDiff++
+
+  return {
+    name: `attention_prefill_seg paged ${S_LEN}`,
+    pass: bad === 0 && tableDiff > 0 && ctrlDiff > 0,
+    detail: `${bad} mismatches vs branch-by-branch attention_prefill over ${NUM_PAGES} shuffled pages (must be bit-exact); identity-table control differs in ${tableDiff} values (>0 required); one-segment control differs in ${ctrlDiff} values (>0 required)`,
+  }
+}
+
 // ── attention_prefill — chunk of 5 query tokens BIT-EXACT vs per-token decode ─
 async function testAttentionPrefill(device) {
   const r = rng(37)
@@ -1959,6 +2096,7 @@ const TESTS = [
   { label: 'attention_prefill', fn: testAttentionPrefill },
   { label: 'attention_prefill_paged', fn: testAttentionPrefillPaged },
   { label: 'attention_prefill_seg', fn: testAttentionPrefillSeg },
+  { label: 'attention_prefill_seg_paged', fn: testAttentionPrefillSegPaged },
   { label: 'silu_mul', fn: testSiluMul },
 ]
 

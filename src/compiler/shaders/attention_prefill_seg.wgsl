@@ -10,7 +10,13 @@
 // once for every question.
 //
 // What differs from attention_prefill.wgsl:
-//   - the prefix (the state) is read from the PAGED cache, slots [0, state_len)
+//   - the prefix (the state) is read from the PAGED cache, slots [0, state_len),
+//     each logical page resolved through page_table_values[page_idx] (the same
+//     buffer the decode path binds). PRECONDITION: the prefix starts at logical
+//     page 0 — there is no per-branch indptr, so a state window starting at a
+//     nonzero logical page is not expressible. Verified up to a
+//     (64*PAGE_SIZE+5)-slot prefix across 65 shuffled pages with four packed
+//     branches (tests/kernels/compile-qwen35.mjs, attention_prefill_seg_paged).
 //   - the chunk's own K/V are read from the chunk buffers rope.wgsl wrote —
 //     NOT from the pages. Branch tokens share positions (every branch starts
 //     at state_len), so the position-indexed page slots cannot hold more than
