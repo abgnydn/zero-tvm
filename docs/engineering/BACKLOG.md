@@ -587,3 +587,31 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
   it; no retry added); accepted race window between the final recheck and the
   wrangler upload; Pages serves canonical extensionless URLs and
   308-redirects `.html` links.
+
+## ZTVM-019 — Chunked-prefill attention scale + page-table verification
+
+- **Priority**: P1 (numerical-correctness verification gap named in CLAUDE.md)
+- **Evidence**: CLAUDE.md known gap (`attention_prefill` 5 tokens vs shipped
+  1024); `PAGING_PLAN.md` FALSE-1/FALSE-5 (one-page identity fixture;
+  prefix precondition undocumented in kernel header).
+- **Affected modules**: `tests/kernels/compile-qwen35.mjs`,
+  `src/compiler/shaders/attention_prefill.wgsl` and
+  `attention_prefill_int8.wgsl` (header comments only), docs.
+- **Acceptance criteria**: 1024-token prefill chunk over multi-page shuffled
+  table; bit-exact full-vs-split for every row; bit-exact sampled decode at
+  page boundaries and chunk edges; identity-table negative control differs;
+  passes under qwen35 and qwen38 specs; mutation proves the new test catches
+  an error the old 5-token tests miss.
+- **Verification commands**: `npm run test:kernels:qwen35`,
+  `npm run test:kernels:qwen38` (exit 1 expected locally: 4 sg32 tests UNRUN on
+  the 16-lane adapter; new tests PASS), `npm run typecheck`,
+  `npm run test:unit`, `npm run build`.
+- **Hardware requirements**: adapter with `shader-f16`; no weights needed;
+  matrix-unit arm still hardware-blocked.
+- **Status**: `done` (2026-12-23, commit `e72c517`; E-020). qwen35 26 passed /
+  0 failed / 4 unrun (44.12s); qwen38 26 / 0 / 4 (65.76s); mutation check
+  failed the new test with 45,027 sampled-decode mismatches while old tests
+  stayed green.
+- **Remaining uncertainty**: `attention_prefill_seg` still single-page
+  identity; matrix-unit E5 arm and 32-lane `_sg` tests UNRUN; `validate-model`
+  still ~20 tokens vs 32k; no real-weight/browser verification.

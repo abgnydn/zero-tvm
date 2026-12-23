@@ -659,3 +659,47 @@ Red→green evidence for the audit-driven fixes:
   short landscape heights below 375px are not in the matrix; share.html
   desktop mouse targets (nav, chat tool buttons) stay compact; deployment not
   run.
+
+## E-020 — attention_prefill scale + shuffled-page coverage (2026-12-23)
+
+- **Gap**: `attention_prefill` and `attention_prefill_int8` were each tested
+  only on 5 query tokens over one identity page (`NUM_PAGES = 1`), while the
+  engine dispatches 1024-token chunks over multi-page KV caches (CLAUDE.md
+  known gap; `PAGING_PLAN.md` FALSE-1/FALSE-5 flagged the untested
+  precondition). A kernel that ignored or mis-mapped `page_table_values` beyond
+  page 0 would pass every test.
+- **Change (`e72c517`; tests + shader header comments only, no shader logic)**:
+  - `tests/kernels/compile-qwen35.mjs`: new `attention_prefill_paged` and
+    `attention_prefill_int8_paged`. Each builds a 1024-token prefix + 1024-token
+    chunk (2048 positions = 128 pages at pageSize 16) through a deterministic
+    shuffled logical→physical page map and checks: (a) one 1024-token dispatch
+    vs four 256-token dispatches bit-exact on every output row (`1024 × Q_DIM`:
+    4,194,304 f16 values on qwen35, 6,291,456 on qwen38); (b) 11 sampled tokens
+    at page boundaries and both chunk edges (`0,1,15,16,17,511,512,513,1008,
+    1022,1023`) bit-exact against the decode kernels (`attention.wgsl` /
+    `attention_int8.wgsl`); (c) identity-page negative control differs.
+  - `attention_prefill.wgsl` / `attention_prefill_int8.wgsl`: headers now state
+    the real precondition (prefix starts at logical page 0; pages resolved
+    through `page_table_values`) instead of "identity mapping".
+- **Measured** (Intel UHD gen-12lp, Vulkan Dawn, portable Node 26.15.1,
+  `node tests/kernels/compile-qwen35.mjs`):
+  - qwen35-4b: 26 passed, 0 failed, 4 unrun (sg32) of 30, 44.12s, exit 1
+    because the 4 sg32 tests correctly report UNRUN; `attention_prefill_paged`
+    and `attention_prefill_int8_paged` PASS with 0 split mismatches, 0
+    sampled-decode mismatches, identity control differs in 4,188,493 /
+    4,188,252 values.
+  - qwen3-8-27b-4bit: 26 passed, 0 failed, 4 unrun of 30, 65.76s; both new
+    tests PASS, identity control differs in 6,282,761 / 6,282,405 values.
+- **Teeth check**: mutated `attention_prefill.wgsl` so only page 0 consulted
+  `page_table_values` (`select(page_idx, page_table_values[page_idx],
+  page_idx == 0)`). The old 5-token tests stayed PASS and
+  `attention_prefill_paged` failed with 45,027 sampled-decode mismatches
+  (identity control differed in 4,188,107). Restored; green again. (A blunter
+  mutation that deleted the table read entirely dropped binding 1 from the
+  derived layout and failed bind-group validation — not a useful teeth check.)
+- **Verification**: `npm run typecheck` exit 0; `npm run test:unit` 1576/1576
+  passed; `npm run build` exit 0.
+- **Limits / UNRUN**: no subgroup-matrix adapter, so the matrix-unit E5 arm and
+  32-lane `_sg` tests remain UNRUN (exit 1 by design); `attention_prefill_seg`
+  still tests one identity page; `validate-model` is still ~20 tokens vs 32k;
+  no weights/real-weight or browser run.

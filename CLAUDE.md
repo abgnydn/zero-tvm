@@ -710,10 +710,12 @@ because it would read as coverage.
   the kernel harness never requests the subgroup-matrix feature. Cap 1024 is
   reached by DEFAULT only where that feature exists, which is exactly when the
   engine picks E5 — so the arm and the configuration that fails never coincide.
-  `attention_prefill` is still 5 tokens against a shipped 1024 and
-  `validate-model` ~20 against 32k. The suite takes the spec as a CLI argument
-  since 2026-09-03 (`npm run test:kernels:qwen38`); the matrix-unit arm is
-  still missing.
+  `attention_prefill` / `attention_prefill_int8` now run a 1024-token chunk
+  over 128 shuffled pages (full-vs-4x256 on every row, sampled decode at page
+  boundaries, identity-table control) in `tests/kernels/compile-qwen35.mjs`
+  (E-020), but `validate-model` is still ~20 tokens against 32k. The suite
+  takes the spec as a CLI argument since 2026-09-03
+  (`npm run test:kernels:qwen38`); the matrix-unit arm is still missing.
 - **CI runs one of the kernel suites; the GDN suite runs only in a human's
   shell.** `test:kernels:qwen35` / `:qwen38` need a real adapter. Since
   2026-09-03 a test the adapter cannot run reports UNRUN and the run exits

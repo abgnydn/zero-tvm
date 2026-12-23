@@ -711,3 +711,34 @@ exercise a distinct free fallback model (ZTVM-009).
   upload; concurrency serializes, revision poll fails loudly); Pages pretty-URL
   redirects mean `.html` links 308 to extensionless canonical pages (`/docs`,
   `/zero-tvm`, `/share`).
+
+## 2026-12-23 — Session 1, phase 26: chunked-prefill attention scale + page-table gate
+
+- **Owner**: continue the ZeroTVM main improvements plan after UI/UX fixes and
+  CI deployment.
+- **Gap chosen**: CLAUDE.md's known-gap note that `attention_prefill` was
+  tested at 5 tokens against a shipped 1024; `PAGING_PLAN.md` FALSE-1/FALSE-5
+  also flagged the one-page identity fixture and the undocumented prefix
+  precondition. `attention_prefill_int8` had the same 5-token/one-page gap.
+- **Change (`e72c517`)**:
+  - `tests/kernels/compile-qwen35.mjs`: added `attention_prefill_paged` and
+    `attention_prefill_int8_paged` — 1024-token chunk after a 1024-token prefix
+    over 128 physically shuffled pages; full vs 4×256 dispatch bit-exact on
+    every row, 11 page-boundary/edge tokens bit-exact vs the decode kernels,
+    and an identity-table negative control.
+  - `attention_prefill.wgsl` / `attention_prefill_int8.wgsl`: header
+    preconditions corrected (logical page 0 prefix, pages resolved through
+    `page_table_values`); no shader logic changed.
+- **Verification**: qwen35-4b 26 passed / 0 failed / 4 unrun (32-lane sg
+  hardware limit) of 30 in 44.12s; qwen3-8-27b-4bit 26 / 0 / 4 in 65.76s (exit
+  1 only because UNRUN is not a pass). Both new tests PASS with 0 split
+  mismatches and 0 sampled-decode mismatches; identity controls differ in
+  4.19M / 6.28M values. Teeth check: mutating `attention_prefill.wgsl` to use
+  the table only on page 0 left the old 5-token tests green and failed
+  `attention_prefill_paged` with 45,027 sampled-decode mismatches; restored
+  green. `npm run typecheck` 0; `npm run test:unit` 1576 tests passed
+  (53.96s); `npm run build` exit 0.
+- **UNRUN / notes**: matrix-unit E5 arm and 32-lane `_sg` tests still
+  hardware-blocked; `attention_prefill_seg` remains single-page identity;
+  `validate-model` still ~20 tokens vs 32k; no weights/real-weight run.
+  Recorded E-020 and ZTVM-019.
