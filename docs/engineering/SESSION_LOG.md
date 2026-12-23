@@ -742,3 +742,31 @@ exercise a distinct free fallback model (ZTVM-009).
   hardware-blocked; `attention_prefill_seg` remains single-page identity;
   `validate-model` still ~20 tokens vs 32k; no weights/real-weight run.
   Recorded E-020 and ZTVM-019.
+
+## 2026-12-23 — Session 1, phase 27: packed attention prefill shuffled-page gate
+
+- **Owner**: continue the ZeroTVM main improvements plan.
+- **Gap chosen**: E-020's remaining limit — `attention_prefill_seg` (packed/Kev
+  branch prefill) had only a 5-slot prefix on one identity page while real Kev
+  states span many pages and can end mid-page.
+- **Change (`45618d1`)**:
+  - `tests/kernels/compile-qwen35.mjs`: added `attention_prefill_seg_paged` —
+    a (64*PAGE_SIZE+5)-slot prefix (1029 slots, 65 shuffled pages) with four
+    packed branches (`[3,4,2,5]`, 14 chunk tokens), K/V only in chunk buffers,
+    stale branch K/V in the page tail past state_len; all 14×Q_DIM output
+    values bit-exact vs branch-by-branch `attention_prefill` over the same
+    shuffled table; identity-table and one-segment negative controls.
+  - `attention_prefill_seg.wgsl`: header preconditions corrected (logical page
+    0 prefix, pages resolved through `page_table_values`); no logic change.
+- **Verification**: qwen35-4b 27 passed / 0 failed / 4 unrun (32-lane sg,
+  hardware limit) of 31 in 44.87s; qwen3-8-27b-4bit 27 / 0 / 4 in 65.52s (exit
+  1 only because UNRUN is not a pass). New test PASS with 0 mismatches;
+  identity-table control differs in 57,234 / 85,858 values; one-segment control
+  differs in 44,911 / 67,382. Teeth: mutating the kernel to honor the table
+  only on page 0 left the old 3+4 test green and failed the paged test with
+  57,278 mismatches; restored green. `npm run typecheck` 0; `npm run test:unit`
+  1576 tests passed (62.97s); `npm run build` exit 0. Final reruns after
+  restoring the shader: 90.70s / 74.24s (host-load variance).
+- **UNRUN / notes**: matrix-unit E5 arm and 32-lane `_sg` tests remain
+  hardware-blocked; no weights/real-weight/browser run; Kev packed path is
+  kernel-verified, not run end-to-end here. Recorded E-021 and ZTVM-020.

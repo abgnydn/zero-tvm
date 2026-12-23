@@ -615,3 +615,33 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
 - **Remaining uncertainty**: `attention_prefill_seg` still single-page
   identity; matrix-unit E5 arm and 32-lane `_sg` tests UNRUN; `validate-model`
   still ~20 tokens vs 32k; no real-weight/browser verification.
+
+## ZTVM-020 — Packed-branch attention prefill multi-page verification
+
+- **Priority**: P1 (numerical-correctness verification gap carried over from
+  E-020/ZTVM-019)
+- **Evidence**: `attention_prefill_seg` had only a 5-slot prefix on one
+  identity page (`NUM_PAGES = 1`); real Kev states are hundreds of tokens long,
+  can be physically shuffled, and often end mid-page. Kernel loops logical pages
+  through `page_table_values` and clips the last page to `state_len`, but no
+  test covered >1 page or a shuffle.
+- **Affected modules**: `tests/kernels/compile-qwen35.mjs`,
+  `src/compiler/shaders/attention_prefill_seg.wgsl` (header comment only), docs.
+- **Acceptance criteria**: multi-page shuffled prefix (including a partial last
+  page) with several packed branches; every output row bit-exact vs
+  branch-by-branch `attention_prefill` over the same shuffled table;
+  identity-table negative control differs; one-segment control differs; passes
+  under qwen35 and qwen38 specs; mutation proves the new test catches an error
+  the old single-page test misses.
+- **Verification commands**: `npm run test:kernels:qwen35`,
+  `npm run test:kernels:qwen38` (exit 1 expected locally: 4 sg32 tests UNRUN on
+  the 16-lane adapter; new test PASS), `npm run typecheck`,
+  `npm run test:unit`, `npm run build`.
+- **Hardware requirements**: adapter with `shader-f16`; no weights needed;
+  matrix-unit arm still hardware-blocked.
+- **Status**: `done` (2026-12-23, commit `45618d1`; E-021). qwen35 27 passed /
+  0 failed / 4 unrun (44.87s); qwen38 27 / 0 / 4 (65.52s); mutation check
+  failed the paged test with 57,278 mismatches while old tests stayed green.
+- **Remaining uncertainty**: matrix-unit E5 arm and 32-lane `_sg` tests UNRUN;
+  no real-weight/browser or end-to-end Kev run; `validate-model` still ~20
+  tokens vs 32k.

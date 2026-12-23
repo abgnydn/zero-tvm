@@ -703,3 +703,47 @@ Red→green evidence for the audit-driven fixes:
   32-lane `_sg` tests remain UNRUN (exit 1 by design); `attention_prefill_seg`
   still tests one identity page; `validate-model` is still ~20 tokens vs 32k;
   no weights/real-weight or browser run.
+
+## E-021 — attention_prefill_seg multi-page shuffled prefix (2026-12-23)
+
+- **Gap**: `attention_prefill_seg` (the packed/Kev branch prefill kernel) was
+  tested only on a 5-slot prefix in one identity page with branches of 3 and 4.
+  Real Kev states are hundreds of tokens long, can arrive physically shuffled,
+  and often end mid-page. A kernel that ignored `page_table_values` past page 0,
+  mis-mapped pages, or read past `state_len` into the partial last page would
+  pass every test (E-020 limit).
+- **Change (`45618d1`; tests + shader header comment only, no shader logic)**:
+  - `tests/kernels/compile-qwen35.mjs`: new `attention_prefill_seg_paged`.
+    A `(64*PAGE_SIZE + 5)`-slot prefix (1029 slots = 65 pages at pageSize 16)
+    is written through a deterministic shuffled logical→physical page map; four
+    branches (`[3,4,2,5]`, 14 chunk tokens) are packed in one chunk with segment
+    ids and their K/V only in the chunk buffers, with the last branch's K/V left
+    stale in the page tail past `state_len`. Every output row (`14 × Q_DIM`)
+    must be bit-exact against branch-by-branch `attention_prefill` over the same
+    shuffled table. Negative controls: identity table on the same pages must
+    differ (table traversal is real), and a one-segment mask must differ (branch
+    mask is applied).
+  - `attention_prefill_seg.wgsl`: header now states the verified precondition
+    (prefix starts at logical page 0; pages resolved through
+    `page_table_values`) and the fixture that pins it, replacing the bare
+    "read from the PAGED cache" prose.
+- **Measured** (Intel UHD gen-12lp, Vulkan Dawn, portable Node 26.15.1,
+  `node tests/kernels/compile-qwen35.mjs`):
+  - qwen35-4b: 27 passed, 0 failed, 4 unrun (sg32) of 31, 44.87s (final rerun
+    90.70s, host-load variance), exit 1 only because the 4 sg32 tests report
+    UNRUN; `attention_prefill_seg_paged` PASS: 0 mismatches, identity-table
+    control differs in 57,234 values, one-segment control differs in 44,911.
+  - qwen3-8-27b-4bit: 27 passed, 0 failed, 4 unrun of 31, 65.52s (final rerun
+    74.24s); new test PASS: 0 mismatches, identity-table control differs in
+    85,858 values, one-segment control differs in 67,382.
+- **Teeth check**: mutated `attention_prefill_seg.wgsl` so only page 0 consulted
+  `page_table_values` (`select(page_idx, page_table_values[page_idx],
+  page_idx == 0)`). The old `attention_prefill_seg 3+4` test stayed PASS while
+  `attention_prefill_seg_paged` FAILED with 57,278 mismatches (26 passed,
+  1 failed, 4 unrun of 31, 83.05s). Restored; green again.
+- **Verification**: `npm run typecheck` exit 0; `npm run test:unit` 1576/1576
+  passed (65 files, 62.97s); `npm run build` exit 0.
+- **Limits / UNRUN**: matrix-unit E5 arm and 32-lane `_sg` tests UNRUN; no
+  weights/real-weight or browser run; the Kev packed path itself is still only
+  kernel-tested here (no end-to-end decision-model run); `validate-model` ~20
+  tokens vs 32k.

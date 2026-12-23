@@ -713,7 +713,9 @@ because it would read as coverage.
   `attention_prefill` / `attention_prefill_int8` now run a 1024-token chunk
   over 128 shuffled pages (full-vs-4x256 on every row, sampled decode at page
   boundaries, identity-table control) in `tests/kernels/compile-qwen35.mjs`
-  (E-020), but `validate-model` is still ~20 tokens against 32k. The suite
+  (E-020); `attention_prefill_seg` covers a (64*PAGE_SIZE+5)-slot shuffled
+  prefix with four packed branches and the partial last page (E-021). But
+  `validate-model` is still ~20 tokens against 32k. The suite
   takes the spec as a CLI argument since 2026-09-03
   (`npm run test:kernels:qwen38`); the matrix-unit arm is still missing.
 - **CI runs one of the kernel suites; the GDN suite runs only in a human's
