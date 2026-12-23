@@ -339,6 +339,35 @@ describe('PageColumnPool reclaimer hook (§3.5 wiring)', () => {
     expect(pool.liveRefCount(only)).toBe(1)
   })
 
+  it('a release sink receives dropped tail columns and defers the pool release (§3.6 wiring)', () => {
+    const pool = new PageColumnPool(6)
+    const entry = makeEntry(pool, 6 * PAGE) // fills all 6 columns
+    const sunk: number[][] = []
+    const reg = new ResidentEntryPool({
+      pool, pageSize: PAGE, floorPages: 2,
+      release: (cols) => sunk.push([...cols]),
+    })
+    reg.register('e', entry)
+    expect(reg.reclaim(1)).toBe(1)
+    expect(sunk).toEqual([[5]])
+    const cur = reg.get('e')!
+    expect(cur.columns).toEqual([0, 1, 2, 3, 4])
+    expect(cur.ids.length).toBe(5 * PAGE)
+    // Not freed yet: the dropped column keeps its pool reference, so alloc()
+    // cannot hand it out while GPU work may still read it. Ownership is
+    // already dropped (unpooled) so a stale entry naming it is refused.
+    expect(pool.stateOf(5)).toBe('referenced')
+    expect(pool.liveRefCount(5)).toBe(1)
+    expect(pool.isPooled(5)).toBe(false)
+    expect(() => reg.register('stale', { ids: entry.ids.slice(5 * PAGE, 6 * PAGE), columns: [5] }))
+      .toThrow(/not pooled/)
+    // Deferred completion: the sink's caller releases it -> FREE (unpooled);
+    // alloc reclaims it.
+    pool.release(5)
+    expect(pool.stateOf(5)).toBe('free')
+    expect(pool.alloc()).toBe(5)
+  })
+
   it('calls the reclaimer only when free and cold are exhausted and retries once', () => {
     const pool = new PageColumnPool(2)
     const first = pool.alloc()!

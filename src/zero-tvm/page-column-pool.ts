@@ -218,6 +218,17 @@ export class PageColumnPool {
     this.pooled[col] = 1
   }
 
+  /** Clear the pooled ownership flag on a non-free column — the owning entry
+   *  dropped it (e.g. handed to an engine's deferred release sink). State,
+   *  live references and pin are untouched; a later release sends the column
+   *  to FREE (unpooled), not COLD, and `register()` refuses it until the
+   *  column is captured into a new entry. */
+  unmarkPooled(col: number): void {
+    this.check(col)
+    if (this.state[col] === FREE) throw new Error(`unmarkPooled(${col}): column is free`)
+    this.pooled[col] = 0
+  }
+
   /** Protect a non-free column from alloc-reclaim and evict. */
   pin(col: number): void {
     this.check(col)

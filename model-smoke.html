@@ -439,6 +439,87 @@ try{
     }
   }
 
+  // PAGING_PLAN §3.6 — THE DECOY (drives scripts/decoy-test.mjs). One engine,
+  // shipped-shaped variants:
+  //   1. prefill D (a 1000-token prefix), captureEntry + registerResidentEntry('D')
+  //   2. fresh from-zero forwardLogits(B) — B differs from D at one token deep
+  //      in the prefix (900) and adds a 4-token suffix (control logits)
+  //   3. lookupResidentPrefix(B) must stop BEFORE the changed token (matched
+  //      prefix page-aligned); attachResidentPrefix(B) attaches only that
+  //      proven prefix; reuseForwardLogits(B) starts at the boundary and must
+  //      equal the fresh logits bit-for-bit
+  //   4. TEETH: the same prompt after deliberately serving D's columns under
+  //      B's prefix ids (forged ids = a broken id proof) must DIFFER from the
+  //      fresh logits — a single changed token deep in the prefix is visible,
+  //      proving the refusal in step 3 is what keeps the pooled path exact.
+  window.__decoyCheck = async (dPrefix, bPrefix, suffix, opts) => {
+    const o = opts || {}
+    const V = { ...SCALAR_VARIANTS, subgroups: true, matmul: 'tiled', splitK: 8, ...(o.variants || {}) }
+    const kv = allocKVPages(dev, S)
+    const e = await buildDecodeEngine(dev, weights, kv, { spec: S, variants: V })
+    const dIds = [...dPrefix]
+    const bIds = [...bPrefix, ...(suffix || [])]
+    try {
+      await e.forwardLogits(dIds)
+      const dEntry = e.captureEntry()
+      e.registerResidentEntry('D', dEntry)
+      const poolAfterRegister = e.readPagePool()
+      const registryAfterRegister = e.readResidentRegistry()
+      // Fresh full prefill of B (engine is empty after captureEntry).
+      const fresh = Array.from(await e.forwardLogits(bIds))
+      await e.detach()
+      // Pooled path: chain lookup → attach the proven prefix → reuse to the end.
+      const lookup = e.lookupResidentPrefix(bIds)
+      const lookupColumns = Array.from(lookup.columns)
+      const attached = e.attachResidentPrefix(bIds)
+      const registryAfterAttach = e.readResidentRegistry()
+      const tableAttached = attached
+        ? Array.from(await e.readPageTable()).slice(0, attached.blocks)
+        : []
+      const reused = await e.reuseForwardLogits(bIds)
+      const pooled = Array.from(reused.logits)
+      await e.detach()
+      // Leave-one-token clamp: a prompt ending exactly on one full block proves
+      // 1 block but attaches NOTHING; one token more attaches that block and
+      // leaves the final token to run.
+      const shortExact = dIds.slice(0, S.pageSize)
+      const shortExactLookup = e.lookupResidentPrefix(shortExact)
+      const shortExactAttach = e.attachResidentPrefix(shortExact)
+      const shortPlus = dIds.slice(0, S.pageSize + 1)
+      const shortPlusLookup = e.lookupResidentPrefix(shortPlus)
+      const shortPlusAttach = e.attachResidentPrefix(shortPlus)
+      if (shortPlusAttach) await e.detach()
+      // Teeth: serve D's columns as if B's prefix ids proved them.
+      const forged = { ids: bIds.slice(0, dIds.length), columns: dEntry.columns.slice() }
+      e.attachEntry(forged)
+      const leaked = await e.reuseForwardLogits(bIds)
+      const leakedLogits = Array.from(leaked.logits)
+      await e.detach()
+      return {
+        spec: { id: S.id, pageSize: S.pageSize, poolPages: S.poolPages },
+        entry: { tokens: dEntry.ids.length, pages: dEntry.columns.length, columns: Array.from(dEntry.columns) },
+        poolAfterRegister, registryAfterRegister, registryAfterAttach,
+        lookup: {
+          entryId: lookup.entryId, blocks: lookup.blocks, tokens: lookup.tokens,
+          reason: lookup.reason, hashes: lookup.hashes.length, columns: lookupColumns,
+        },
+        attached, tableAttached, reusedStartPos: reused.startPos,
+        clamp: {
+          exactLookup: { entryId: shortExactLookup.entryId, blocks: shortExactLookup.blocks, tokens: shortExactLookup.tokens, reason: shortExactLookup.reason },
+          exactAttach: shortExactAttach,
+          plusLookup: { entryId: shortPlusLookup.entryId, blocks: shortPlusLookup.blocks, tokens: shortPlusLookup.tokens, reason: shortPlusLookup.reason },
+          plusAttach: shortPlusAttach,
+        },
+        leakedStartPos: leaked.startPos,
+        fresh, pooled, leakedLogits,
+      }
+    } finally {
+      e.destroy()
+      if (Array.isArray(kv)) for (const b of kv) b.destroy()
+      else { for (const b of kv.pages) b.destroy(); for (const b of kv.scales) b.destroy() }
+    }
+  }
+
   // Prefix-reuse assertion on the pool-allocated page table (§3.3): prefill
   // the prompt so it is fully absorbed, then debugCompareReuse runs the
   // reused-tail pass against a fresh full prefill — both must be bit-identical.

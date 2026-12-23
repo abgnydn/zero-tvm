@@ -56,12 +56,14 @@
  * per pool: installing a second while the first is still attached throws, and
  * `dispose()` removes this registry's hook (idempotent).
  *
- * FREE ORDERING CAVEAT: eviction frees tail columns synchronously
- * (release -> cold -> evict). No engine path constructs this registry yet, so
- * nothing GPU-resident can still read those columns. Wiring it into an engine
- * must route the frees through DeferredReleases after GPU completion, exactly
- * like SequencePageTable.detach (§3.3/§3.4) — a pipelined submit can still be
- * reading a column that eviction would otherwise hand out immediately.
+ * FREE ORDERING: by default eviction frees tail columns synchronously
+ * (release -> cold -> evict), which is safe only for pure registries with no
+ * GPU readers. An engine passes `release`: dropped columns are first UNMARKED
+ * pooled (ownership dropped, so a stale entry naming them can never be
+ * re-registered during the wait) and handed to that sink instead (the engine
+ * uses DeferredReleases and confirms after GPU completion, like
+ * SequencePageTable.detach §3.3/§3.4), keeping the pool reference until then
+ * so a pipelined submit can never read a reallocated column.
  */
 
 import type { PageColumnPool } from './page-column-pool.js'
@@ -87,6 +89,15 @@ export interface ResidentEntryPoolOptions {
   pageSize: number
   /** Truncation floor in pages (§3.5 "never evict below a few pages"). */
   floorPages?: number
+  /**
+   * Engine wiring hook (§3.6): when supplied, dropping a tail column hands it
+   * to this sink INSTEAD of releasing/evicting it synchronously. The caller
+   * must release the column back to the pool exactly once when GPU work that
+   * may still read it has completed (the engine routes it through
+   * DeferredReleases). Until then the column keeps its pool reference, so
+   * alloc() cannot hand it out.
+   */
+  release?: (columns: readonly number[]) => void
 }
 
 interface EntryState {
@@ -103,6 +114,7 @@ export class ResidentEntryPool {
   readonly floorPages: number
   private readonly entriesById = new Map<string, EntryState>()
   private readonly ownerByColumn = new Map<number, string>()
+  private readonly releaseSink: ((columns: readonly number[]) => void) | null
   private tick = 0
   private readonly reclaimOne = (): number => this.reclaim(1)
 
@@ -117,6 +129,7 @@ export class ResidentEntryPool {
     this.pool = opts.pool
     this.pageSize = opts.pageSize
     this.floorPages = floorPages
+    this.releaseSink = opts.release ?? null
     // Exhaustion hook: alloc() asks reclaim(1) only after free and cold are
     // both empty, then retries once if a column was freed. setReclaimer
     // throws if another registry (or hook) already owns the pool's slot.
@@ -229,8 +242,11 @@ export class ResidentEntryPool {
   /**
    * Explicitly truncate an entry to its first `keepPages` logical pages.
    * Refuses below the floor; drops tail pages only while the tail column is
-   * free of external references and unpinned (otherwise stops and returns
-   * what it freed). Keeps `ids` a page-aligned prefix of the original tokens.
+   * free of external references and unpinned (otherwise stops and returns how
+   * many pages it dropped). With a sink the dropped columns are unmarked
+   * pooled and handed to it (released later, after GPU completion); without
+   * one they are freed to the pool immediately. Keeps `ids` a page-aligned
+   * prefix of the original tokens.
    */
   truncate(id: string, keepPages: number): number {
     const s = this.require(id)
@@ -253,8 +269,11 @@ export class ResidentEntryPool {
   /**
    * Evict up to `needed` columns, tail-first, victim by cost-aware LRU order
    * (fewest reclaimable pages; last-attach LRU tie-break; id tie-break).
-   * Returns the number of columns actually freed — 0 when every entry is at
-   * the floor, pinned, or held by a live sequence. Never throws on shortage.
+   * Returns the number of columns actually dropped from entries — 0 when
+   * every entry is at the floor, pinned, or held by a live sequence. With a
+   * `release` sink the dropped columns are unmarked pooled and handed to it
+   * (released later, after GPU completion); without one they are freed to the
+   * pool immediately. Never throws on shortage.
    */
   reclaim(needed: number): number {
     if (!Number.isInteger(needed) || needed < 0) {
@@ -304,10 +323,20 @@ export class ResidentEntryPool {
       // External reference (attached live sequence) or pinned: the tail cannot
       // be freed, and dropping anything under it would punch a hole.
       if (this.pool.liveRefCount(col) !== 1 || this.pool.isPinned(col)) break
-      this.pool.release(col) // 1 -> 0, pooled -> COLD
-      if (!this.pool.evict(col)) { // defensive: restore the entry reference
-        this.pool.retain(col)
-        break
+      if (this.releaseSink) {
+        // Engine wiring: drop ownership first (pooled -> unpooled) so a stale
+        // entry naming this column cannot be re-registered while the release
+        // is pending; the column keeps its live reference until the sink
+        // releases it after GPU completion (DeferredReleases), so alloc()
+        // cannot reuse it while pipelined work may still read it.
+        this.pool.unmarkPooled(col)
+        this.releaseSink([col])
+      } else {
+        this.pool.release(col) // 1 -> 0, pooled -> COLD
+        if (!this.pool.evict(col)) { // defensive: restore the entry reference
+          this.pool.retain(col)
+          break
+        }
       }
       s.columns.pop()
       this.ownerByColumn.delete(col)

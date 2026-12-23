@@ -30,6 +30,11 @@ import { PageColumnPool } from './page-column-pool.js'
 import {
   DeferredReleases, SequencePageTable, type PageAssignment, type ResidentEntry,
 } from './sequence-page-table.js'
+import { ResidentEntryPool } from './resident-entry-pool.js'
+import {
+  lookupResidentPrefix as lookupResidentPrefixInPool,
+  type ResidentPrefixMatch,
+} from './resident-prefix-index.js'
 import {
   browserTuneStore, deviceFingerprint, resolveTunedGemm, timeClosures, TUNE_MS,
 } from './gemm-tune.js'
@@ -529,6 +534,37 @@ export interface DecodeEngine {
    */
   attachEntry(entry: ResidentEntry): void
   /**
+   * PAGING_PLAN §3.6 — register a captured resident entry in this engine's
+   * chain-hash index (§3.5 registry, adopting the entry's pooled columns, so
+   * exhaustion evicts tail pages and routes their frees through
+   * DeferredReleases). Refused for MLA, stages and hybrids (GDN blob not
+   * built). The entry must come from this engine's pool (captureEntry()).
+   */
+  registerResidentEntry(id: string, entry: ResidentEntry): void
+  /**
+   * PAGING_PLAN §3.6 — chain-hash lookup over registered entries for the
+   * longest PAGE-ALIGNED prefix of `promptIds` whose full blocks are in the
+   * manifest AND whose stored ids equal the prompt (hash index, ids proof).
+   * Never serves past the first divergence; truncated entries shrink the
+   * manifest immediately (manifest rebuilt per lookup). `entryId` is null and
+   * `blocks` 0 when nothing matched.
+   */
+  lookupResidentPrefix(promptIds: number[]): ResidentPrefixMatch
+  /**
+   * PAGING_PLAN §3.6 — attach the longest proven prefix of `promptIds` from a
+   * registered entry (EMPTY engine only): a page-aligned prefix, full pages
+   * shared by reference through attachEntry, leaving at least one prompt token
+   * to run. Returns the attachment summary, or null when nothing matched.
+   */
+  attachResidentPrefix(promptIds: number[]): {
+    entryId: string; blocks: number; tokens: number; matched: number; reason: string
+  } | null
+  /** TEST SEAM (§3.6) — registered resident entries' sizes and LRU ticks;
+   *  null when no entry has been registered. */
+  readResidentRegistry(): Array<{
+    id: string; tokens: number; pages: number; lastUsed: number; insertedAt: number
+  }> | null
+  /**
    * PAGING_PLAN §3.4 — release this sequence's page-column references and
    * clear its cache mapping. Shared pages return to their entry; private
    * pages are freed only after GPU work that may still read them completes
@@ -788,6 +824,16 @@ export interface DecodeEngineOptions {
    * app code; MLA rejects it (flat cache until Phase 4).
    */
   pageColumnOrder?: 'ascending' | 'descending'
+  /**
+   * PAGING_PLAN §3.6 — chain root (32 lowercase hex chars) for the engine's
+   * resident prefix index: h_0 = this value, h_i = H(h_{i-1} ‖ block). The
+   * registry is per-engine and never transferred, so the default constant is
+   * sufficient for local attach; a caller that wants cross-build chain
+   * separation (e.g. one index shared later) passes the pool fingerprint from
+   * prefix-pool.ts. MLA refuses any explicit value (same as pageColumnOrder;
+   * no resident table until Phase 4).
+   */
+  residentChainRoot?: string
   /** Chunk GEMM selection: 'e5' (the matrix unit at a 64x32 tile with a
    *  swizzled B), 'sgmat' (E1 on the same unit), 'tiled', 'matvec'. Both
    *  matrix-unit kernels need the experimental subgroup-matrix feature.
@@ -939,6 +985,18 @@ export async function buildDecodeEngine(
       'silently ignoring it.',
     )
   }
+  const residentChainRoot = opts.residentChainRoot ?? '00000000000000000000000000000000'
+  if (!/^[0-9a-f]{32}$/.test(residentChainRoot)) {
+    throw new Error(
+      `buildDecodeEngine: residentChainRoot must be 32 lowercase hex characters, got ${String(opts.residentChainRoot)}`,
+    )
+  }
+  if (S.mla && opts.residentChainRoot !== undefined) {
+    throw new Error(
+      'buildDecodeEngine: MLA addresses its KV cache flat — no resident prefix index until Phase 4 ' +
+      '(mla_kv_write, mla_scores, mla_combine).',
+    )
+  }
   const columnPool = S.mla ? null : new PageColumnPool(S.poolPages, pageColumnOrder)
   const pageTable: SequencePageTable | null = columnPool
     ? new SequencePageTable(columnPool, S.pageSize)
@@ -947,6 +1005,12 @@ export async function buildDecodeEngine(
   // through DeferredReleases; submitEncoder() below is the single submit
   // choke point that numbers them.
   const deferred = columnPool ? new DeferredReleases(columnPool) : null
+  /**
+   * PAGING_PLAN §3.6 — resident entry registry + chain index, created lazily
+   * by registerResidentEntry(). Its eviction frees go through the `release`
+   * sink (DeferredReleases), never synchronously.
+   */
+  let residentRegistry: ResidentEntryPool | null = null
   /**
    * Single choke point for every GPU submit in this engine so DeferredReleases
    * can count the submits whose in-flight work may still read a released
@@ -4295,11 +4359,14 @@ export async function buildDecodeEngine(
     gdnStatePos = 0
     lastPrefill = null
     gdnRewind.invalidate()
-    if (cols.length === 0) return
     const issued = deferred.issuedSubmits
-    deferred.release(cols)
-    await device.queue.onSubmittedWorkDone()
-    deferred.noteCompleted(issued)
+    if (cols.length > 0) deferred.release(cols)
+    // Also drain pending registry-eviction releases (§3.6): even an empty
+    // sequence can have deferred frees waiting for a completion fence.
+    if (cols.length > 0 || deferred.pendingCount > 0) {
+      await device.queue.onSubmittedWorkDone()
+      deferred.noteCompleted(issued)
+    }
   }
 
   /**
@@ -4336,6 +4403,97 @@ export async function buildDecodeEngine(
     const mapped: Array<{ page: number; column: number }> = []
     for (let p = 0; p < pageTable.pageCount; p++) mapped.push({ page: p, column: pageTable.columnOf(p) })
     return { counts: columnPool.counts(), refs, pooled, state, mapped, pendingReleases: deferred.pendingCount }
+  }
+
+  // ============================================================
+  // Resident entry registry + chain-hash lookup (PAGING_PLAN §3.6)
+  // ============================================================
+
+  function ensureResidentRegistry(): ResidentEntryPool {
+    if (!columnPool) {
+      throw new Error('resident registry: MLA addresses its KV cache flat — no resident page table until Phase 4')
+    }
+    if (!residentRegistry) {
+      residentRegistry = new ResidentEntryPool({
+        pool: columnPool,
+        pageSize: S.pageSize,
+        // §3.5 eviction frees must never hand a column out while pipelined
+        // GPU work may still read it: route them through DeferredReleases.
+        release: (columns) => deferred!.release(columns),
+      })
+    }
+    return residentRegistry
+  }
+
+  /**
+   * PAGING_PLAN §3.6 — register a captured resident entry in this engine's
+   * chain-hash index. The registry adopts the entry's entry-owned pooled
+   * columns (§3.5); once installed its reclaimer answers pool exhaustion, and
+   * every column an eviction drops is routed through DeferredReleases, so a
+   * pipelined submit still reading it can never see it reallocated — the
+   * deferred release later drops it to COLD, where alloc() may reclaim it.
+   */
+  function registerResidentEntry(id: string, entry: ResidentEntry): void {
+    if (partial) throw new Error('registerResidentEntry: a pipeline stage does not hold the whole cache')
+    if (hybrid) {
+      throw new Error(
+        'registerResidentEntry: a hybrid entry carries a GDN recurrent-state blob; the resident index tracks KV pages only ' +
+        'and attach does not restore the recurrence yet — refusing',
+      )
+    }
+    ensureResidentRegistry().register(id, entry)
+  }
+
+  /** PAGING_PLAN §3.6 — chain-hash lookup over registered entries: longest
+   *  page-aligned prefix proven by the manifest walk + exact ids; never served
+   *  past the first divergence. */
+  function lookupResidentPrefix(promptIds: number[]): ResidentPrefixMatch {
+    if (!residentRegistry) {
+      return { entryId: null, blocks: 0, tokens: 0, columns: [], ids: [], hashes: [], reason: 'unknown-block' }
+    }
+    return lookupResidentPrefixInPool(residentRegistry, residentChainRoot, promptIds)
+  }
+
+  /**
+   * PAGING_PLAN §3.6 — attach the longest proven, PAGE-ALIGNED prefix of
+   * `promptIds` from a registered entry (empty engine only). Mirrors
+   * reuseStart's leave-one-token rule: a prompt ending exactly on the matched
+   * boundary uses one block fewer, so the final prompt token always runs. The
+   * partial tail is never shared here — it is private (§3.4).
+   */
+  function attachResidentPrefix(promptIds: number[]): {
+    entryId: string; blocks: number; tokens: number; matched: number; reason: string
+  } | null {
+    if (partial) throw new Error('attachResidentPrefix: this engine is one pipeline stage')
+    if (hybrid) {
+      throw new Error('attachResidentPrefix: hybrid (GDN) entries need the recurrent-state blob; not built yet — refusing')
+    }
+    if (!pageTable) throw new Error('attachResidentPrefix: MLA addresses its KV cache flat — no resident page table until Phase 4')
+    if (!residentRegistry) return null
+    const m = lookupResidentPrefix(promptIds)
+    if (!m.entryId || m.blocks <= 0) return null
+    const maxBlocks = Math.floor((promptIds.length - 1) / S.pageSize)
+    const blocks = Math.min(m.blocks, maxBlocks)
+    if (blocks <= 0) return null
+    attachEntry({ ids: promptIds.slice(0, blocks * S.pageSize), columns: m.columns.slice(0, blocks) })
+    // last-attach LRU tick: pickVictim's tie-break relies on attach touching
+    // the entry (an attached entry is in use, not stale).
+    residentRegistry.touch(m.entryId)
+    return { entryId: m.entryId, blocks, tokens: blocks * S.pageSize, matched: m.tokens, reason: m.reason }
+  }
+
+  /** TEST SEAM (§3.6) — registered resident entries' sizes and LRU ticks. */
+  function readResidentRegistry(): Array<{
+    id: string; tokens: number; pages: number; lastUsed: number; insertedAt: number
+  }> | null {
+    if (!residentRegistry) return null
+    return residentRegistry.ids().map((id) => {
+      const rec = residentRegistry!.get(id)!
+      return {
+        id, tokens: rec.ids.length, pages: rec.columns.length,
+        lastUsed: rec.lastUsed, insertedAt: rec.insertedAt,
+      }
+    })
   }
 
   // ============================================================
@@ -5989,6 +6147,10 @@ export async function buildDecodeEngine(
     importKV: guard('importKV', importKV),
     captureEntry: guard('captureEntry', captureEntry),
     attachEntry: guard('attachEntry', attachEntry),
+    registerResidentEntry: guard('registerResidentEntry', registerResidentEntry),
+    lookupResidentPrefix: guard('lookupResidentPrefix', lookupResidentPrefix),
+    attachResidentPrefix: guard('attachResidentPrefix', attachResidentPrefix),
+    readResidentRegistry: guard('readResidentRegistry', readResidentRegistry),
     detach: guard('detach', detach),
     reuseForwardLogits: guard('reuseForwardLogits', reuseForwardLogits),
     readPagePool: guard('readPagePool', readPagePool),
