@@ -532,6 +532,15 @@ function render(): void {
   // sheet on the left, ENTER CHAT bottom-centre. The splash is the logo
   // opening — once per session, skipped for reduced-motion.
   host.innerHTML = `
+    <!-- THE VALUE PROPOSITION. Above the fold on every load and every width:
+         the splash only reached desktop first-timers for 2.6s and phones never
+         saw it. It occupies the dead top padding the sticky nav already offsets
+         (see the grid rules), and is the page's only h1 — the model name stays
+         the stage's biggest type. -->
+    <header class="cs-value">
+      <h1 class="cs-value-main">Run an LLM in your browser tab.</h1>
+      <p class="cs-value-sub">Hand-written WGSL kernels, no ML framework — weights download once, then tokens stay on your GPU.</p>
+    </header>
     <div class="cs-splash" aria-hidden="true">
       <div class="cs-splash-ring" aria-hidden="true"></div>
       <svg class="cs-emblem" viewBox="0 0 96 96" fill="none">

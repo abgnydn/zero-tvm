@@ -13,9 +13,11 @@
  *   - zero-tvm.html's header grid grew to 444px inside a 390px viewport.
  *
  * These tests pin the fixed behaviour: no horizontal overflow, the nameplate
- * visible at scrollY 0, non-overlapping stage/CTA/panel/roster, usable stage
- * height, single-line desktop titles across the roster, 40px touch targets,
- * a collapsible mobile docs TOC, and a chat header that fits a phone.
+ * visible at scrollY 0, the product value proposition visible above the fold
+ * on load (and hidden in chat/swarm modes), non-overlapping
+ * stage/CTA/panel/roster, usable stage height, single-line desktop titles
+ * across the roster, 40px touch targets, a collapsible mobile docs TOC, and a
+ * chat header that fits a phone.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
@@ -80,6 +82,27 @@ describe('landing layout across phone/tablet/laptop/desktop sizes', () => {
           const ctaBtn = rect('.cs-enter .mb-cta')
           const roster = rect('.mb-roster')
           const panel = rect('.mb-panel')
+          const nav = rect('.nav')
+          // The product value proposition: persistent header above the
+          // nameplate, not hidden/decorative, the page's one h1.
+          const valueEl = document.querySelector<HTMLElement>('.cs-value')
+          const valueMain = document.querySelector<HTMLElement>('.cs-value-main')
+          const valueRect = valueEl ? valueEl.getBoundingClientRect() : null
+          const visibleH1s = Array.from(document.querySelectorAll('h1')).filter(vis)
+          const value = valueEl && valueRect ? {
+            top: Math.round(valueRect.top),
+            bottom: Math.round(valueRect.bottom),
+            visible: vis(valueEl),
+            text: (valueEl.textContent || '').replace(/\s+/g, ' ').trim(),
+            mainVisible: valueMain ? vis(valueMain) : false,
+            mainTag: valueMain?.tagName ?? null,
+            headingCount: visibleH1s.length,
+            ariaHidden: valueEl.getAttribute('aria-hidden'),
+            overlapPlate: overlap(valueRect, plate),
+            overlapStage: overlap(valueRect, stage),
+            overlapCta: overlap(valueRect, cta),
+            overlapNav: overlap(valueRect, nav),
+          } : null
           const targets = Array.from(document.querySelectorAll(
             '.nav a, footer a, .mb-cta, .mb-cta-room, .mb-variant, .cs-verbs-split-btn, .mb-dot, .mb-arrow',
           )).filter(vis).map((el) => {
@@ -96,6 +119,7 @@ describe('landing layout across phone/tablet/laptop/desktop sizes', () => {
             scrollY: window.scrollY,
             plateTop: plate ? Math.round(plate.top) : null,
             plateBottom: plate ? Math.round(plate.bottom) : null,
+            value,
             stageH: stage ? Math.round(stage.height) : 0,
             ctaBottom: ctaBtn ? Math.round(ctaBtn.bottom) : null,
             ctaRoster: overlap(cta, roster),
@@ -116,6 +140,23 @@ describe('landing layout across phone/tablet/laptop/desktop sizes', () => {
         expect(m.ctaPanel, `${at}: ENTER overlaps the sheet`).toBe(0)
         expect(m.ctaStage, `${at}: ENTER overlaps the stage`).toBe(0)
         expect(m.panelRoster, `${at}: sheet overlaps the roster`).toBe(0)
+        // The value proposition is ABOVE THE FOLD ON LOAD at every size.
+        expect(m.value, `${at}: value proposition header missing`).not.toBeNull()
+        const val = m.value!
+        expect(val.visible, `${at}: value proposition hidden`).toBe(true)
+        expect(val.top, `${at}: value proposition starts above the viewport`).toBeGreaterThanOrEqual(0)
+        expect(val.bottom, `${at}: value proposition below the fold (${val.top}..${val.bottom} of ${m.innerH})`)
+          .toBeLessThanOrEqual(m.innerH)
+        expect(val.mainVisible, `${at}: value proposition headline hidden`).toBe(true)
+        expect(val.mainTag, `${at}: value proposition headline is not an h1`).toBe('H1')
+        expect(val.headingCount, `${at}: expected exactly one visible h1`).toBe(1)
+        expect(val.ariaHidden, `${at}: value proposition aria-hidden`).toBeNull()
+        expect(val.text, `${at}: value proposition lost its copy`).toContain('browser')
+        expect(val.text).toContain('WGSL')
+        expect(val.overlapPlate, `${at}: value proposition overlaps the nameplate`).toBe(0)
+        expect(val.overlapStage, `${at}: value proposition overlaps the stage`).toBe(0)
+        expect(val.overlapCta, `${at}: value proposition overlaps ENTER`).toBe(0)
+        expect(val.overlapNav, `${at}: value proposition overlaps the nav`).toBe(0)
         expect(m.stageH, `${at}: stage collapsed`).toBeGreaterThanOrEqual(m.innerH >= 650 ? 180 : 70)
         if (v.mobile) {
           expect(m.ctaBottom, `${at}: ENTER slab below the first screen`).not.toBeNull()
@@ -127,6 +168,56 @@ describe('landing layout across phone/tablet/laptop/desktop sizes', () => {
       await page.close()
     }
   }, 120_000)
+
+  test('first desktop load reveals the value proposition above the fold, and in-place modes hide it', async () => {
+    // Separate tab → fresh sessionStorage, so the splash path runs.
+    const page = await newPage('/', { waitForGate: false })
+    try {
+      await page.setViewport({ width: 1440, height: 900, deviceScaleFactor: 1, isMobile: false, hasTouch: false })
+      await page.reload({ waitUntil: 'networkidle0', timeout: 30_000 })
+      await page.waitForSelector('#models .mb-art', { timeout: 20_000 })
+      // The first visit takes the splash branch (it records zt-intro) and the
+      // overlay must clear on its own so the header underneath is visible.
+      await page.waitForFunction(() => !document.querySelector('.cs-splash'), { timeout: 8_000 })
+      const first = await page.evaluate(() => {
+        const intro = sessionStorage.getItem('zt-intro')
+        const el = document.querySelector<HTMLElement>('.cs-value')!
+        const r = el.getBoundingClientRect()
+        const main = document.querySelector<HTMLElement>('.cs-value-main')
+        return {
+          intro,
+          visible: getComputedStyle(el).display !== 'none' &&
+            getComputedStyle(el).visibility !== 'hidden',
+          top: Math.round(r.top), bottom: Math.round(r.bottom),
+          mainText: main?.textContent ?? '',
+        }
+      })
+      expect(first.intro, 'first visit did not take the splash branch').toBe('1')
+      expect(first.visible, 'value proposition hidden after the splash cleared').toBe(true)
+      expect(first.top).toBeGreaterThanOrEqual(0)
+      expect(first.bottom).toBeLessThanOrEqual(900)
+      expect(first.mainText).toContain('browser tab')
+
+      // In-place chat / decision console / swarm builder: the select screen's
+      // header yields (it must not sit over the conversation or builder).
+      const mode = await page.evaluate(() => {
+        const root = document.querySelector<HTMLElement>('#models .cs-root')!
+        const value = document.querySelector<HTMLElement>('.cs-value')!
+        const shown = (): boolean => getComputedStyle(value).display !== 'none'
+        const base = shown()
+        root.classList.add('cs-chatting'); const chatting = shown(); root.classList.remove('cs-chatting')
+        root.classList.add('cs-deciding'); const deciding = shown(); root.classList.remove('cs-deciding')
+        root.classList.add('cs-swarm'); const swarm = shown(); root.classList.remove('cs-swarm')
+        return { base, chatting, deciding, swarm }
+      })
+      expect(mode.base).toBe(true)
+      expect(mode.chatting, 'value header still shown in chat mode').toBe(false)
+      expect(mode.deciding, 'value header still shown in decision mode').toBe(false)
+      expect(mode.swarm, 'value header still shown in swarm mode').toBe(false)
+    } finally {
+      await page.close()
+    }
+  }, 60_000)
 
   test('landscape phone keeps scrollY at 0 when the selection wraps to the last roster card', async () => {
     const page = await newPage('/', { waitForGate: false })
