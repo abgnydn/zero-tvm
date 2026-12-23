@@ -743,3 +743,51 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
   page tables (3.3), attach/tail COW (3.4), eviction (3.5); engine table still
   identity; no shipped spec sets poolPages > maxPages; MLA pooling blocked on
   Phase 4.
+
+## ZTVM-024 — PAGING_PLAN Phase 3.3: per-sequence page table written at allocation
+
+- **Priority**: P1 (next Phase 3 step; removes the identity-table assumption
+  before attach/COW and eviction).
+- **Evidence**: `docs/PAGING_PLAN.md` §3.3; engine boot filled `pageValues`
+  with the identity and never consulted `page-column-pool.ts`.
+- **Affected modules**: new `src/zero-tvm/sequence-page-table.ts`,
+  `src/zero-tvm/page-column-pool.ts`, `src/zero-tvm/engine-core.ts`,
+  `model-smoke.html`, `scripts/paging-test.mjs`,
+  `scripts/kv-export-test.mjs`, new `tests/unit/sequence-page-table.test.ts`,
+  `tests/unit/{page-column-pool,engine-ownership}.test.ts`, docs.
+- **Dependencies**: ZTVM-021 (writers/readers honour the table), ZTVM-023
+  (poolPages split + allocator).
+- **Acceptance criteria**: logical pages mapped lazily from the pool in
+  logical order; new `pageValues` entries written one 4-byte `writeBuffer` per
+  new page before the submit that first touches it (per-token and chunk paths;
+  packed chunks read only mapped prefix pages); `nnzPages` checked against the
+  table (equality on monotonic first pass, ≤ on replays); replay maps nothing
+  new; exhaustion is atomic/refused; `exportKV`/`importKV` gather/scatter
+  through `columnOf` keeping logical-page snapshot order; MLA refused;
+  `DeferredReleases` gate unit-tested (free not reusable until completion
+  through the submits that could read it); reverse allocation (descending
+  pool) produces a verified non-identity GPU table with bit-identical logits
+  and identical greedy tokens; reuse `max|Δ| = 0`.
+- **Verification commands**: `npm run typecheck`, `npm run test:unit`,
+  `npm run build`, `npm run test:kernels`,
+  `node scripts/paging-test.mjs llama32`, `node scripts/paging-test.mjs embed`,
+  `node scripts/chunk-prefill-test.mjs llama32`,
+  `node scripts/kv-export-test.mjs llama32 [--int8] [--reverse]`,
+  `node scripts/kv-pool-test.mjs llama32`,
+  `vitest run tests/e2e/llama32.test.ts`.
+- **Hardware requirements**: GPU + weights for browser gates (llama32/embed
+  mirrors primed locally); none for the unit tests.
+- **Status**: `done` (2026-12-23; E-025). typecheck 0; unit 1612/1612 (68
+  files); build 0; kernels 33/33 (25 skipped); paging llama32+embed all PASS
+  (permutations/alloc-order/reuse, max|Δ| 0.00); export round trips default/
+  int8/reverse/int8+reverse PASS; kv-pool llama32 PASS; chunk-prefill
+  token-identical; e2e llama32 PASS. Mutations: DeferredReleases gate (3 unit
+  fails), ignored pageColumnOrder (paging-test FAILs), export ignoring
+  columnOf (export `--reverse` diverges at token 0).
+- **Remaining uncertainty**: phi3/qwen3/qwen35 checkpoints, real-weight
+  hybrid/MoE paths, `poolPages > maxPages` on a real GPU, 8-bit weights,
+  32-lane subgroups and MLA engines are UNRUN locally; snapshot edge cases
+  (`tokens = 0`, non-page-aligned hybrid under descending allocation, import
+  into an adopted non-monotonic table) are statically audited only;
+  `DeferredReleases` has no engine call site until 3.4/3.5; attach/tail COW
+  and eviction (3.4–3.6) remain.

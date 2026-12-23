@@ -947,3 +947,97 @@ Red→green evidence for the audit-driven fixes:
   sequence page tables (3.3), attach/tail COW (3.4) and entry eviction (3.5)
   remain; engine's own table is still the identity; no shipped spec sets
   `poolPages > maxPages`; MLA rejected for pooling until Phase 4.
+
+## E-025 — PAGING_PLAN Phase 3.3: sequence page table mapped at allocation (2026-12-23)
+
+- **Scope**: wire one sequence's logical pages to physical pool columns as
+  pages are first touched, replacing the boot-time identity fill; keep the
+  snapshot format and all readers/writers paging-correct under arbitrary
+  physical placement.
+- **New module `src/zero-tvm/sequence-page-table.ts`**:
+  - `SequencePageTable(pool, pageSize)`: lazy `ensurePages(count)` /
+    `ensurePosition(position)` / `ensureTokenRange(start, len)` append missing
+    columns in logical-page order and return only the new `{page, column}`
+    assignments; idempotent on replays (returns empty), atomic on pool
+    exhaustion (releases partial allocations, table unchanged).
+    `adoptPermutation(pageVals)` backs `setPageTable` (validated permutation
+    of every pool column, one live reference each, only on an untouched
+    table). `columnOf(page)` / `columnsSnapshot()` / `pageCount`.
+  - `DeferredReleases(pool)`: the §3.3 ordering rule. `noteSubmit()` tracks
+    submit ordinals; `release(columns)` tags frees with the submit count issued
+    so far; `noteCompleted(through)` releases only once completion through that
+    submit is confirmed (FIFO), so a PIPELINE_DEPTH = 2 in-flight submit cannot
+    still be reading a column that a second sequence was handed. 3.3 has no
+    free call site yet — 3.4/3.5 must route every column free through it.
+- **Allocator order option**: `PageColumnPool(capacity, order)` with
+  `'ascending'` (default, pops 0,1,2,…) or `'descending'` (pops
+  capacity−1, capacity−2,…), the reverse-allocation gate's source of
+  non-identity mappings.
+- **Engine wiring (`engine-core.ts`)**:
+  - The identity fill at boot is gone for non-MLA; `B.pageValues` starts
+    empty and `SequencePageTable` is built from `new PageColumnPool(poolPages,
+    pageColumnOrder)`. MLA keeps the flat identity table, refuses
+    `pageColumnOrder` and `setPageTable` (naming mla_kv_write/mla_scores/
+    mla_combine), pending Phase 4.
+  - `writeStepState` ensures the page holding `position` and publishes new
+    entries with ONE 4-byte `queue.writeBuffer` per new page before the
+    submit; `chunkPrefill.record` does the same for its token range before its
+    submit; packed chunks write no KV and assert `ceil(stateLen/pageSize)`
+    prefix pages are mapped. `nnzPages` is checked against the table
+    (`nnzPages <= pageCount`): equality on a monotonic first pass, ≤ on
+    replays.
+  - `exportKV` gathers logical page p from `columnOf(p)` in batched 64 MiB
+    readbacks; `importKV` validates byte lengths, ensures pages, and scatters
+    logical page p into `columnOf(p)` (f16 or int8 page/scales strides). The
+    snapshot format stays logical-page order.
+  - Seams: `DecodeEngineOptions.pageColumnOrder`, `readPageTable()`.
+  - `model-smoke.html`: `__poolPages`, `__pageSize`, `__pageAllocCheck`,
+    `__reuseCheck`; `__kvRoundTrip` accepts an order. Fixed pre-existing
+    missing `await mk()` in `__poolRun`'s restore/negative arms (from when
+    `mk` became async) so `kv-pool-test.mjs` can run again.
+  - `scripts/paging-test.mjs`: permutations sized by `poolPages`; adds the
+    §3.3 allocation-order gate (ascending vs descending table readback,
+    identical 8 tokens and logits on a 90-token prompt crossing into page 6
+    during pipelined decode) and `debugCompareReuse` (startPos = len−1,
+    max|Δ| = 0). `scripts/kv-export-test.mjs --reverse` runs round trips on
+    descending allocation.
+- **Measured / verification**:
+  - `npm run typecheck` exit 0; `npm run test:unit` 1612/1612 (68 files,
+    51.25s); `npm run build` exit 0; `npm run test:kernels` 33/33 (25
+    skipped).
+  - `node scripts/paging-test.mjs llama32`: all 16 permutation arms
+    `max|Δlogit| 0.00`; allocation order: ascending table `0..6 -> 0..6`,
+    descending `0..6 -> 2047..2041`, reverse differs (page 0: 0 vs 2047), 8
+    tokens identical, logits 0.00 in scalar/shipped/fuseqk/int8KV; reuse
+    startPos 87 of 88, `max|Δ| 0.00` (mean 0.00).
+  - `node scripts/paging-test.mjs embed`: same structure; descending
+    `511..505`, 0/151,669 logits differ, reuse 87/88 `max|Δ| 0.00`.
+  - `node scripts/kv-export-test.mjs llama32` with default, `--int8`,
+    `--reverse`, `--int8 --reverse`: all PASS — 68-token snapshot, 16/16
+    continuation identical to control, 0 GPU errors (int8 also 16 scale
+    buffers per layer).
+  - `node scripts/kv-pool-test.mjs llama32`: PASS — saved 127 tokens,
+    restored 127/127, reused 127 of 152, 16/16 tokens identical, tampered
+    fingerprint refused, restore 3.12–3.39 s across two runs, 0 GPU errors.
+  - `node scripts/chunk-prefill-test.mjs llama32`: token-identical, 3 chunks,
+    0 GPU errors. `tests/e2e/llama32.test.ts`: PASS (65.79 s).
+  - Teeth: removing `DeferredReleases`' completion gate failed 3 unit tests
+    (two batch tests + the two-sequence hazard test); making the engine ignore
+    `pageColumnOrder` failed paging-test's descending-table and reverse-differs
+    checks in all four modes (ascending table/logits/tokens still passed);
+    making `exportKV` gather by raw page index failed
+    `kv-export-test --reverse` ("restored continuation IDENTICAL to control"
+    diverged at token 0) while ascending unaffected.
+- **Limits / UNRUN**: real phi3/qwen3/qwen35 checkpoints (only llama32 and
+  embed mirrors are primed locally), real-weight hybrid GDN/MoE paths,
+  `poolPages > maxPages` on a real GPU (headless write-shape only), 8-bit
+  weight (`kevq8`) paths, 32-lane subgroup variants and MLA engines are
+  UNRUN. Snapshot edge cases not exercised by the GPU gates: `tokens = 0`,
+  non-page-aligned hybrid snapshots under descending allocation, and import
+  into a `setPageTable`-adopted non-monotonic table (static audit found no
+  stride/alignment issue). `DeferredReleases` has no engine call site yet (no
+  free path in 3.3) and is proven as a pure-TS gate, not against real queue
+  completions; attach/tail COW (§3.4) and entry eviction (§3.5) remain; no
+  shipped spec sets `poolPages > maxPages`. Independent reviewer
+  (`opencode/hy4-flash-free#high`): approve with nits, no blocking/major
+  findings.

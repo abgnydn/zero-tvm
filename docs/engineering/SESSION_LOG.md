@@ -875,3 +875,43 @@ exercise a distinct free fallback model (ZTVM-009).
   3.4 attach/COW, 3.5 eviction); engine table still identity; no shipped spec
   sets poolPages > maxPages; MLA pooling rejected until Phase 4. Recorded
   E-024 and ZTVM-023.
+
+## 2026-12-23 — Session 1, phase 31: PAGING_PLAN Phase 3.3 sequence page table
+
+- **Owner**: continue inference-first; Phase 3.3 after 3.1/3.2 shipped and the
+  page table was honoured on both sides.
+- **Change (§3.3)**: new `src/zero-tvm/sequence-page-table.ts` —
+  `SequencePageTable` (lazy ordered page→column mapping, replay-idempotent,
+  atomic on pool exhaustion, `adoptPermutation` for the setPageTable seam) and
+  `DeferredReleases` (completion-gated column frees; no call site yet — 3.4/
+  3.5 must route frees through it). `PageColumnPool(capacity, order)` gains
+  ascending/descending order. `engine-core.ts`: removed the boot identity fill
+  for non-MLA, maps pages at first touch in `writeStepState` and
+  `chunkPrefill.record` with one 4-byte `pageValues` write per new page before
+  the submit, asserts nnz-pages against the table (≤ because replays reuse
+  mappings), makes `exportKV`/`importKV` gather/scatter logical pages through
+  `columnOf`, refuses page-column pooling for MLA, adds `pageColumnOrder` and
+  `readPageTable` seams. Harness: `model-smoke.html` gets `__pageAllocCheck`,
+  `__reuseCheck`, `__poolPages`/`__pageSize`, order-aware `__kvRoundTrip`, and
+  the pre-existing missing `await mk()` in `__poolRun` is fixed;
+  `paging-test.mjs` adds allocation-order + reuse gates (permutations now
+  sized by poolPages); `kv-export-test.mjs` adds `--reverse`.
+- **Verification**: typecheck 0; test:unit 1612/1612 (68 files, 51.25s); build
+  0; test:kernels 33/33 (25 skipped); paging llama32 & embed — 16/16
+  permutations `max|Δ| 0.00`, allocation order asc `0..6` vs desc
+  `2047..2041`/`511..505` with table readback differing, 8 tokens identical,
+  logits 0.00 in all four modes, reuse startPos 87/88 max|Δ| 0.00;
+  kv-export llama32 default/`--int8`/`--reverse`/`--int8 --reverse` all PASS
+  16/16; kv-pool llama32 PASS 127/127 restored, 16/16 identical, 3.12–3.39 s;
+  chunk-prefill llama32 token-identical 0 GPU errors; e2e llama32 PASS 65.79 s.
+  Teeth: DeferredReleases gate removed → 3 unit failures (two batch + hazard
+  integration); engine ignoring pageColumnOrder → paging-test FAIL on
+  descending table/reverse differs in all modes; export gather ignoring
+  columnOf → kv-export `--reverse` FAIL diverge at token 0.
+- **UNRUN / notes**: phi3/qwen3/qwen35 checkpoints not primed; real-weight
+  hybrid/MoE paths, 32-lane subgroups, MLA engines UNRUN. Recorded E-025 and
+  ZTVM-024. Independent reviewer (`opencode/hy4-flash-free#high`, configured
+  primary; no fallback observed): **approve with nits** — no blocking/major
+  findings; two pre-existing stale-text nits fixed (packed-mode error text no
+  longer names hybrids, page-column-pool header no longer implies 3.4/3.5 are
+  wired).

@@ -329,6 +329,54 @@ Replace the one-time identity fill (`:935-940`) with the allocator's ordered `co
 *Ordering hazard:* `writeBuffer` is queue-ordered against submits (documented at `:1527-1532`) — the table write must sit **inside** that contract, before the submit that first reads the new page. And `generatePipelined` keeps `PIPELINE_DEPTH = 2` steps in flight; its `finally` drains readbacks, not GPU work. Releasing a column and immediately reallocating it is **not** safe. Rule: defer every free behind a generation counter that only advances past a completed submit.
 *Verify:* `debugCompareReuse` reports `max|Δ| = 0` on phi3, qwen3, qwen35; a new test allocating pages in reverse order for a >48-token prompt produces token-identical output vs identity allocation.
 
+> **RESULT, 2026-12-23 — landed (E-025; ZTVM-024).**
+> `src/zero-tvm/sequence-page-table.ts` adds `SequencePageTable(pool, pageSize)`:
+> maps logical pages 0.. as pages are first touched, returns the new
+> `{page, column}` assignments, is idempotent on replays (a rewind, a fresh
+> replay, an imported snapshot maps nothing new), and rolls back atomically if
+> the pool runs out mid-request. `adoptPermutation()` backs the `setPageTable`
+> seam (validated permutation of every pool column, one live reference each,
+> only on an untouched sequence). `DeferredReleases` implements the ordering
+> rule below: a free tagged with the submit count issued so far returns to the
+> pool only after completion through that submit is confirmed (FIFO queue);
+> 3.3 has no free call site, so 3.4/3.5 must route every column free through
+> it. `PageColumnPool(capacity, order)` now takes an order — ascending (default)
+> or descending — so the reverse-allocation gate gets a genuinely non-identity
+> mapping.
+> `engine-core.ts`: the identity fill at boot is gone for non-MLA; MLA keeps
+> the flat identity table and refuses a page-column pool request / setPageTable
+> (Phase 4). `writeStepState` maps the still-unmapped page before submitting
+> and `chunkPrefill.record` maps the pages its token range touches before its
+> submit; each new page is ONE 4-byte `queue.writeBuffer` into `B.pageValues`
+> for page index `p` (never a whole-table rewrite; packed chunks write nothing
+> and assert their prefix pages are mapped). The nnz-pages count is checked
+> against the table (`nnzPages <= pageTable.pageCount`): equality holds on a
+> monotonic first pass, while a replay legitimately needs fewer pages than the
+> sequence has mapped. `exportKV` gathers logical pages through `columnOf(p)`
+> and `importKV` scatters them back, so the snapshot format stays logical-page
+> order under any physical mapping (byte-identical to the old offset-0 slice on
+> the default ascending allocation). Test seams: `DecodeEngineOptions.
+> pageColumnOrder: 'descending'` and `readPageTable()`.
+> *Verified locally (llama32 + embed, Chrome WebGPU):* `paging-test.mjs` on
+> both — 16/16 permutation arms `max|Δlogit| 0.00`, allocation-order arms show
+> ascending table `0..6` vs descending `2047..2041` (llama32) / `511..505`
+> (embed), 8 generated tokens identical, logits 0.00, `debugCompareReuse`
+> `startPos 87 of 88` `max|Δ| 0.00` (all four modes: scalar, shipped, fuseqk,
+> int8KV). `kv-export-test.mjs llama32` default / `--int8` / `--reverse` /
+> `--int8 --reverse`: all PASS, continuation identical 16/16.
+> `kv-pool-test.mjs llama32`: restored 127/127, 16/16 tokens identical, 3.12–3.39 s across two runs
+> (the probe's pre-existing missing `await mk()` in its restore/negative arms
+> was fixed so the gate can run). `chunk-prefill-test.mjs llama32` token
+> identical, 0 GPU errors; `e2e/llama32.test.ts` PASS. Units 1612/1612 (68
+> files), typecheck 0, build 0, kernels 33/33 (25 skipped).
+> *Mutations:* removing the DeferredReleases completion gate failed 3 unit
+> tests (including the two-sequence hazard); ignoring `pageColumnOrder` failed
+> `paging-test.mjs` on the descending-table / reverse-differs checks in all 4
+> modes; ignoring `columnOf` in export gathering failed
+> `kv-export-test --reverse` (continuation diverges at token 0).
+> *UNRUN here:* phi3/qwen3/qwen35 checkpoints (only llama32 + embed mirrored),
+> real-weight hybrid GDN/MoE paths, 32-lane subgroup variants, MLA engines.
+
 **3.4 — Attach and the tail-page copy-on-write.**
 Full pages shared by refcount, tail page copied. `attach(entry, promptIds)` takes live refs on columns `0..k-1` where `k = floor(entry.length / pageSize)` — no copy — then allocates one fresh column and issues `layers × copyBufferToBuffer` of `bytesPerPage`, one encoder, no kernel, no readback: **512 KiB on Qwen3.5**, 2.25 MiB on Qwen3-4B, 6 MiB on Phi-3 (recomputed). KV buffers are already `STORAGE | COPY_SRC | COPY_DST` (`engine-core.ts:36`), so no usage flags change. Exactly one COW per attach, never more. Two conversations diverging from a shared prefix each COW their own tail; divergence *at* a boundary costs nothing. On extension in place, the `pooled` bit must **move** to the COW'd tail and the original tail goes to `cold`.
 Reject the alternative (truncate to a page boundary, re-prefill the ≤15-token remainder): it makes `entry.length` lie about coverage, and on the specs without chunked prefill it is up to 15 full forward passes against one 512 KiB copy.

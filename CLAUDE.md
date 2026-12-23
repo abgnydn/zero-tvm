@@ -601,19 +601,27 @@ then reports as "no significant difference".
 
 ## KV paging + prefix pool (`docs/PAGING_PLAN.md`)
 
-The engine still fills `page_table_values` with the identity (Phase 3's
-allocator is not built), but the table is now honoured on both sides:
-`attention*.wgsl` resolve every page through it, and so do the writers
-(`kv_append`, `qk_norm_rope_append`, `kv_quantize_int8`, and the five
-`qkv_fused*` siblings) — 2026-12-23, PAGING_PLAN §2.2 (E-022). `mla_kv_write`
-still computes `position * L` (Phase 4; MLA is not shipped).
+The table is honoured on both sides: `attention*.wgsl` resolve every page
+through it, and so do the writers (`kv_append`, `qk_norm_rope_append`,
+`kv_quantize_int8`, and the five `qkv_fused*` siblings) — 2026-12-23,
+PAGING_PLAN §2.2 (E-022). `mla_kv_write` still computes `position * L` (Phase
+4; MLA is not shipped) and MLA refuses a page-column pool request.
 
-Phase 3 has started (E-024): `ModelSpec.poolPages` (default `maxPages`) now
-sizes the physical per-layer KV buffers and the page table while
-`maxContext = maxPages × pageSize` remains the per-sequence ceiling, and
-`src/zero-tvm/page-column-pool.ts` holds the pure-TS page-column allocator
-(§3.2). Per-sequence page tables, attach/COW and eviction (§3.3–3.6) are not
-wired into the engine yet.
+Phase 3 has started (E-024/E-025): `ModelSpec.poolPages` (default `maxPages`)
+sizes the physical per-layer KV buffers and page table while
+`maxContext = maxPages × pageSize` remains the per-sequence ceiling;
+`src/zero-tvm/page-column-pool.ts` is the pure-TS allocator (§3.2) and
+`src/zero-tvm/sequence-page-table.ts` (§3.3) maps a sequence's logical pages to
+pool columns lazily. The engine no longer fills `page_table_values` with the
+identity at boot (MLA still does): each new page gets one 4-byte `writeBuffer`
+entry before the submit that first touches it (`writeStepState`, chunk
+`record`), replays map nothing new, and `exportKV`/`importKV` gather/scatter
+logical-page snapshots through the table. `DeferredReleases` in the same
+module is the completion-gated free queue 3.4/3.5 must route frees through
+(no free call site exists yet); `pageColumnOrder`/`readPageTable` are test
+seams (`paging-test.mjs`), `kv-export-test.mjs --reverse` runs export/import
+on descending allocation. Attach/tail-page COW and eviction (§3.4–3.6) are
+not wired into the engine yet.
 
 ```bash
 node scripts/paging-test.mjs llama32     # writers honour the table; --expect-fail for pre-§2.2 behaviour
