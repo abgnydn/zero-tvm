@@ -238,6 +238,24 @@ This also closes a gap that exists **today**, independent of paging: the engine 
 *The failure mode is a missed variant.* `?sg=0`, `?qkvtile=1`, `?qkvtile2`, `?vec4qkv=0`, `?kv8=1` each select a different writer (`variants.ts:296-300`; note `vec4Qkv` additionally requires `spec.d % 1024 === 0`, so Qwen3.5's d=2560 never reaches it and Phi-3's d=3072 does). A miss ships green under defaults and produces fluent wrong output only under a URL flag CI never sets.
 *Verify, in this order:* (i) with the table still the identity, `npm run test:kernels`, `test:kernels:qwen` (21/21), `test:kernels:qwen35` (19/19), `npm run test`, `npm run test:e2e` are **byte-identical to before** — identity is a special case of the new code, so any red is a regression, not a rebaseline. (ii) Step 0.4's falsifier goes **FAIL → PASS**: `max|Δ| = 0` for every permutation, under all four variant/mode combinations.
 
+> **RESULT, 2026-12-23 — landed (E-022; ZTVM-021).** All eight writers —
+> `kv_append`, `qk_norm_rope_append`, `kv_quantize_int8` and the five
+> `qkv_fused*` siblings — bind `page_table_values` as the last binding and
+> resolve `page_no = page_table_values[position / PAGE_SIZE]`.
+> **Watch the slot:** once `page_no` is physical, `slot` must still come from
+> the *logical* position (`position % PAGE_SIZE`), not `position - page_no *
+> PAGE_SIZE`. The first cut made that mistake; the new shuffled kernel fixtures
+> caught it immediately (`qkv_fused` max rel err 4.35e2) and fixed it.
+> Verified with real weights: `.weights-local/Llama-3.2-1B-Instruct-4bit`
+> (public mirror, ~0.7 GB) now primes `llama32` locally, and
+> `scripts/paging-test.mjs llama32` reports `max|Δ| = 0` (0/128,256 logits
+> differ) for reverse, rotate-by-1 and page-0→high permutations in scalar,
+> shipped and int8KV modes; before the change the same permutations gave
+> `max|Δ|` 9.55–10.4. Kernel suites pass shuffled tables to every writer
+> (`test:kernels` 33/33, `test:kernels:qwen` 18/18, qwen35/qwen38 27/0/4
+> unrun). `mla_kv_write` stays flat (Phase 4), and the engine's own table is
+> still the identity until Phase 3.
+
 **2.3 — The hot-path control.**
 2.2 adds an indirect load to `qkv_fused*`, which runs per layer per token on **every** decode step of every workload, including every published tok/s number. Measure steady-state decode tok/s with the change against HEAD, same session, interleaved halves, and report the run-to-run spread alongside the medians — the protocol BENCH.md:302-356 arrived at. Prediction is ~0% (one i32 from a tiny hot buffer), but BENCH.md's negative-results section is full of "should be free".
 *Verify:* an A/B table in BENCH.md; regression must be inside measured session drift or 2.2 is reconsidered.

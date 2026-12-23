@@ -601,13 +601,15 @@ then reports as "no significant difference".
 
 ## KV paging + prefix pool (`docs/PAGING_PLAN.md`)
 
-The page table has been the IDENTITY since it was written — `attention*.wgsl`
-resolve every page through `page_table_values`, but the writers (`kv_append`,
-`qkv_fused`, `qk_norm_rope_append`, `kv_quantize_int8`, `mla_kv_write`) do not
-take it at all and compute `position / PAGE_SIZE` directly.
+The engine still fills `page_table_values` with the identity (Phase 3's
+allocator is not built), but the table is now honoured on both sides:
+`attention*.wgsl` resolve every page through it, and so do the writers
+(`kv_append`, `qk_norm_rope_append`, `kv_quantize_int8`, and the five
+`qkv_fused*` siblings) — 2026-12-23, PAGING_PLAN §2.2 (E-022). `mla_kv_write`
+still computes `position * L` (Phase 4; MLA is not shipped).
 
 ```bash
-node scripts/paging-test.mjs llama32     # falsifier; --expect-fail is the DEFAULT
+node scripts/paging-test.mjs llama32     # writers honour the table; --expect-fail for pre-§2.2 behaviour
 node scripts/paging-measure.mjs --full   # the four transfer rates
 node scripts/prefix-stability-test.mjs --list
 ```
@@ -621,8 +623,10 @@ Phase 0 is complete and its four results are load-bearing:
   the one template BENCH.md already records breaking.
 - Save 0.29 s / restore 0.36 s for 625 MiB, 56x under the threshold.
   `writeBuffer` is the slowest link, not the disk.
-- A permuted table changes the logits on HEAD, as it must. `paging-test.mjs`
-  asserts that today and flips to `--expect-pass` when Phase 2 lands.
+- A permuted table leaves logits bit-identical now that the writers take it:
+  `paging-test.mjs llama32` asserts max|Δ| = 0 in scalar, shipped and int8KV
+  modes (E-022); before §2.2 it recorded max|Δ| 9.55–10.4, all 128,256 logits
+  differing.
 
 ## Cross-site context
 

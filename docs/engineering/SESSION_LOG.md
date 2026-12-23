@@ -770,3 +770,47 @@ exercise a distinct free fallback model (ZTVM-009).
 - **UNRUN / notes**: matrix-unit E5 arm and 32-lane `_sg` tests remain
   hardware-blocked; no weights/real-weight/browser run; Kev packed path is
   kernel-verified, not run end-to-end here. Recorded E-021 and ZTVM-020.
+
+## 2026-12-23 — Session 1, phase 28: KV page-table writers + llama32 gate
+
+- **Owner**: continue the ZeroTVM main improvements plan, now inference-first.
+- **Gap chosen**: PAGING_PLAN §2.2 — writers ignored `page_table_values`
+  (`position / PAGE_SIZE`) while readers resolved the table, so any permuted
+  table silently corrupted KV.
+- **Local weights unlock**: downloaded public
+  `mlx-community/Llama-3.2-1B-Instruct-4bit` (695,283,921 B safetensors +
+  config/tokenizer/index) into gitignored
+  `.weights-local/Llama-3.2-1B-Instruct-4bit`; full-model gates now run on
+  local Chrome/WebGPU.
+- **Pre-fix baseline** (`node scripts/paging-test.mjs llama32`): identity
+  controls 0; reverse/rotate/page-0→high `max|Δ|` 9.55–10.4, all 128,256 logits
+  differ, both scalar and shipped modes; weights ready 13s.
+- **Change**:
+  - 8 writers take a trailing `page_table_values` binding and resolve
+    `page_no` through it (`kv_append` b5, `kv_quantize_int8` b6,
+    `qk_norm_rope_append` b7, five `qkv_fused*` b7); slot fixed to logical
+    `position % PAGE_SIZE` (the tests caught `position - page_no * PAGE_SIZE`
+    using the physical page).
+  - `engine-core.ts` binds `B.pageValues` at all writer bind-group sites
+    (decode hybrid/unfused/fused/qkFused and chunk path).
+  - `model-smoke.html` `__pageTableCheck` gains int8 KV allocation + per-arm
+    cleanup; `scripts/paging-test.mjs` defaults to bit-identity, adds
+    `--expect-fail` and an `int8KV` mode.
+  - Kernel tests use shuffled tables for all writers (`run.mjs`,
+    `compile-qwen.mjs`, `compile-qwen35.mjs`; `real-weights.mjs` binding).
+- **Verification**: test-first red on old shaders (`kv_append` 6144
+  mismatches, `qkv_fused` rel err 1.00, binding validation errors). After:
+  `paging-test.mjs llama32` 12/12 PASS `max|Δ|` 0.00 (0/128,256 differ) across
+  scalar/shipped/int8KV × 4 permutations; `test:kernels` 33/33 (25 skipped
+  sg32); `test:kernels:qwen` 18/18 (8 skipped); qwen35/qwen38 27/0/4 unrun
+  each; `chunk-prefill-test llama32` PASS token-identical (24 tokens/150
+  prompt, 3 chunks/6 total, 0 GPU errors); `tests/e2e/llama32.test.ts` PASS
+  1/1 (76.84s; one cold run hit the 360s vitest timeout before a diagnostic
+  showed 30s boot — two subsequent runs passed); `typecheck` 0; `test:unit`
+  1576/1576; `build` 0. Teeth: mutating `kv_append` to honor the table only on
+  page 0 failed `kv_append` (6144) and paging scalar/shipped reverse 1.98 /
+  rotate 4.52 (128,256/128,256 differ); int8 stayed green; restored green.
+- **UNRUN / notes**: 32-lane subgroup qkv_fused variants runtime UNRUN
+  (compiled); no qwen3/Phi-3 weights, so qk_norm_rope_append/qkv_fused*
+  end-to-end UNRUN; `real-weights.mjs` UNRUN; MLA flat (Phase 4); engine table
+  still identity until Phase 3. Recorded E-022 and ZTVM-021.

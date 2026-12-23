@@ -645,3 +645,37 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
 - **Remaining uncertainty**: matrix-unit E5 arm and 32-lane `_sg` tests UNRUN;
   no real-weight/browser or end-to-end Kev run; `validate-model` still ~20
   tokens vs 32k.
+
+## ZTVM-021 — KV page-table writers + llama32 full-model paging gate
+
+- **Priority**: P1 (inference correctness: page-table permuted writes corrupted
+  KV silently; blocks Phase 3 allocator)
+- **Evidence**: `PAGING_PLAN.md` §2.2; all eight writers computed
+  `position / PAGE_SIZE`; pre-fix `paging-test.mjs llama32` gave `max|Δ|`
+  9.55–10.4 with all 128,256 logits differing.
+- **Affected modules**: `kv_append.wgsl`, `qk_norm_rope_append.wgsl`,
+  `kv_quantize_int8.wgsl`, `qkv_fused.wgsl`, `qkv_fused_sg.wgsl`,
+  `qkv_fused_sg_vec4.wgsl`, `qkv_fused_tiled_sg.wgsl`,
+  `qkv_fused_tiled2sg.wgsl`, `src/zero-tvm/engine-core.ts`,
+  `model-smoke.html`, `scripts/paging-test.mjs`, `tests/kernels/*`, docs.
+- **Acceptance criteria**: every writer resolves `page_table_values` and keeps
+  `slot` from the logical position; engine binds `B.pageValues` at all decode
+  and chunk writer sites; shuffled-table kernel tests for each writer; pre-fix
+  `paging-test` falsifier fails and post-fix passes with `max|Δ| = 0` for
+  scalar, shipped and int8KV; mutation of a writer turns tests red.
+- **Verification commands**: `node scripts/paging-test.mjs llama32`,
+  `npm run test:kernels`, `npm run test:kernels:qwen`,
+  `npm run test:kernels:qwen35`, `npm run test:kernels:qwen38`,
+  `node scripts/chunk-prefill-test.mjs llama32`,
+  `vitest run tests/e2e/llama32.test.ts`, `npm run typecheck`,
+  `npm run test:unit`, `npm run build`.
+- **Hardware requirements**: GPU with f16; llama32 mirror (~0.7 GB, public
+  mlx-community mirror) for full-model gates; 32-lane subgroups for `_sg`
+  variants (UNRUN here).
+- **Status**: `done` (2026-12-23, E-022). Pre-fix paging-test max|Δ| 9.55–10.4;
+  post-fix 12/12 PASS max|Δ| 0.00; test:kernels 33/33, qwen 18/18, qwen35/38
+  27/0/4 unrun; chunk-prefill llama32 token-identical; llama32 e2e PASS;
+  mutation teeth confirmed; typecheck/unit(1576)/build green.
+- **Remaining uncertainty**: `_sg` qkv_fused variants runtime UNRUN on 16-lane
+  adapter; no qwen3/Phi-3 weights so qk_norm_rope_append/qkv_fused* full-model
+  UNRUN; MLA flat (Phase 4); engine table still identity until Phase 3.

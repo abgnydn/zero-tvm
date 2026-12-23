@@ -747,3 +747,91 @@ Red→green evidence for the audit-driven fixes:
   weights/real-weight or browser run; the Kev packed path itself is still only
   kernel-tested here (no end-to-end decision-model run); `validate-model` ~20
   tokens vs 32k.
+
+## E-022 — KV page-table writers + llama32 full-model paging gate (2026-12-23)
+
+- **Gap**: `PAGING_PLAN.md` §2.2. Every KV *writer* (`kv_append`,
+  `qk_norm_rope_append`, `kv_quantize_int8`, the five `qkv_fused*` siblings)
+  computed `position / PAGE_SIZE` and ignored `page_table_values`, while the
+  readers resolved every page through it. The engine's table is still the
+  identity, so a permuted table silently corrupted the cache (fluent wrong
+  output, not a crash) — blocking Phase 3's resident allocator.
+- **New local capability**: downloaded `.weights-local/Llama-3.2-1B-Instruct-4bit`
+  from the public `mlx-community` mirror (model.safetensors 695,283,921 B +
+  index/config/tokenizer; `.weights-local/` is gitignored). This primes the
+  dense MLX fixture and enables real full-model gates on the local GPU.
+- **Pre-fix baseline (falsifier on HEAD, `node scripts/paging-test.mjs llama32`,
+  pre-change script default expectation)**:
+  - weights ready 13s (1 shard, 228 buffers); 88 tokens = 6 pages of 2048.
+  - identity controls (scalar + shipped): `max|Δlogit|` 0.00 (0/128,256).
+  - reverse / rotate / page-0→high: `max|Δlogit|` 10.4 / 9.55 / 9.61 in scalar
+    and 10.4 / 9.56 / 9.61 in shipped; 128,256/128,256 logits differed.
+- **Change**:
+  - Shaders: `kv_append` (binding 5), `kv_quantize_int8` (6),
+    `qk_norm_rope_append` (7), `qkv_fused` / `_sg` / `_sg_vec4` / `_tiled_sg` /
+    `_tiled2sg` (7) now resolve `page_no = page_table_values[position /
+    PAGE_SIZE]`. **Slot arithmetic bug caught by the tests**: the first cut kept
+    `slot = position - page_no * PAGE_SIZE`, which subtracts the *physical*
+    page number; the shuffled fixtures failed immediately (`qkv_fused` max rel
+    err 4.35e2) and the fix uses `position % PAGE_SIZE`. Bindings appended at
+    the end so a missed bind site fails loudly instead of shifting buffers.
+  - `engine-core.ts`: appended `B.pageValues` to every writer bind group —
+    decode hybrid int8/f16, unfused qkFused and int8/f16 append, fused int8
+    quantizer, fused f16 `qkv_fused*`, and both chunk-path append/quantize
+    sites.
+  - `model-smoke.html` `__pageTableCheck`: allocates int8 KV for `int8KV`
+    variants and frees the engine + KV buffers per arm.
+  - `scripts/paging-test.mjs`: default now asserts bit-identical logits under
+    every permutation; `--expect-fail` keeps the pre-fix assertion available;
+    added an `int8KV` mode (words + scales writers).
+  - Kernel tests now pass shuffled tables: `run.mjs` (`kv_append`,
+    `qkv_fused`; registered `qkv_fused_tiled_sg` / `qkv_fused_tiled2sg` at
+    minSg 32), `compile-qwen.mjs` (`qk_norm_rope_append`, `qkv_fused`,
+    `kv_append`, `kv_quantize_int8`), `compile-qwen35.mjs`
+    (`kv_quantize_int8_wide`, gated-attn chain binding), `real-weights.mjs`
+    (identity table binding added; not run).
+- **Test-first red baseline**: with the new shuffled fixtures and old shaders,
+  `npm run test:kernels` failed `kv_append` (6144 mismatched cache slots) and
+  `qkv_fused` (max rel err 1.00), plus WebGPU validation errors for missing
+  bindings 5/7.
+- **Measured after (Intel UHD gen-12lp, local Chrome/WebGPU, portable Node
+  26.15.1)**:
+  - `node scripts/paging-test.mjs llama32`: **12/12 PASS, `max|Δlogit|` 0.00
+    (0/128,256 differ)** for identity (control), reverse, rotate-by-1 and
+    page-0→high in scalar, shipped and int8KV modes; before the change the same
+    script gave 9.55–10.4.
+  - `npm run test:kernels`: **33/33 kernels correct** (25 skipped — 32-lane
+    subgroups unavailable on this 16-lane adapter), including `kv_append` 0
+    mismatches and `qkv_fused` max rel err 7.99e-4.
+  - `npm run test:kernels:qwen`: **18/18 correct** (8 skipped), including
+    `qk_norm_rope_append` max abs err 9.77e-4 / 0 stray writes,
+    `kv_quantize_int8` 0 bad scales, `kv_append` 0 mismatches.
+  - `test:kernels:qwen35` / `:qwen38`: 27 passed / 0 failed / 4 unrun of 31
+    each; `kv_quantize_int8_wide` packed with shuffled page table; gated-attn
+    chain 3 decode steps max err 1.93e-3 / 2.20e-3.
+  - `node scripts/chunk-prefill-test.mjs llama32`: PASS scalar and shipped
+    token-identical (24 tokens over 150-token prompt; 3 chunks in one arm,
+    6 total; 0 GPU errors; chunked 6.76s vs per-token 11.20s scalar, 7.28s vs
+    9.66s shipped).
+  - `tests/e2e/llama32.test.ts`: PASS (1/1, final run 76.84s; reply asserted
+    to contain "paris" and stop cleanly). First cold run timed out at the
+    360s vitest timeout before diagnosis; a diagnostic showed boot healthy at
+    30s (Ready) and two later runs passed (119.10s, 76.84s) — recorded as
+    harness/host variance, not a product failure.
+  - `npm run typecheck` exit 0; `npm run test:unit` 1576/1576 (65 files,
+    67.29s); `npm run build` exit 0.
+- **Teeth check**: mutated `kv_append.wgsl` to honor the table only for logical
+  page 0 (`select(page_table_values[logical], logical, logical != 0)`).
+  `npm run test:kernels` failed `kv_append` (6144 mismatches) while `qkv_fused`
+  stayed green; `paging-test.mjs llama32` failed scalar and shipped reverse
+  (`max|Δ|` 1.98) and rotate (`4.52`) with all 128,256 logits differing, while
+  int8KV stayed green (different writer) and the page-0→high permutation
+  passed as expected (page 0 still honored). Restored; final paging run 12/12
+  PASS.
+- **Limits / UNRUN**: `qkv_fused_sg`, `_sg_vec4`, `_tiled_sg`, `_tiled2sg`
+  runtime tests are UNRUN on this 16-lane adapter (compiled only); no qwen3 or
+  Phi-3 weights locally, so `qk_norm_rope_append` and `qkv_fused*` are verified
+  at kernel level with shuffled tables (Phi-3/Qwen3 dims), not end-to-end;
+  `real-weights.mjs` needs mlx reference dumps; MLA stays flat (Phase 4); the
+  engine's own table remains the identity until Phase 3; `validate-model`
+  still ~20 tokens vs 32k.
