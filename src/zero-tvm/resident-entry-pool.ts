@@ -16,6 +16,12 @@
  * `ids` is cut to `keptPages * pageSize` and `columns` is its original leading
  * slice. Nothing is ever removed from the middle of an entry: no holes.
  *
+ * Ownership contract: `register` accepts only ENTRY-OWNED columns — pooled,
+ * state `referenced`, at least one live reference (§3.4 captureEntry's
+ * shape). An unpooled column belongs to a live sequence; pooling it would make
+ * the sequence's later release drop the column to COLD while the entry still
+ * names it, so registration refuses it rather than trusting the caller.
+ *
  * WHY NOT PLAIN LRU (the plan's own counterexample)
  * -------------------------------------------------
  * The pool is a prefix pool: entries cannot be relocated or partially reused,
@@ -47,7 +53,15 @@
  * ALLOCATOR WIRING: the constructor installs `pool.setReclaimer(() =>
  * this.reclaim(1))`, so a PageColumnPool that runs out of free and cold
  * columns asks the registry for one column before returning null. One registry
- * per pool.
+ * per pool: installing a second while the first is still attached throws, and
+ * `dispose()` removes this registry's hook (idempotent).
+ *
+ * FREE ORDERING CAVEAT: eviction frees tail columns synchronously
+ * (release -> cold -> evict). No engine path constructs this registry yet, so
+ * nothing GPU-resident can still read those columns. Wiring it into an engine
+ * must route the frees through DeferredReleases after GPU completion, exactly
+ * like SequencePageTable.detach (§3.3/§3.4) — a pipelined submit can still be
+ * reading a column that eviction would otherwise hand out immediately.
  */
 
 import type { PageColumnPool } from './page-column-pool.js'
@@ -90,6 +104,7 @@ export class ResidentEntryPool {
   private readonly entriesById = new Map<string, EntryState>()
   private readonly ownerByColumn = new Map<number, string>()
   private tick = 0
+  private readonly reclaimOne = (): number => this.reclaim(1)
 
   constructor(opts: ResidentEntryPoolOptions) {
     if (!Number.isInteger(opts.pageSize) || opts.pageSize < 1) {
@@ -103,8 +118,18 @@ export class ResidentEntryPool {
     this.pageSize = opts.pageSize
     this.floorPages = floorPages
     // Exhaustion hook: alloc() asks reclaim(1) only after free and cold are
-    // both empty, then retries once if a column was freed.
-    this.pool.setReclaimer(() => this.reclaim(1))
+    // both empty, then retries once if a column was freed. setReclaimer
+    // throws if another registry (or hook) already owns the pool's slot.
+    this.pool.setReclaimer(this.reclaimOne)
+  }
+
+  /**
+   * Detach this registry's reclaimer from the pool (teardown; idempotent).
+   * The registry stays usable for register/touch/truncate/reclaim; only
+   * automatic eviction on alloc() exhaustion stops.
+   */
+  dispose(): void {
+    this.pool.clearReclaimer(this.reclaimOne)
   }
 
   get size(): number {
@@ -134,11 +159,12 @@ export class ResidentEntryPool {
 
   /**
    * Register a resident entry and ADOPT its existing live reference per
-   * column (§3.4 captureEntry's entry-owned columns). Columns are marked
-   * `pooled` so a later release puts them in COLD rather than FREE. Rejects
-   * malformed entries, free/cold columns (the entry must hold a live
-   * reference), duplicates within the entry, and columns already owned by
-   * another registered entry.
+   * column (§3.4 captureEntry's entry-owned columns: pooled, state
+   * `referenced`, one live reference). Rejects malformed entries, free/cold
+   * columns, UNPOOLED columns (a live sequence's own column would go COLD on
+   * its release while the entry still names it), duplicates within the entry,
+   * columns already owned by another registered entry, and pools whose
+   * reclaimer slot is already taken by another registry.
    */
   register(id: string, entry: ResidentEntry): ResidentEntryRecord {
     if (typeof id !== 'string' || id.length === 0) {
@@ -179,8 +205,13 @@ export class ResidentEntryPool {
           `ResidentEntryPool.register(${id}): column ${c} is ${this.pool.stateOf(c)} — the entry must hold a live reference`,
         )
       }
+      if (!this.pool.isPooled(c)) {
+        throw new Error(
+          `ResidentEntryPool.register(${id}): column ${c} is not pooled — only entry-owned columns (captureEntry) ` +
+          'may be registered; an unpooled sequence column would be released to FREE while the entry still names it',
+        )
+      }
     }
-    for (const c of columns) this.pool.markPooled(c)
     const now = ++this.tick
     const state: EntryState = { id, ids, columns, lastUsed: now, insertedAt: now }
     this.entriesById.set(id, state)

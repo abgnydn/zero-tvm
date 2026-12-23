@@ -75,9 +75,9 @@ describe('ResidentEntryPool registration', () => {
     expect(reg.get('a')?.columns).toEqual([0, 1, 2])
   })
 
-  it('rejects malformed entries, non-referenced columns and double ownership', () => {
+  it('rejects malformed entries, non-referenced or unpooled columns and double ownership', () => {
     const pool = new PageColumnPool(8)
-    const entry = makeEntry(pool, 20) // 2 pages: [0, 2]? ascending 0,1
+    const entry = makeEntry(pool, 20) // 20 tokens → 2 pages, ascending columns 0,1
     const reg = new ResidentEntryPool({ pool, pageSize: PAGE })
     expect(() => new ResidentEntryPool({ pool, pageSize: 0 })).toThrow(/pageSize/)
     expect(() => new ResidentEntryPool({ pool, pageSize: PAGE, floorPages: 0 })).toThrow(/floorPages/)
@@ -105,6 +105,18 @@ describe('ResidentEntryPool registration', () => {
     coldPool.release(coldCol)
     const coldReg = new ResidentEntryPool({ pool: coldPool, pageSize: PAGE })
     expect(() => coldReg.register('x', { ids: [1], columns: [coldCol] })).toThrow(/is cold/)
+
+    // An unpooled live sequence column is NOT an entry column: refusing it
+    // keeps the sequence's later release from sending it COLD while an entry
+    // still names it.
+    const seqPool = new PageColumnPool(4)
+    const seq = new SequencePageTable(seqPool, PAGE)
+    seq.ensurePages(1) // col 0: referenced, unpooled, one ref
+    const seqReg = new ResidentEntryPool({ pool: seqPool, pageSize: PAGE })
+    expect(() => seqReg.register('s', { ids: [1], columns: [0] })).toThrow(/not pooled/)
+    expect(seqPool.isPooled(0)).toBe(false)
+    expect(seqPool.counts()).toEqual({ free: 3, cold: 0, referenced: 1 })
+    expect(seqReg.size).toBe(0)
 
     reg.register('a', entry)
     expect(() => reg.register('a', entry)).toThrow(/already registered/)
@@ -290,6 +302,43 @@ describe('ResidentEntryPool cost-aware victim order', () => {
 })
 
 describe('PageColumnPool reclaimer hook (§3.5 wiring)', () => {
+  it('owns the pool reclaimer exclusively and releases it on dispose', () => {
+    const pool = new PageColumnPool(6)
+    const entry = makeEntry(pool, 6 * PAGE) // fills the pool: 6 pages [0..5]
+    const first = new ResidentEntryPool({ pool, pageSize: PAGE, floorPages: 2 })
+    first.register('e', entry)
+    // A second registry cannot silently steal the reclaimer slot.
+    expect(() => new ResidentEntryPool({ pool, pageSize: PAGE })).toThrow(/already installed/)
+    // dispose() is idempotent and stops automatic eviction.
+    first.dispose()
+    first.dispose()
+    expect(pool.alloc()).toBeNull()
+    expect(first.get('e')?.columns.length).toBe(6)
+    // With the slot free another registry can install itself; manual reclaim
+    // on the first registry still works.
+    const second = new ResidentEntryPool({ pool, pageSize: PAGE, floorPages: 2 })
+    expect(second.size).toBe(0)
+    expect(first.reclaim(1)).toBe(1)
+    expect(first.get('e')?.columns.length).toBe(5)
+    expect(pool.alloc()).not.toBeNull()
+  })
+
+  it('an alloc() made from inside the reclaimer returns null instead of recursing', () => {
+    const pool = new PageColumnPool(1)
+    const only = pool.alloc()!
+    let inner: number | null | undefined
+    let calls = 0
+    pool.setReclaimer(() => {
+      calls++
+      inner = pool.alloc()
+      return 0
+    })
+    expect(pool.alloc()).toBeNull()
+    expect(calls).toBe(1)
+    expect(inner).toBeNull()
+    expect(pool.liveRefCount(only)).toBe(1)
+  })
+
   it('calls the reclaimer only when free and cold are exhausted and retries once', () => {
     const pool = new PageColumnPool(2)
     const first = pool.alloc()!

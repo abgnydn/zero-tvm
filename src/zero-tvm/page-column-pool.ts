@@ -8,9 +8,10 @@
  * nobody wants anyway: a prefix's page must leave every layer together.
  *
  * PURE TYPESCRIPT — no GPUDevice, no DOM. `SequencePageTable` (sequence-page-
- * table.ts, Phase 3.3) maps one sequence's logical pages onto these columns;
- * attach with tail-page COW (3.4) and entry-level LRU eviction (3.5) are built
- * on top of the same primitives later.
+ * table.ts, §3.3) maps one sequence's logical pages onto these columns;
+ * §3.4's attach (tail-page COW) shares them by reference/retain;
+ * `ResidentEntryPool` (resident-entry-pool.ts, §3.5) registers entries on one
+ * pool and evicts tail pages through the optional reclaimer hook below.
  *
  * STATE AND THE BUG THIS SHAPE PREVENTS
  * -------------------------------------
@@ -27,7 +28,8 @@
  *     free:       liveRefs == 0, pooled=0 (unowned; ready)
  *
  * `alloc()` returns a free column if one exists, else reclaims a COLD,
- * UNPINNED column, else returns null. It never throws on exhaustion: it is
+ * UNPINNED column, else asks the installed §3.5 reclaimer for one column and
+ * retries once, else returns null. It never throws on exhaustion: it is
  * called while building a command encoder, and a pool that can wedge the
  * engine is worse than one that falls back. Pinned columns (protecting a hot
  * entry from eviction) are skipped by both alloc and evict.
@@ -77,6 +79,9 @@ export class PageColumnPool {
   /** §3.5 eviction hook: called only when free and cold cannot supply a
    *  column; returns the number of columns it freed (0 = none). */
   private reclaimer: (() => number) | null = null
+  /** Reentrancy guard: an alloc() made from inside the reclaimer gets null
+   *  instead of recursing. */
+  private inReclaimer = false
 
   constructor(capacity: number, order: PageColumnOrder = 'ascending') {
     if (!Number.isInteger(capacity) || capacity < 1) {
@@ -111,11 +116,24 @@ export class PageColumnPool {
    * stack nor the cold stack can supply a column. It must free columns
    * (releasing / evicting registered entry tails) and return how many it
    * freed; `alloc()` retries the free/cold scan once when that count is
-   * positive and otherwise returns null. It must NOT call `alloc()` itself.
-   * At most one reclaimer exists per pool (ResidentEntryPool installs one).
+   * positive and otherwise returns null. An `alloc()` made from inside the
+   * reclaimer returns null (no recursion). At most ONE reclaimer exists per
+   * pool: installing a different one while another is present throws —
+   * ResidentEntryPool.dispose() clears its own.
    */
   setReclaimer(fn: (() => number) | null): void {
+    if (fn !== null && this.reclaimer !== null && this.reclaimer !== fn) {
+      throw new Error('PageColumnPool.setReclaimer: a reclaimer is already installed — clear it first (ResidentEntryPool.dispose())')
+    }
     this.reclaimer = fn
+  }
+
+  /** Remove the reclaimer when `fn` is the installed one (or when no `fn` is
+   *  given); a different installed reclaimer is left untouched. */
+  clearReclaimer(fn?: () => number): void {
+    if (this.reclaimer === null) return
+    if (fn !== undefined && this.reclaimer !== fn) return
+    this.reclaimer = null
   }
 
   /** Free first, then cold and unpinned; null when neither supplies one. */
@@ -154,8 +172,14 @@ export class PageColumnPool {
   alloc(): number | null {
     const col = this.takeAvailable()
     if (col !== null) return col
-    if (this.reclaimer) {
-      const freed = this.reclaimer()
+    if (this.reclaimer && !this.inReclaimer) {
+      let freed = 0
+      this.inReclaimer = true
+      try {
+        freed = this.reclaimer()
+      } finally {
+        this.inReclaimer = false
+      }
       if (freed > 0) return this.takeAvailable()
     }
     return null
