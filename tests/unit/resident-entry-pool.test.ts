@@ -508,3 +508,82 @@ describe('PageColumnPool reclaimer hook (§3.5 wiring)', () => {
     expect(pool.liveRefCount(a)).toBe(1)
   })
 })
+
+describe('ResidentEntryPool unregister (§3.9 whole-entry removal)', () => {
+  it('releases shared refs for the parent and frees the child\'s sole-owner columns', () => {
+    const pool = new PageColumnPool(12)
+    const reg = new ResidentEntryPool({ pool, pageSize: PAGE, floorPages: 2 })
+    const parent = makeEntry(pool, 6 * PAGE) // cols 0..5
+    reg.register('P', parent)
+    const child = childEntry(pool, parent, 4, 2) // shared 0..3 + private 6,7
+    reg.register('C', child)
+
+    // Remove the parent: its private cols 4,5 (sole owner) free; shared 0..3
+    // stay referenced+pooled for the child with refs 1.
+    expect(reg.unregister('P')).toBe(6)
+    expect(reg.get('P')).toBeUndefined()
+    expect(reg.size).toBe(1)
+    for (let c = 0; c < 4; c++) {
+      expect(pool.liveRefCount(c)).toBe(1)
+      expect(pool.isPooled(c)).toBe(true)
+      expect(pool.stateOf(c)).toBe('referenced')
+    }
+    expect(pool.stateOf(4)).toBe('free')
+    expect(pool.stateOf(5)).toBe('free')
+    expect(pool.stateOf(6)).toBe('referenced')
+    expect(pool.stateOf(7)).toBe('referenced')
+    expect(pool.counts()).toEqual({ free: 6, cold: 0, referenced: 6 })
+
+    // Remove the child: every remaining column is sole-owner refs 1 -> FREE.
+    expect(reg.unregister('C')).toBe(6)
+    expect(reg.size).toBe(0)
+    expect(reg.ids()).toEqual([])
+    expect(pool.counts()).toEqual({ free: 12, cold: 0, referenced: 0 })
+    expect(() => reg.unregister('C')).toThrow(/unknown entry/)
+  })
+
+  it('defers sole-owner last-reference columns to the release sink', () => {
+    const pool = new PageColumnPool(6)
+    const entry = makeEntry(pool, 4 * PAGE) // cols 0..3
+    const sunk: number[][] = []
+    const reg = new ResidentEntryPool({
+      pool, pageSize: PAGE, floorPages: 2,
+      release: (cols) => sunk.push([...cols]),
+    })
+    reg.register('e', entry)
+    expect(reg.unregister('e')).toBe(4)
+    expect(reg.size).toBe(0)
+    expect(sunk).toEqual([[0], [1], [2], [3]])
+    for (let c = 0; c < 4; c++) {
+      // Not freed yet: GPU may still read it; pooled cleared so the sink's
+      // release goes straight to FREE.
+      expect(pool.stateOf(c)).toBe('referenced')
+      expect(pool.liveRefCount(c)).toBe(1)
+      expect(pool.isPooled(c)).toBe(false)
+    }
+    for (let c = 0; c < 4; c++) pool.release(c)
+    expect(pool.counts()).toEqual({ free: 6, cold: 0, referenced: 0 })
+  })
+
+  it('leaves an attached sequence\'s reference intact when its entry is unregistered', () => {
+    const pool = new PageColumnPool(8)
+    const reg = new ResidentEntryPool({ pool, pageSize: PAGE, floorPages: 2 })
+    const entry = makeEntry(pool, 4 * PAGE) // cols 0..3, refs 1
+    reg.register('P', entry)
+    const seq = new SequencePageTable(pool, PAGE)
+    seq.attachPrefix(entry.columns, null) // retains -> refs 2
+    expect(pool.liveRefCount(0)).toBe(2)
+
+    // No other owner / no sink: sole-owner refs 2 means releasing the entry's
+    // reference leaves the sequence's reference intact, pooled cleared.
+    expect(reg.unregister('P')).toBe(4)
+    for (let c = 0; c < 4; c++) {
+      expect(pool.stateOf(c)).toBe('referenced')
+      expect(pool.liveRefCount(c)).toBe(1)
+      expect(pool.isPooled(c)).toBe(false)
+    }
+    expect(pool.counts()).toEqual({ free: 4, cold: 0, referenced: 4 })
+    for (const c of seq.dropMappings()) pool.release(c)
+    expect(pool.counts()).toEqual({ free: 8, cold: 0, referenced: 0 })
+  })
+})

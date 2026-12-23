@@ -17,6 +17,10 @@
 //      from-zero forwardLogits bit-for-bit (max|Δ| = 0)
 //   5. the parent E1 is still the first sufficient owner for its own 64-token
 //      prefix: lookup/attach pick E1, reuse starts at 64
+//   6. §3.9 unregister: removing E1 drops refs 2->1 on shared columns 0..3
+//      (still pooled for E2, no column freed); removing E2 frees all 7 columns
+//      through DeferredReleases (pending drained to 0), registry empty, lookup
+//      misses
 // All pool counts return to entries-only (7 referenced, free rest, pending 0)
 // after each detach.
 
@@ -137,11 +141,31 @@ try {
     res.poolEnd.pendingReleases === 0 && res.poolEnd.mapped === 0,
     `counts ${JSON.stringify(res.poolEnd.counts)} pending ${res.poolEnd.pendingReleases}`)
 
+  const u1 = res.unreg.afterE1
+  check('unregister parent: shared refs 2→1 stay pooled, child keeps all 7 columns',
+    u1.counts.referenced === 7 && u1.counts.free === res.spec.poolPages - 7 &&
+    u1.pendingReleases === 0 &&
+    u1.refs.length === 7 && u1.refs.every((r) => r === 1) &&
+    u1.pooled.every((p) => p === true) &&
+    u1.registry.length === 1 && u1.registry[0].id === 'E2' && u1.registry[0].pages === 7,
+    `refs [${u1.refs.join(',')}] pooled [${u1.pooled.join(',')}] ` +
+    `registry ${u1.registry.map((r) => `${r.id}:${r.pages}`).join(' ')}`)
+
+  const u2 = res.unreg.afterE2
+  check('unregister child: all 7 columns freed via DeferredReleases, registry empty',
+    u2.counts.free === res.spec.poolPages && u2.counts.referenced === 0 &&
+    u2.counts.cold === 0 && u2.pendingReleases === 0 &&
+    u2.registry.length === 0 &&
+    res.unreg.lookupEntryId === null && res.unreg.lookupBlocks === 0,
+    `counts ${JSON.stringify(u2.counts)} pending ${u2.pendingReleases} ` +
+    `registry ${u2.registry.length} lookup ${res.unreg.lookupEntryId}/${res.unreg.lookupBlocks} blocks`)
+
   const gpuErrs = await page.evaluate(() => window.__gpuErrs())
   check('GPU errors', gpuErrs === 0, `${gpuErrs} uncaptured`)
 
   console.log(`\n${failed ? 'FAILED' : 'PASSED'}: capture-while-attached produced a shared-prefix child entry; ` +
-    'the child serves longer prompts bit-exactly, the parent still serves its own prefix, and shared columns never double-free.')
+    'the child serves longer prompts bit-exactly, the parent still serves its own prefix, shared columns never ' +
+    'double-free, and unregistering both entries returns every column to the pool.')
 } finally {
   await stopHarness()
 }

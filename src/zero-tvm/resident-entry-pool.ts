@@ -24,7 +24,9 @@
  * trusting the caller. Two entries MAY share columns (a child captured from a
  * sequence attached to a parent): each holds its own reference, the column is
  * tracked under both owners, and eviction never drops a column that any other
- * entry still names — the tail truncation stops at the shared boundary.
+ * entry still names — the tail truncation stops at the shared boundary. Whole
+ * entries can be removed with `unregister(id)`, releasing their own references;
+ * shared columns stay pooled while another owner remains.
  *
  * WHY NOT PLAIN LRU (the plan's own counterexample)
  * -------------------------------------------------
@@ -264,6 +266,49 @@ export class ResidentEntryPool {
     const s = this.require(id)
     s.lastUsed = ++this.tick
     return s.lastUsed
+  }
+
+  /**
+   * Remove a whole entry and release its own reference on every column.
+   * Returns how many columns it held.
+   *
+   * Shared columns: another registered entry still owns its reference and
+   * keeps `pooled`; only this entry's reference is dropped, so the column
+   * stays referenced. Sole-owner columns: pooled is cleared (no entry owns
+   * the column any more). If a live sequence still holds a reference, dropping
+   * this entry's ref leaves the column referenced for the sequence (safe
+   * immediately); if this was the LAST live reference, the column goes to the
+   * `release` sink when present (released after GPU completion, like an
+   * eviction), otherwise straight to FREE. Throws on an unknown id.
+   */
+  unregister(id: string): number {
+    const s = this.require(id)
+    const columns = [...s.columns]
+    this.entriesById.delete(id)
+    for (const col of columns) {
+      const owners = this.ownersByColumn.get(col)
+      owners?.delete(id)
+      const soleOwner = !owners || owners.size === 0
+      if (soleOwner) this.ownersByColumn.delete(col)
+      const refs = this.pool.liveRefCount(col)
+      if (soleOwner) {
+        // No registered entry owns this column any more. Clear pooled before
+        // the reference drops so the eventual release goes to FREE (not COLD).
+        this.pool.unmarkPooled(col)
+        if (refs === 1 && this.releaseSink) {
+          // Last live reference and GPU work may still read it: defer.
+          this.releaseSink([col])
+        } else {
+          // refs > 1: attached sequence(s) keep the column referenced; safe.
+          // refs === 1 without a sink: pure registry, immediate free is fine.
+          this.pool.release(col)
+        }
+      } else {
+        // Another entry still owns its reference: pooled stays, drop ours.
+        this.pool.release(col)
+      }
+    }
+    return columns.length
   }
 
   /**

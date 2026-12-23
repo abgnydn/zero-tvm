@@ -490,6 +490,16 @@ try{
       const shortReusedStart = (await e.reuseForwardLogits(shortPrompt)).startPos
       await e.detach()
       const poolEnd = e.readPagePool()
+      // §3.9 whole-entry removal: unregister parent first (shared cols drop
+      // refs 2->1, stay pooled for the child), then the child (all columns
+      // sole-owner -> deferred through DeferredReleases -> FREE after await).
+      await e.unregisterResidentEntry('E1')
+      const poolAfterUnregE1 = e.readPagePool()
+      const registryAfterUnregE1 = e.readResidentRegistry()
+      await e.unregisterResidentEntry('E2')
+      const poolAfterUnregE2 = e.readPagePool()
+      const registryAfterUnregE2 = e.readResidentRegistry()
+      const lookAfterUnreg = e.lookupResidentPrefix(promptA)
       return {
         spec: { id: S.id, pageSize: S.pageSize, poolPages: S.poolPages },
         prefixPages: Math.ceil(prefix.length / S.pageSize),
@@ -518,6 +528,20 @@ try{
         attachShort,
         shortReusedStart,
         poolEnd: { counts: poolEnd.counts, pendingReleases: poolEnd.pendingReleases, mapped: poolEnd.mapped.length },
+        unreg: {
+          afterE1: {
+            counts: poolAfterUnregE1.counts, pendingReleases: poolAfterUnregE1.pendingReleases,
+            refs: e2.columns.map((c) => poolAfterUnregE1.refs[c]),
+            pooled: e2.columns.map((c) => poolAfterUnregE1.pooled[c]),
+            registry: registryAfterUnregE1,
+          },
+          afterE2: {
+            counts: poolAfterUnregE2.counts, pendingReleases: poolAfterUnregE2.pendingReleases,
+            registry: registryAfterUnregE2,
+          },
+          lookupEntryId: lookAfterUnreg.entryId,
+          lookupBlocks: lookAfterUnreg.blocks,
+        },
       }
     } finally {
       e.destroy()

@@ -564,6 +564,15 @@ export interface DecodeEngine {
   attachResidentPrefix(promptIds: number[]): {
     entryId: string; blocks: number; tokens: number; matched: number; reason: string
   } | null
+  /**
+   * PAGING_PLAN §3.9 — remove a registered entry whole and release its own
+   * references on every column. Shared columns stay pooled while another owner
+   * remains; sole-owner columns drop pooled and are deferred through
+   * DeferredReleases when this was their last live reference, then completion
+   * is awaited so the freed columns are actually back. Refused for MLA, stages
+   * and hybrids (no registry).
+   */
+  unregisterResidentEntry(id: string): Promise<void>
   /** TEST SEAM (§3.6) — registered resident entries' sizes and LRU ticks;
    *  null when no entry has been registered. */
   readResidentRegistry(): Array<{
@@ -4556,6 +4565,27 @@ export async function buildDecodeEngine(
     })
   }
 
+  /**
+   * PAGING_PLAN §3.9 — remove a registered entry and release its column
+   * references. Sole-owner columns whose last live reference is this entry's
+   * go through DeferredReleases (evicted columns can still be read by in-flight
+   * GPU work); awaits completion when that queued anything so the columns are
+   * actually free when this resolves. Shared columns stay pooled for their
+   * remaining owners.
+   */
+  async function unregisterResidentEntry(id: string): Promise<void> {
+    if (partial) throw new Error('unregisterResidentEntry: a pipeline stage does not hold the whole cache')
+    if (hybrid) {
+      throw new Error(
+        'unregisterResidentEntry: a hybrid entry carries a GDN recurrent-state blob; the resident index tracks KV pages only ' +
+        'and never registered one — refusing',
+      )
+    }
+    if (!residentRegistry) throw new Error(`unregisterResidentEntry: unknown entry "${id}"`)
+    residentRegistry.unregister(id)
+    if (deferred && deferred.pendingCount > 0) await awaitGpuCompletion()
+  }
+
   // ============================================================
   // Pipelined path — submitStep / generatePipelined (chat)
   // ============================================================
@@ -6224,6 +6254,7 @@ export async function buildDecodeEngine(
     registerResidentEntry: guard('registerResidentEntry', registerResidentEntry),
     lookupResidentPrefix: guard('lookupResidentPrefix', lookupResidentPrefix),
     attachResidentPrefix: guard('attachResidentPrefix', attachResidentPrefix),
+    unregisterResidentEntry: guard('unregisterResidentEntry', unregisterResidentEntry),
     readResidentRegistry: guard('readResidentRegistry', readResidentRegistry),
     detach: guard('detach', detach),
     reuseForwardLogits: guard('reuseForwardLogits', reuseForwardLogits),
