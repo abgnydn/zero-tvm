@@ -1098,3 +1098,77 @@ Red→green evidence for the audit-driven fixes:
 - **Limits / UNRUN**: real phones (iOS Safari / Android) not profiled; CI's
   lavapipe e2e job will run the geometry assertions headless. The no-JS
   fallback still has no static value line before `#swarm`.
+
+## E-027 — PAGING_PLAN §3.4: resident attach + tail-page COW (2026-12-23)
+
+- **Scope**: attach a frozen resident KV prefix to a sequence by sharing its
+  full pages through the pool reference count and copying only a partial tail
+  page on write. Pure-attention whole-model engines only; hybrid (GDN blob),
+  MLA and pipeline stages refuse.
+- **Change**:
+  - `sequence-page-table.ts`: `ResidentEntry`; `SequencePageTable.attachPrefix(
+    fullColumns, tailSource)` retains full pages (`pool.retain`), allocates
+    ONE fresh column for the tail if present (validating the tail source
+    without referencing it), rolls back retained refs on exhaustion, returns
+    the assignments; `dropMappings()` drops the mapping and returns the
+    sequence's columns for the caller to release.
+  - `engine-core.ts`: keeps `columnPool` + `DeferredReleases`; every
+    `queue.submit` goes through `submitEncoder()` (counts submits).
+    `captureEntry()` marks mapped columns pooled, takes one entry reference
+    each, drops the sequence refs synchronously, clears absorbed.
+    `attachEntry(entry)` (empty engine only) shares full pages by reference,
+    copies the partial tail into a fresh column per KV buffer and per int8
+    scales buffer through one tracked scratch page in ONE encoder (WebGPU
+    rejects same-buffer `copyBufferToBuffer`: first run failed with "Source and
+    destination are the same buffer" and zeroed tail copies), publishes the
+    adopted page table entries with the usual 4-byte writes, sets absorbed to
+    the entry ids and `attachedFloor = L`. `detach()` drops mappings, clears
+    floor/absorbed/GDN position/rewind ring, routes refs through
+    `DeferredReleases` and confirms after `await queue.onSubmittedWorkDone()`.
+    Guard: `writeStepState` and `chunkPrefill.record` throw for positions
+    below `attachedFloor`; `resetKVTracking` throws while attached;
+    `importKV` returns false while attached. Seams: `reuseForwardLogits`,
+    `readPagePool`.
+  - `tests/unit/sequence-page-table.test.ts`: five unit cases (share + private
+    tail, page-aligned no allocation, refusals/duplicates/free columns, rollback
+    on exhaustion, dropMappings).
+  - `model-smoke.html` `__attachCheck` + `scripts/attach-test.mjs`: the gate.
+- **Scope vs plan text**: attach is `attachEntry(entry)` on an empty engine
+  instead of `attach(entry, promptIds)` (the floor guard enforces extension).
+  Entries hold one live reference per column, so alloc cannot reclaim them
+  while alive; the plan's cold-entry accounting and "pooled bit moves to the
+  COW'd tail on in-place extension" belong with live-entry publishing + §3.5.
+- **Measured (llama32, local Chrome/WebGPU + `--descending`)**:
+  - entry 53 tokens = 3 full + 5-slot tail (4 pages): ascending [0,1,2,3],
+    descending [2047,2046,2045,2044]; capture → referenced 4, free 2044,
+    refs 1 pooled true on all 4.
+  - arm attach A/B (12-token continuations crossing into page 4): full pages
+    refs 2 pooled; private COW tail columns 4 / 8 (descending 2043 / 2039),
+    refs 1 unpooled; entry tail col refs 1 pooled; GPU table [0,1,2,4] /
+    [0,1,2,8] (desc [2047,2046,2045,2043] / [2047,2046,2045,2039]).
+  - reuse startPos 53 of 65; reused vs fresh from-zero logits max|Δ| 0.00e+0
+    (0/128256 differ) in f16 and int8KV; entry tail bytes diff 0 (int8 scale
+    bytes diff 0 too); full page 0 diff 0.
+  - after extension: 5 mapped pages, shared prefix refs 2; detach: mapped 0,
+    referenced 4, free 2044, pending 0; entry refs back to 1.
+  - guard: divergent prompt throws `writeStepState: position 52 would rewrite
+    tokens 0..52 shared with a resident entry ... call detach()`; entry bytes
+    unchanged; double attach and capture-while-attached refuse.
+  - chunked pipelined arm: 23-token continuation, reused 53, chunks 1,
+    generated tokens identical to the from-zero control; 0 GPU errors.
+- **Mutations (all restored green)**:
+  - M1 skip the COW copy submit: gate red on logits — max|Δ| 3.24e-1 /
+    2.51e-1 (f16), 3.22e-1 / 2.49e-1 (int8KV), 0 GPU errors.
+  - M2 share the tail column instead of COW: gate red on private-tail identity,
+    pool counts and byte checks — entry tail changed 22,474 / 22,485 B (f16),
+    11,132 / 11,144 B + 352 / 351 scale bytes (int8KV), guard bytes changed;
+    logits alone stayed 0, so the byte/ownership assertions are what catch tail
+    aliasing.
+  - M3 disable the floor guard: gate red (`divergent rewind refused — did not
+    throw`) in both modes.
+- **Regression**: `paging-test.mjs llama32` PASS; `kv-export-test.mjs llama32
+  --reverse` 7/7 PASS (16/16 continuation identical, 0 GPU errors); units
+  1617/1617; typecheck 0; build 0.
+- **UNRUN**: phi3/qwen3/qwen35/embed checkpoints; hybrid/MoE real weights; GDN
+  blob attach; MLA; 32-lane subgroup / matrix-unit variants; `poolPages >
+  maxPages` exhaustion path; §3.5 eviction; §3.6 decoy.

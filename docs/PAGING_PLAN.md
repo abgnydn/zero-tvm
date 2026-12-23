@@ -382,6 +382,64 @@ Full pages shared by refcount, tail page copied. `attach(entry, promptIds)` take
 Reject the alternative (truncate to a page boundary, re-prefill the ≤15-token remainder): it makes `entry.length` lie about coverage, and on the specs without chunked prefill it is up to 15 full forward passes against one 512 KiB copy.
 *Verify:* the load-bearing case, and no other test catches a missing COW — build an entry of a deliberately **non-page-aligned** length (e.g. 20,005, tail page holds 5 of 16 slots), attach twice, continue the two sequences with **different** tokens, assert each one's final-position logits equal its own from-zero prefill at `max|Δ| = 0`.
 
+> **RESULT, 2026-12-23 — landed for pure-attention prefixes (E-027; ZTVM-026).**
+> `SequencePageTable.attachPrefix(fullColumns, tailSource)` retains the entry's
+> full logical pages onto its existing columns and allocates ONE fresh column
+> for a partial tail page (the tail source is validated but NOT referenced);
+> validation happens before mutation and retained refs are released on
+> exhaustion. `dropMappings()` returns the sequence's columns for the caller to
+> release. `engine-core.ts` keeps `columnPool` + `DeferredReleases`; every
+> `queue.submit` goes through `submitEncoder()` so submitted work is counted.
+> New `DecodeEngine` surface: `captureEntry(): ResidentEntry` (marks every
+> mapped column `pooled`, takes one entry reference on each, drops the
+> sequence's refs synchronously, clears absorbed), `attachEntry(entry)`
+> (requires an empty engine; full pages shared by reference; the partial tail
+> copied on write into a fresh column per KV buffer and int8 scales buffer —
+> through ONE scratch page, because WebGPU forbids `copyBufferToBuffer` with
+> source and destination in the same buffer, which the first run caught as
+> "Source and destination are the same buffer"; one encoder; adopted pages
+> published as 4-byte pageValues writes; absorbed set to the entry's ids),
+> `detach()` (column releases routed through `DeferredReleases`, then
+> `onSubmittedWorkDone` confirms them), `reuseForwardLogits(promptIds)` and the
+> `readPagePool()` test seam. While attached (`attachedFloor > 0`),
+> `writeStepState` and `chunkPrefill.record` refuse any position below the
+> entry boundary; `resetKVTracking` refuses; `importKV` returns false.
+> Refusals: MLA (no table), pipeline stages, hybrids (the GDN state blob attach
+> is not built — refused rather than serving a stale recurrence), non-empty or
+> already-attached sequences.
+> *Scope vs the plan text:* attach is `attachEntry(entry)` on an empty engine
+> rather than `attach(entry, promptIds)` (the floor guard enforces the
+> extension); an entry holds one live reference per column, so alloc cannot
+> reclaim it while alive — the "pooled bit moves to the COW'd tail on in-place
+> extension" and cold-entry accounting belong with live-entry publish + §3.5
+> eviction, not built here.
+> *Verified locally (llama32, Chrome/WebGPU, `scripts/attach-test.mjs`):*
+> 53-token entry (3 full pages + 5-token tail at pageSize 16) captured with
+> refs 1 / pooled on 4 columns; each of two 12-token continuations attaches
+> full pages refs 2 + a distinct private tail column (refs 1, unpooled) —
+> table [0,1,2,4] / [0,1,2,8] (descending: [2047..2044] entry, then
+> [2047,2046,2045,2043] / ...[2039]); reuse starts at 53 of 65 and reused
+> logits equal a from-zero forwardLogits at max|Δ| 0.00e+0 (0/128256 differ)
+> in f16 and int8KV; entry tail bytes and int8 scale bytes diff 0; extension
+> maps one private page; detach returns entry pages to refs 1 and frees private
+> pages (pending 0); a divergent prompt rewinding below the boundary throws
+> (`writeStepState: position 52 would rewrite tokens 0..52 shared ... call
+> detach()`); double attach / capture while attached refuse; the chunked
+> pipelined arm (23-token continuation, reused 53, chunks 1) reproduces the
+> from-zero tokens; GPU errors 0. Ascending and `--descending` both green.
+> *Mutations:* skip the COW submit → gate red on logits (max|Δ| 3.24e-1 /
+> 2.51e-1 f16; 3.22e-1 / 2.49e-1 int8; 0 GPU errors); share the tail column
+> instead of COW → red on column identity, pool counts and bytes (22,474 /
+> 22,485 B f16; 11,132 / 11,144 B + 352 / 351 scale bytes int8) while logits
+> alone stayed 0 — the byte and ownership assertions are what catch tail
+> aliasing; disable the floor guard → red ("did not throw") in both modes.
+> *Regression:* `paging-test.mjs llama32` PASS; `kv-export-test.mjs llama32
+> --reverse` 7/7 PASS (continuation identical 16/16, 0 GPU errors); units
+> 1617/1617; typecheck 0; build 0.
+> *UNRUN:* phi3/qwen3/qwen35/embed checkpoints, hybrid/MoE real weights,
+> 32-lane subgroup / matrix-unit variants, `poolPages > maxPages` pressure,
+> GDN blob attach, §3.5 eviction and §3.6 decoy.
+
 **3.5 — Eviction: tail-first, whole entries, LRU, never page-granular.**
 Truncate entries from the tail in last-attach LRU order; an entry truncated to its first k pages is still a valid entry for a `16k`-token prefix. Never punch a hole: a global page-granular LRU across entries evicts column 600 of a 1250-column entry and leaves something that costs full memory and serves 600 tokens. Plain entry-level LRU is also wrong on its own — a three-column system-prompt entry is touched every turn and a 1250-column conversation prefix is not, so unbiased LRU evicts precisely the expensive thing the pool exists for. Floor: never evict an entry below a few pages.
 *Verify:* fill to capacity, attach a live sequence, demand more columns than exist — the live sequence's columns are never reclaimed, `alloc()` returns null rather than throwing, and every surviving entry's column list is a contiguous prefix `0..k`, never a hole. A second test asserts a large entry survives repeated touches of a small one.

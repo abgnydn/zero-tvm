@@ -942,3 +942,34 @@ exercise a distinct free fallback model (ZTVM-009).
   including 740x360 landscape room bottom 359).
 - **UNRUN / notes**: real phones not profiled; no-JS fallback still has no
   static value line. Recorded E-026 and ZTVM-025.
+
+## 2026-12-23 — Session 1, phase 33: PAGING_PLAN Phase 3.4 attach + tail COW
+
+- **Owner**: continue inference-first; §3.4 after 3.1–3.3 shipped.
+- **Change**: `sequence-page-table.ts` gains `ResidentEntry`,
+  `attachPrefix(fullColumns, tailSource)` (full pages retained through
+  `pool.retain`, one fresh tail column allocated, atomic rollback on
+  exhaustion) and `dropMappings()`. `engine-core.ts` exposes `captureEntry`,
+  `attachEntry`, `detach`, `reuseForwardLogits` and the `readPagePool` seam;
+  keeps `columnPool` + `DeferredReleases`; routes every `queue.submit` through
+  `submitEncoder` so `detach` can gate frees on `onSubmittedWorkDone`. Tail
+  COW copies through one tracked scratch page (same-buffer `copyBufferToBuffer`
+  is a WebGPU validation error — caught on the first run). Attached sequences
+  refuse rewinds below the entry boundary in `writeStepState` / chunk
+  `record`; `resetKVTracking` throws and `importKV` returns false while
+  attached. Hybrid (GDN blob), MLA and stages refuse attach.
+- **Verification**: `npm run typecheck` 0; `npm run test:unit` 1617/1617;
+  `npm run build` 0; `node --experimental-strip-types scripts/attach-test.mjs
+  llama32` PASS in ascending and `--descending` (f16 + int8KV: full pages
+  shared refs 2, private COW tail, table reflects attach, reuse startPos 53 of
+  65, max|Δ| 0.00e+0 0/128256 differ, entry bytes untouched, detach frees
+  private pages pending 0, divergent rewind refused, chunked attach tokens
+  match fresh, 0 GPU errors). Regression: `paging-test.mjs llama32` PASS;
+  `kv-export-test.mjs llama32 --reverse` 7/7 PASS. Mutations: skip COW submit
+  → red on logits (3.24e-1 etc.); share tail column → red on column/refs/bytes
+  (22,474 B changed) while logits stayed 0; disable floor guard → red ("did
+  not throw"). Restored green. Recorded E-027, ZTVM-026, PAGING_PLAN §3.4
+  RESULT.
+- **UNRUN / notes**: phi3/qwen3/qwen35/embed, hybrid/MoE weights, GDN blob
+  attach, MLA, 32-lane/matrix variants, `poolPages > maxPages` pressure;
+  pool-cold ownership move and live-entry publish deferred to §3.5.

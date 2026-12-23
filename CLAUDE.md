@@ -609,8 +609,8 @@ through it, and so do the writers (`kv_append`, `qk_norm_rope_append`,
 PAGING_PLAN §2.2 (E-022). `mla_kv_write` still computes `position * L` (Phase
 4; MLA is not shipped) and MLA refuses a page-column pool request.
 
-Phase 3 has started (E-024/E-025): `ModelSpec.poolPages` (default `maxPages`)
-sizes the physical per-layer KV buffers and page table while
+Phase 3 has started (E-024/E-025/E-027): `ModelSpec.poolPages` (default
+`maxPages`) sizes the physical per-layer KV buffers and page table while
 `maxContext = maxPages × pageSize` remains the per-sequence ceiling;
 `src/zero-tvm/page-column-pool.ts` is the pure-TS allocator (§3.2) and
 `src/zero-tvm/sequence-page-table.ts` (§3.3) maps a sequence's logical pages to
@@ -618,15 +618,23 @@ pool columns lazily. The engine no longer fills `page_table_values` with the
 identity at boot (MLA still does): each new page gets one 4-byte `writeBuffer`
 entry before the submit that first touches it (`writeStepState`, chunk
 `record`), replays map nothing new, and `exportKV`/`importKV` gather/scatter
-logical-page snapshots through the table. `DeferredReleases` in the same
-module is the completion-gated free queue 3.4/3.5 must route frees through
-(no free call site exists yet); `pageColumnOrder`/`readPageTable` are test
-seams (`paging-test.mjs`), `kv-export-test.mjs --reverse` runs export/import
-on descending allocation. Attach/tail-page COW and eviction (§3.4–3.6) are
-not wired into the engine yet.
+logical-page snapshots through the table. Since §3.4 the engine also exposes
+`captureEntry()` / `attachEntry(entry)` / `detach()`: a resident entry holds
+one pooled live reference per page-column, attach shares its full pages by
+reference and copies only a partial tail page on write (into a fresh column,
+through one scratch page — WebGPU forbids same-buffer `copyBufferToBuffer`),
+and while attached any pass that would rewrite below the entry boundary throws
+(`writeStepState`, chunk `record`). Every `queue.submit` goes through
+`submitEncoder()`, so `detach()` routes its column frees through
+`DeferredReleases` and confirms them after `onSubmittedWorkDone`. Hybrid
+(GDN blob), MLA and stage attach are refused. `pageColumnOrder`,
+`readPageTable`/`readPagePool` are seams (`paging-test.mjs`,
+`attach-test.mjs`), `kv-export-test.mjs --reverse` runs export/import on
+descending allocation. Eviction (§3.5) and the decoy (§3.6) are not wired yet.
 
 ```bash
 node scripts/paging-test.mjs llama32     # writers honour the table; --expect-fail for pre-§2.2 behaviour
+node scripts/attach-test.mjs llama32     # §3.4 attach + tail-page COW; --descending for reverse pool order
 node scripts/paging-measure.mjs --full   # the four transfer rates
 node scripts/prefix-stability-test.mjs --list
 ```

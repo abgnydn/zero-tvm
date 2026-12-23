@@ -827,3 +827,27 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
 - **Remaining uncertainty**: real iOS/Android devices not profiled; no-JS
   fallback still lacks a static value line; copy wording is a product choice
   that may want an owner pass.
+
+## ZTVM-026 — PAGING_PLAN Phase 3.4: resident attach + tail-page COW
+
+- **Priority**: P0/P1 (inference-first paging plan; shared prefixes are the
+  resident pool's building block for branching/interleaved turns).
+- **Affected modules**: `src/zero-tvm/sequence-page-table.ts`,
+  `src/zero-tvm/engine-core.ts`, `tests/unit/sequence-page-table.test.ts`,
+  `model-smoke.html`, `scripts/attach-test.mjs`, docs.
+- **Status**: `done` for pure-attention whole-model engines (2026-12-23;
+  E-027). Full pages shared by reference (`pool.retain`), partial tail page
+  copied on write into a fresh private column per KV buffer (and int8 scales)
+  through one scratch page; page table entries published before the next
+  submit; detached frees routed through `DeferredReleases` after
+  `onSubmittedWorkDone`. Guard refuses any rewrite below the attached boundary.
+- **Verification commands**:
+  `npm run typecheck`, `npm run test:unit`, `npm run build`,
+  `node --experimental-strip-types scripts/attach-test.mjs llama32 [--descending]`,
+  `node --experimental-strip-types scripts/paging-test.mjs llama32`,
+  `node --experimental-strip-types scripts/kv-export-test.mjs llama32 --reverse`.
+- **Hardware**: local Chrome/WebGPU + llama32 weights (mirrored).
+- **Remaining uncertainty / UNRUN**: phi3/qwen3/qwen35/embed; hybrid GDN blob
+  attach (refused); MLA; 32-lane/matrix variants; `poolPages > maxPages`
+  pressure; §3.5 eviction + §3.6 decoy; entry cold/storage ownership move on
+  in-place extension deferred to the live-entry/eviction slice.
