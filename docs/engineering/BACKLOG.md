@@ -997,3 +997,39 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
   nav assertion fails (1 failed | 7 passed); restored byte-identical.
 - **Remaining uncertainty**: phones holding pre-fix cached CSS need one reload;
   live probe covers Chromium emulation, not iOS Safari.
+
+## ZTVM-031 — PAGING_PLAN Phase 3.8: shared-prefix child entries (capture while attached)
+
+- **Priority**: P1 (Phase 3 branching/interleaved prefixes; entries can now
+  grow/share a parent prefix instead of refused capture or duplicated copy).
+- **Affected modules**: `src/zero-tvm/engine-core.ts`,
+  `src/zero-tvm/resident-entry-pool.ts`, `model-smoke.html` (`__shareCheck`),
+  `scripts/share-entry-test.mjs` (new), `scripts/attach-test.mjs`,
+  `tests/unit/resident-entry-pool.test.ts`,
+  `tests/unit/resident-prefix-index.test.ts`, docs.
+- **Status**: `done` (2026-12-23; E-032). `captureEntry()` on an attached
+  sequence produces a child entry sharing prefix columns (refs 2) with private
+  suffix columns (refs 1), clearing `attachedFloor`. Registry tracks
+  `ownersByColumn` sets, accepts shared columns only when the incoming entry
+  brings its own live reference (`refs >= owners + 1`), and eviction drops only
+  columns with sole owner = victim, refs 1, unpinned (`privateTail` victim
+  order); shared columns are never dropped or unmarked. Lookup picks the child
+  for longer prompts, parent for its own prefix.
+- **Verification commands**: `npm run typecheck`, `npm run test:unit`
+  (1638/1638), `npm run build`,
+  `node --experimental-strip-types scripts/share-entry-test.mjs llama32`,
+  `node --experimental-strip-types scripts/attach-test.mjs llama32`,
+  `node --experimental-strip-types scripts/decoy-test.mjs llama32`,
+  `node --experimental-strip-types scripts/capacity-test.mjs llama32`,
+  `node --experimental-strip-types scripts/paging-test.mjs llama32`.
+- **Measured (llama32)**: E1 4pg/64t → attach 97t + gen 4 tokens → capture
+  while attached → E2 100t/7pg shared `[0,1,2,3]` + private `[4,5,6]`, refs
+  `[2,2,2,2,1,1,1]` pooled, maps 7→0; promptB 109t → E2 6 blocks/96t startPos
+  96, pooled vs fresh max|Δ| 0.00e+0 (0/128256); short prompt 73t → E1 4
+  blocks startPos 64; entries-only pool referenced 7/free 2041/pending 0;
+  0 GPU errors.
+- **Mutations**: M11 drop shared-ref check red (unit); M12 omit attachedFloor
+  reset red (share gate); restored byte-identical.
+- **Remaining uncertainty / UNRUN**: shared-prefix chain eviction under real
+  GPU capacity pressure (headless only), hybrid/GDN blob attach, MoE/other
+  checkpoints, MLA, automatic chat/agent attach, whole-entry removal.

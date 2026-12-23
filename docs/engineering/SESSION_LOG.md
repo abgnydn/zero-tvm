@@ -1124,3 +1124,29 @@ exercise a distinct free fallback model (ZTVM-009).
   Browser Cache TTL, so bump `?v=` when landing.css changes. Recorded E-031.
 - **Note**: existing phones holding the old CSS need one reload; the new `?v`
   URL bypasses their cached `/landing.css`.
+
+## 2026-12-23 — Session 1, phase 38: PAGING_PLAN Phase 3.8 shared-prefix child entries
+
+- **Owner**: continue inference-first; Phase 3 branching/interleaved prefixes.
+- **Change**: `captureEntry()` allowed while attached (removed refusal; clears
+  `attachedFloor`; shared columns end with parent+child refs 2 and private
+  suffix refs 1, all pooled). `resident-entry-pool.ts`: `ownersByColumn`
+  sets; `register` accepts shared columns iff `liveRefCount >= priorOwners+1`;
+  `pickVictim` uses `privateTail`; `dropTo` drops only columns with sole owner
+  = victim, refs 1, unpinned. New `__shareCheck` + `scripts/share-entry-test.mjs`
+  (14 checks); attach-test/`__attachCheck` capture-while-attached refusal
+  removed; +4 unit tests.
+- **Verification**: typecheck 0; unit 1638/1638; build 0; share-entry-test
+  llama32 PASS (14 checks, 0 GPU errors): E1 4pg/64t; attach→promptA 97t,
+  gen 4 tokens [26406×4]; capture while attached → E2 100t/7pg shared prefix
+  [0,1,2,3] + private [4,5,6]; maps 7→0 with counts referenced 7/free 2041;
+  refs [2,2,2,2,1,1,1] pooled; promptB 109t → E2 6 blocks/96 tokens, startPos
+  96, pooled logits max|Δ| 0 (0/128256); detach → entries-only (7/2041/pending
+  0); short prompt 73t → E1 4 blocks startPos 64. Regression: attach-test
+  PASS (f16+int8KV), decoy-test PASS, capacity-test PASS (13 checks),
+  paging-test PASS. Mutations: M11 drop shared-ref check → unit red; M12 omit
+  attachedFloor reset → share gate red at next attach; restored byte-identical.
+  Recorded E-032, ZTVM-031, PAGING_PLAN §3.8 RESULT.
+- **UNRUN / notes**: shared-prefix chain eviction on GPU under real capacity
+  pressure (headless only), hybrid/GDN blob attach, MoE/other checkpoints,
+  MLA, automatic chat/agent attach, whole-entry removal.

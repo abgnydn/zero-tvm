@@ -660,13 +660,22 @@ and releases pending `DeferredReleases` frees; `ensurePoolHeadroom(pages)`
 reclaims idle entry tails through the registry and confirms the resulting
 frees BEFORE `generatePipelined` prefill / decode page crossings and
 `decodeToken` enter the synchronous page-table allocation (which can only
-throw on exhaustion). Automatic attach in the chat loop is not wired yet.
+throw on exhaustion). §3.8 adds shared-prefix child entries: `captureEntry()`
+is allowed on an attached sequence (shared columns end with parent + child
+references, private suffix refs 1, `attachedFloor` cleared) and
+`ResidentEntryPool` tracks owner sets per column — `register` accepts shared
+columns only when the new entry brings its own live reference
+(`liveRefCount >= owners + 1`), eviction drops only sole-owner exclusive tail
+pages (`privateTail`), and shared columns are never dropped or unmarked. The
+child serves longer prompts via lookup/attach while the parent still serves
+its own prefix. Automatic attach in the chat loop is not wired yet.
 
 ```bash
 node scripts/paging-test.mjs llama32     # writers honour the table; --expect-fail for pre-§2.2 behaviour
 node scripts/attach-test.mjs llama32     # §3.4 attach + tail-page COW; --descending for reverse pool order
 node scripts/decoy-test.mjs llama32      # §3.6 decoy: 1 token changed at 900/1000; teeth arm proves it
 node scripts/capacity-test.mjs llama32   # §3.7 engine eviction under small-pool capacity pressure
+node scripts/share-entry-test.mjs llama32 # §3.8 capture while attached → shared-prefix child entry
 node scripts/paging-measure.mjs --full   # the four transfer rates
 node scripts/prefix-stability-test.mjs --list
 ```

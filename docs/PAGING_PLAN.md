@@ -670,6 +670,63 @@ entry point.
 > 32-lane/matrix variant stress, chunked prefill under pressure, automatic
 > attach in the chat/generation loop.
 
+**3.8 — Shared-prefix child entries (live capture while attached).**
+Phase 3's branching/interleaved story needs entries that grow: a sequence
+attached to a resident entry extends past it, and the extended prefix should
+become a new entry sharing the parent's prefix columns rather than a
+refused capture or a duplicated copy.
+
+> **RESULT, 2026-12-23 — landed (E-032; ZTVM-031).**
+> *`captureEntry()` on an attached sequence:* allowed (§3.4's refusal removed).
+> Shared prefix columns already hold the parent entry's reference plus the
+> sequence's; capture retains once and drops the sequence's mapping, so the
+> child ends with its OWN reference on every shared column (parent + child =
+> refs 2, private suffix = refs 1), all pooled; `attachedFloor` is cleared and
+> the engine is empty, ready to attach/register either entry.
+> *`ResidentEntryPool` shared ownership:* `ownersByColumn: Map<number,
+> Set<string>>` replaces the single-owner map. `register` accepts a column
+> already owned by k entries iff `liveRefCount(c) >= k + 1` (the new entry must
+> bring its own reference — rejects re-registering the same object, accepts a
+> child captured from an attached sequence). Eviction's `pickVictim` uses
+> `privateTail(s)` — the exclusive suffix above the floor, stopping at a
+> shared/pinned/externally-referenced page — and `dropTo` drops only columns
+> whose owner set is exactly `{victim}`, live refs 1, unpinned. Shared prefix
+> columns are therefore never dropped or unmarked; truncation stops at the
+> boundary with no holes.
+> *Lookup:* unchanged — the manifest holds both entries' full blocks; the walk
+> proves the longest chain, and entry selection picks the first registered
+> entry with enough columns and matching ids, so a longer prompt selects the
+> child while the parent's prefix selects the parent.
+> *Gate (`scripts/share-entry-test.mjs` + `model-smoke.html` `__shareCheck`,
+> llama32 pageSize 16, chunkedPrefill off):* prefix 64t/4pg → E1 registered
+> (referenced 4). Attach E1 to prefix+33 (97t), generate 4 tokens
+> `[26406×4]`, then `captureEntry()` WHILE ATTACHED → E2 100t/7pg sharing
+> E1's columns `[0,1,2,3]` + private `[4,5,6]`; capture maps 7→0 while counts
+> stay referenced 7 / free 2041; register E2 succeeds with refs
+> `[2,2,2,2,1,1,1]` all pooled, registry E1 4pg/64t + E2 7pg/100t. PromptB =
+> E2.ids + 9t (109t): lookup picks E2 6 blocks/96 tokens, attach E2 6 blocks,
+> reuse startPos 96, pooled logits equal from-zero control bit-for-bit
+> (max|Δ| 0.00e+0, 0/128256). Detach returns pool to entries-only (referenced
+> 7 / free 2041 / pending 0 / mapped 0). Short prompt (prefix + 9t = 73t):
+> lookup/attach pick E1 4 blocks/64 tokens, reuse startPos 64. 0 GPU errors.
+> *Headless (`tests/unit/resident-entry-pool.test.ts` 3 new +
+> `resident-prefix-index.test.ts` 1 new):* child registration refcounts;
+> eviction drops private tails P 2 + C 2 and stops with both entries at their
+> shared 4-page prefix (`reclaim(10)=4`, then `reclaim(1)=0`, shared refs 2,
+> counts `{free:8,cold:0,referenced:4}`); `truncate` stops at shared column
+> (drops private 2, then 0); lookup selects child for longer prompt / parent
+> for its prefix / stops at shared boundary on divergence.
+> *Mutations (restored byte-identical):* M11 drop the shared-ref registration
+> check → unit red (`needs its own reference`); M12 omit clearing
+> `attachedFloor` on capture → share gate red at the next attach.
+> *Regression:* typecheck 0; unit 1638/1638; build 0; `share-entry-test.mjs`
+> PASS (14 checks); `attach-test.mjs` PASS (f16 + int8KV); `decoy-test.mjs`
+> PASS; `capacity-test.mjs` PASS (13 checks); `paging-test.mjs` PASS.
+> *UNRUN:* eviction of shared-prefix chains under real capacity pressure on
+> GPU (headless only), hybrid/GDN blob attach, MoE/other checkpoints, MLA,
+> automatic chat/agent attach, removal of whole entries (entries stay
+> registered until truncated to the floor).
+
 ---
 
 ### PHASE 4 — Deferred, with what breaks meanwhile

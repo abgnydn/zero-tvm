@@ -1434,3 +1434,47 @@ Red→green evidence for the audit-driven fixes:
   `/landing.css?v=20261223`, Swarm and Docs text both at y=21.656 (aligned);
   `pages.dev` serves max-age=0, custom domain 14400 via zone Browser Cache
   TTL. Phones holding pre-fix CSS need one reload.
+
+## E-032 — PAGING_PLAN §3.8: shared-prefix child entries (capture while attached) (2026-12-23)
+
+- **Scope**: make resident entries able to grow/share a prefix instead of
+  refusing capture on an attached sequence or copying columns. Unblocks
+  branching/interleaved prefixes.
+- **Change**:
+  - `src/zero-tvm/engine-core.ts`: `captureEntry()` allowed while attached
+    (guard removed); capture retains every mapped column, drops the sequence's
+    mapping (shared columns end refs = parent + child = 2, private = 1, all
+    pooled) and clears `attachedFloor`.
+  - `src/zero-tvm/resident-entry-pool.ts`: `ownersByColumn: Map<number,
+    Set<string>>`; `register` accepts shared columns iff `liveRefCount(c) >=
+    priorOwners + 1` (new entry must own a fresh reference — rejects
+    re-registering the same object); `pickVictim` uses `privateTail(s)` and
+    `dropTo` drops only columns whose owner set is exactly `{victim}`, live
+    refs 1, unpinned — shared prefix columns are never dropped/unmarked.
+  - `model-smoke.html`: `window.__shareCheck(prefix, suffixA, suffixB)`; NEW
+    `scripts/share-entry-test.mjs` (14 checks). `__attachCheck` guard no longer
+    expects capture-while-attached to refuse; attach-test check removed.
+  - `tests/unit/resident-entry-pool.test.ts` (+3): shared registration refs;
+    eviction drops private tails (P 2, C 2) and stops at shared 4-page prefix
+    (`reclaim(10)=4`, `reclaim(1)=0`, counts `{free:8,cold:0,referenced:4}`);
+    truncate stops at shared column. `tests/unit/resident-prefix-index.test.ts`
+    (+1): lookup picks child for longer prompt, parent for its prefix, stops at
+    shared boundary on divergence.
+- **Measured (llama32, pageSize 16, chunkedPrefill off)**: E1 prefix 64t/4pg
+  registered; attach E1 to 97t prompt + generate 4 tokens `[26406×4]`; capture
+  while attached → E2 100t/7pg shared prefix `[0,1,2,3]` + private `[4,5,6]`,
+  maps 7→0 with counts unchanged (referenced 7, free 2041); register E2 refs
+  `[2,2,2,2,1,1,1]` all pooled, registry E1 4pg/64t E2 7pg/100t. PromptB
+  (109t) selects E2 6 blocks/96 tokens, reuse startPos 96, pooled vs fresh
+  max|Δ| 0.00e+0 (0/128256). Short prompt (73t) selects E1 4 blocks, startPos
+  64. Entries-only pool after detaches: referenced 7 / free 2041 / pending 0.
+  0 GPU errors.
+- **Mutations (restored byte-identical)**: M11 drop shared-ref registration
+  check → unit red (`needs its own reference`); M12 omit `attachedFloor = 0`
+  in capture → share gate red at next attach.
+- **Verified**: typecheck 0; unit 1638/1638; build 0; share-entry-test PASS
+  (14 checks); attach-test PASS (f16 + int8KV); decoy-test PASS; capacity-test
+  PASS (13 checks); paging-test PASS.
+- **UNRUN**: shared-prefix chain eviction on GPU under real capacity pressure
+  (headless only), hybrid/GDN blob attach, MoE/other checkpoints, MLA,
+  automatic chat/agent attach, whole-entry removal.
