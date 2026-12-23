@@ -4164,6 +4164,8 @@ export async function buildDecodeEngine(
     }
     for (const c of pageTable.dropMappings()) columnPool.release(c)
     absorbed.clear()
+    gdnStatePos = 0
+    lastPrefill = null
     return { ids, columns }
   }
 
@@ -4198,6 +4200,12 @@ export async function buildDecodeEngine(
     if (attachedFloor > 0) {
       throw new Error(`attachEntry: this sequence is already attached (${attachedFloor} tokens) — detach() first`)
     }
+    if (!prefixReuse) {
+      throw new Error(
+        'attachEntry: prefixReuse is off for this engine — reuseStart is always 0, so an attached prefix could never be ' +
+        'continued (the floor guard refuses a rewrite below the boundary); detach or build with prefixReuse on',
+      )
+    }
     if (!absorbed.isValid) throw new Error('attachEntry: absorbed record is invalid — resetKVTracking() first')
     if (absorbed.length !== 0 || pageTable.pageCount !== 0) {
       throw new Error(
@@ -4230,28 +4238,38 @@ export async function buildDecodeEngine(
     }
     const tailSource = hasTail ? entry.columns[full] : null
     const added = pageTable.attachPrefix(entry.columns.slice(0, full), tailSource)
-    if (hasTail && tailSource !== null) {
-      const newTail = added[added.length - 1].column
-      const pageBytes = int8Mode ? S.kvI8PageWords * 4 : S.kvPageStride * 2
-      const scalePageBytes = S.kvScalesPerPage * 2
-      const need = Math.max(pageBytes, int8Mode ? scalePageBytes : 0)
-      if (cowScratch === null) {
-        cowScratch = track(device.createBuffer({
-          size: need,
-          usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
-          label: 'kvPageCowScratch',
-        }))
+    try {
+      if (hasTail && tailSource !== null) {
+        const newTail = added[added.length - 1].column
+        const pageBytes = int8Mode ? S.kvI8PageWords * 4 : S.kvPageStride * 2
+        const scalePageBytes = S.kvScalesPerPage * 2
+        const need = Math.max(pageBytes, int8Mode ? scalePageBytes : 0)
+        if (cowScratch === null) {
+          cowScratch = track(device.createBuffer({
+            size: need,
+            usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
+            label: 'kvPageCowScratch',
+          }))
+        }
+        const enc = device.createCommandEncoder()
+        const cow = (buf: GPUBuffer, srcOff: number, dstOff: number, bytes: number): void => {
+          enc.copyBufferToBuffer(buf, srcOff, cowScratch!, 0, bytes)
+          enc.copyBufferToBuffer(cowScratch!, 0, buf, dstOff, bytes)
+        }
+        for (const buf of kvPages) cow(buf, tailSource * pageBytes, newTail * pageBytes, pageBytes)
+        if (int8Mode) {
+          for (const buf of kvScales!) cow(buf, tailSource * scalePageBytes, newTail * scalePageBytes, scalePageBytes)
+        }
+        submitEncoder(enc)
       }
-      const enc = device.createCommandEncoder()
-      const cow = (buf: GPUBuffer, srcOff: number, dstOff: number, bytes: number): void => {
-        enc.copyBufferToBuffer(buf, srcOff, cowScratch!, 0, bytes)
-        enc.copyBufferToBuffer(cowScratch!, 0, buf, dstOff, bytes)
-      }
-      for (const buf of kvPages) cow(buf, tailSource * pageBytes, newTail * pageBytes, pageBytes)
-      if (int8Mode) {
-        for (const buf of kvScales!) cow(buf, tailSource * scalePageBytes, newTail * scalePageBytes, scalePageBytes)
-      }
-      submitEncoder(enc)
+    } catch (err) {
+      // Roll back the mapping when encoding/submitting the COW fails: no
+      // half-attached table may remain while `attachedFloor` is still 0,
+      // because the next writeStepState would then overwrite the entry's
+      // shared pages. Retained refs drop back to the entry's; the fresh tail
+      // column returns to free.
+      for (const c of pageTable.dropMappings()) columnPool.release(c)
+      throw err
     }
     writePageAssignments(added)
     absorbed.setFrom(ids)
@@ -4275,6 +4293,7 @@ export async function buildDecodeEngine(
     attachedFloor = 0
     absorbed.clear()
     gdnStatePos = 0
+    lastPrefill = null
     gdnRewind.invalidate()
     if (cols.length === 0) return
     const issued = deferred.issuedSubmits

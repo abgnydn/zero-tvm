@@ -164,6 +164,11 @@ try {
     check(`${tag} / guard wrote no bytes`, g.tailBytesChanged === 0, `tail dbytes ${g.tailBytesChanged}`)
     check(`${tag} / double attach refused`, /already attached/.test(g.doubleAttach), g.doubleAttach.slice(0, 90))
     check(`${tag} / capture while attached refused`, /attached|detach/i.test(g.captureAttached), g.captureAttached.slice(0, 90))
+    check(`${tag} / divergent chunked rewind refused`,
+      g.chunkThrew === true && /chunk prefill|shared|detach/i.test(g.chunkMessage),
+      g.chunkThrew ? g.chunkMessage.slice(0, 100) : 'did not throw')
+    check(`${tag} / chunk guard wrote no bytes`, g.chunkFullLastBytesChanged === 0,
+      `last full-page dbytes ${g.chunkFullLastBytesChanged}`)
 
     const ch = res.chunk
     check(`${tag} / chunk arm reused prefix`,

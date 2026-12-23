@@ -345,6 +345,7 @@ try{
       const baseTail = hasTail ? await readPage(kvp[0], entryTail, pageBytes) : null
       const baseTailScales = hasTail && kvs ? await readPage(kvs[0], entryTail, scalePageBytes) : null
       const baseFull0 = await readPage(kvp[0], entry.columns[0], pageBytes)
+      const baseFullLast = await readPage(kvp[0], entry.columns[full - 1], pageBytes)
       const armOut = []
       for (const cont of arms) {
         const prompt = [...entry.ids, ...cont]
@@ -376,7 +377,10 @@ try{
       const divAt = L > 1 ? L - 1 : 0
       const divergent = entry.ids.slice()
       divergent[divAt] = (divergent[divAt] + 1) % 997
-      let guard = { threw: false, message: '', doubleAttach: '', captureAttached: '', tailBytesChanged: 0 }
+      let guard = {
+        threw: false, message: '', doubleAttach: '', captureAttached: '', tailBytesChanged: 0,
+        chunkThrew: false, chunkMessage: '', chunkFullLastBytesChanged: null,
+      }
       try {
         await e.reuseForwardLogits(divergent)
       } catch (err) {
@@ -385,6 +389,24 @@ try{
       }
       try { e.attachEntry(entry) } catch (err) { guard.doubleAttach = String(err && err.message || err) }
       try { e.captureEntry() } catch (err) { guard.captureAttached = String(err && err.message || err) }
+      // Second guard path: a divergent prompt long enough to enter the CHUNKED
+      // prefill loop (divergence 10 tokens below the boundary + a 23-token
+      // continuation ⇒ last - startPos ≫ CHUNK_MIN) must be refused by
+      // chunkPrefill.record AND leave the shared full page it would start
+      // writing in untouched.
+      if (o.chunkCont) {
+        const dc = entry.ids.slice()
+        const dcAt = Math.max(0, L - 10)
+        dc[dcAt] = (dc[dcAt] + 1) % 997
+        try {
+          await e.generatePipelined([...dc, ...o.chunkCont], 2, () => {}, () => false)
+        } catch (err) {
+          guard.chunkThrew = true
+          guard.chunkMessage = String(err && err.message || err)
+        }
+        guard.chunkFullLastBytesChanged = diffBytes(
+          baseFullLast, await readPage(kvp[0], entry.columns[full - 1], pageBytes))
+      }
       const tailAfterGuard = hasTail ? await readPage(kvp[0], entryTail, pageBytes) : null
       guard.tailBytesChanged = hasTail ? diffBytes(baseTail, tailAfterGuard) : 0
       await e.detach()
