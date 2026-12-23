@@ -20,7 +20,8 @@
 // read its RoPE pair partner (±HALF_ROTARY) regardless of which thread owns
 // it. Partial-RoPE aware like rope.wgsl: dims >= ROTARY_DIM pass through
 // (full-rotation specs have ROTARY_DIM == HEAD_DIM, so Qwen3 rotates all
-// dims). Page layout matches kv_append.wgsl exactly.
+// dims). Page layout matches kv_append.wgsl exactly; the logical page is
+// resolved through page_table_values (the same buffer the readers bind).
 //
 // Model-shape constants are injected by src/compiler/shader-prelude.ts.
 
@@ -38,6 +39,7 @@ struct PODArgs {
   packGridDimX: u32
 }
 @group(0) @binding(6) var<uniform> podArgs : PODArgs;
+@group(0) @binding(7) var<storage, read> page_table_values : array<i32>;
 
 const EPT = HEAD_DIM / 32;                 // dims per thread
 const FUSE_HEADS = HEADS + 2 * KV_HEADS;   // WGs per token (Q + K + V heads)
@@ -60,8 +62,8 @@ fn qk_norm_rope_append(
   if (seq_idx >= podArgs.seq_len) { return; }
 
   let position : i32 = position_map[seq_idx];
-  let page_no : i32 = position / PAGE_SIZE;
-  let slot : i32 = position - page_no * PAGE_SIZE;
+  let page_no : i32 = page_table_values[position / PAGE_SIZE];
+  let slot : i32 = position % PAGE_SIZE;
 
   // V heads: no norm, no RoPE — straight copy into the V page region
   // (uniform per-WG branch: every barrier below is on the Q/K side only).

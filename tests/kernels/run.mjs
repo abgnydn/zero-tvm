@@ -622,7 +622,10 @@ function testKvAppend(device) {
   const ROW = PHI3.kvDim, PAGE = PHI3.kvPageStride, NUM_PAGES = 2, position = 20
   const kData = arr(ROW, () => toF16(r() * 2 - 1))
   const vData = arr(ROW, () => toF16(r() * 2 - 1))
-  const pageNo = (position / 16) | 0, slot = position % 16
+  // Shuffled logical→physical table: the writer must resolve the table, not
+  // compute position / PAGE_SIZE (logical page 1 → physical page 0).
+  const pageOrder = [1, 0]
+  const pageNo = pageOrder[(position / 16) | 0], slot = position % 16
   const pipe = pipelineFor(device, wgsl('kv_append.wgsl'), 'kv_append')
   const pages = device.createBuffer({
     size: NUM_PAGES * PAGE * 2,
@@ -636,6 +639,7 @@ function testKvAppend(device) {
     buffer(device, new Int32Array([position]), BU.STORAGE | BU.COPY_DST),
     // ntoken, num_pages, pages_offset, position_map_offset, packGridDimX
     buffer(device, new Uint32Array([1, NUM_PAGES, 0, 0, ROW / 256]), BU.UNIFORM | BU.COPY_DST),
+    buffer(device, new Int32Array(pageOrder), BU.STORAGE | BU.COPY_DST),
   ]
   return runCompute(device, pipe, buffers, [ROW / 256], 2, NUM_PAGES * PAGE * 2).then((bytes) => {
     const got = new Uint16Array(bytes)
@@ -780,13 +784,16 @@ function makeAttentionTest(file, entry) {
 // ── qkv_fused[_sg].wgsl : QKV int4 matmul + RoPE + paged KV append ──────────
 // Full 9216-row projection on the GPU; the CPU reference spot-checks all
 // three groups (Q / K / V) on a subset of heads, including the RoPE pair
-// rotation and the paged-cache write position.
-function makeQkvFusedTest(file, entry) {
+// rotation and the paged-cache write position. The page table is shuffled
+// (logical page 1 → physical page 0): a kernel that writes position /
+// PAGE_SIZE directly lands in the wrong page and fails.
+function makeQkvFusedTest(file, entry, pairsPerWG = 1) {
   return function qkvFusedTest(device) {
     const r = rng(10)
     const D = PHI3.d, ROWS = PHI3.qkvDim, KP = PHI3.dPacked, SPR = PHI3.dScales
     const POS = 20, NUM_PAGES = 2, PAGE = PHI3.kvPageStride
-    const pageNo = (POS / 16) | 0, slot = POS % 16
+    const pageOrder = [1, 0]
+    const pageNo = pageOrder[(POS / 16) | 0], slot = POS % 16
     const PAIRS = PHI3.qkvPairs
 
     const hidden = new Float32Array(D)
@@ -823,8 +830,9 @@ function makeQkvFusedTest(file, entry) {
       buffer(device, new Int32Array([POS]), BU.STORAGE | BU.COPY_DST),
       // position_map_elem_offset, pages_elem_offset, packGridDimX
       buffer(device, new Uint32Array([0, 0, PAIRS, 0]), BU.UNIFORM | BU.COPY_DST),
+      buffer(device, new Int32Array(pageOrder), BU.STORAGE | BU.COPY_DST),
     ]
-    return runComputeReads(device, pipe, buffers, [PAIRS], [
+    return runComputeReads(device, pipe, buffers, [PAIRS / pairsPerWG], [
       { index: 0, bytes: D * 2 },
       { index: 1, bytes: NUM_PAGES * PAGE * 2 },
     ]).then(([qBytes, pageBytes]) => {
@@ -1281,6 +1289,8 @@ const TESTS = [
     minSg: 32,
   },
   { label: 'qkv_fused_sg_vec4', fn: makeQkvFusedTest('qkv_fused_sg_vec4.wgsl', 'qkv_fused_sg_vec4'), minSg: 32 },
+  { label: 'qkv_fused_tiled_sg', fn: makeQkvFusedTest('qkv_fused_tiled_sg.wgsl', 'qkv_fused_tiled_sg', 2), minSg: 32 },
+  { label: 'qkv_fused_tiled2sg', fn: makeQkvFusedTest('qkv_fused_tiled2sg.wgsl', 'qkv_fused_tiled2sg', 2), minSg: 32 },
   // split-K attention + combine. kv=40 is 3 pages: N=2 splits them 2+1
   // (pages not divisible by N); N=4 leaves one partition empty. kv=2 with
   // N=4 covers kv_len < N (three empty partitions).

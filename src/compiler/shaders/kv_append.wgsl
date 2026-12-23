@@ -6,6 +6,9 @@
 //
 // K and V are written to page[position] in the KV cache. K/V rows are
 // KV_DIM (= KV_HEADS * HEAD_DIM) wide — == HEADS * HEAD_DIM for MHA.
+// The logical page (position / PAGE_SIZE) is resolved through
+// page_table_values — the same buffer the attention readers bind — so any
+// permutation of the cache's physical pages is honoured.
 // Layout: pages[page_no * KV_PAGE_STRIDE + head * HEAD_PAGE_STRIDE + slot * HEAD_DIM + dim]
 //   where: KV_PAGE_STRIDE   = KV_HEADS * PAGE_SIZE * HEAD_DIM * 2 (K+V)
 //          HEAD_PAGE_STRIDE = PAGE_SIZE * HEAD_DIM
@@ -30,6 +33,7 @@ struct PODArgs {
   packGridDimX: u32
 }
 @group(0) @binding(4) var<uniform> podArgs : PODArgs;
+@group(0) @binding(5) var<storage, read> page_table_values : array<i32>;
 
 @compute @workgroup_size(256, 1, 1)
 fn kv_append(
@@ -52,7 +56,7 @@ fn kv_append(
   let position : i32 = position_map[token_idx + podArgs.position_map_elem_offset];
   if (position == -1) { return; }
 
-  let page_no : i32 = position / PAGE_SIZE;
+  let page_no : i32 = page_table_values[position / PAGE_SIZE];
   let slot : i32 = position % PAGE_SIZE;
 
   // Write K

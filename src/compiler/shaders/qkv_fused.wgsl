@@ -17,6 +17,10 @@
 //
 // Decode-only (ntoken=1). Prefill still uses the 3-dispatch path.
 //
+// The logical KV page (position / PAGE_SIZE) is resolved through
+// page_table_values — the same buffer the attention readers bind — so any
+// permutation of the cache's physical pages is honoured.
+//
 // Model-shape constants are injected by src/compiler/shader-prelude.ts.
 
 enable f16;
@@ -34,6 +38,7 @@ struct PODArgs {
   packGridDimX             : u32,
 }
 @group(0) @binding(6) var<uniform> podArgs : PODArgs;
+@group(0) @binding(7) var<storage, read> page_table_values : array<i32>;
 
 const KV_GROUP_PAIRS = KV_DIM / 2;   // KV_HEADS * HALF_HEAD_DIM
 
@@ -154,8 +159,8 @@ fn qkv_fused(
   // V: no RoPE, copy into paged KV cache.
   if (group == 2) {
     let position : i32 = position_map[podArgs.position_map_elem_offset];
-    let page_no : i32 = position / PAGE_SIZE;
-    let slot : i32 = position - page_no * PAGE_SIZE;
+    let page_no : i32 = page_table_values[position / PAGE_SIZE];
+    let slot : i32 = position % PAGE_SIZE;
     // V region starts at V_PAGE_OFFSET within each page (see kv_append.wgsl).
     let v_base : i32 = page_no * KV_PAGE_STRIDE + head * HEAD_PAGE_STRIDE + slot * HEAD_DIM
                        + V_PAGE_OFFSET + podArgs.pages_elem_offset;
@@ -183,8 +188,8 @@ fn qkv_fused(
   } else {
     // K → paged KV cache.
     let position : i32 = position_map[podArgs.position_map_elem_offset];
-    let page_no : i32 = position / PAGE_SIZE;
-    let slot : i32 = position - page_no * PAGE_SIZE;
+    let page_no : i32 = page_table_values[position / PAGE_SIZE];
+    let slot : i32 = position % PAGE_SIZE;
     let k_base : i32 = page_no * KV_PAGE_STRIDE + head * HEAD_PAGE_STRIDE + slot * HEAD_DIM
                        + podArgs.pages_elem_offset;
     kv_pages[k_base + dim_lo]                 = f16(rot_lo);

@@ -231,9 +231,19 @@ try{
   window.__pageTableCheck = async (ids, perm, v) => {
     const V = { ...SCALAR_VARIANTS, subgroups:true, matmul:'tiled', ...(v || {}) }
     const run = async (table) => {
-      const e = await buildDecodeEngine(dev, weights, allocKVPages(dev, S), { spec: S, variants: V })
-      if (table) e.setPageTable(Int32Array.from(table))
-      return Array.from(await e.forwardLogits(ids))
+      // int8 KV needs the scales-carrying allocator; either way a FRESH cache
+      // per arm, since the KV written under one table must not survive into
+      // the next.
+      const kv = V.int8KV ? allocKVPagesInt8(dev, S) : allocKVPages(dev, S)
+      const e = await buildDecodeEngine(dev, weights, kv, { spec: S, variants: V })
+      try {
+        if (table) e.setPageTable(Int32Array.from(table))
+        return Array.from(await e.forwardLogits(ids))
+      } finally {
+        e.destroy()
+        if (Array.isArray(kv)) for (const b of kv) b.destroy()
+        else { for (const b of kv.pages) b.destroy(); for (const b of kv.scales) b.destroy() }
+      }
     }
     return { identity: await run(null), permuted: await run(perm) }
   }

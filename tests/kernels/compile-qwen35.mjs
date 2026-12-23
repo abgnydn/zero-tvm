@@ -689,7 +689,7 @@ async function testGatedAttnBlockChain(device) {
     await dispatch(split, [qkvBuf, gateBuf, cAttnOut, pods.split], [Q.cAttnDim / 256])
     await dispatch(qkNorm, [qkvBuf, qGammaBuf, kGammaBuf, pods.norm], [WGS_NORM])
     await dispatch(rope, [qBuf, kBuf, vBuf, qkvBuf, posBuf, pods.rope, ropeFreqsBuf], [Q.qkvDim / 256])
-    await dispatch(kvAppend, [kBuf, vBuf, pages, posBuf, pods.append], [Q.kvDim / 256])
+    await dispatch(kvAppend, [kBuf, vBuf, pages, posBuf, pods.append, pageVals], [Q.kvDim / 256])
     await dispatch(attn, [qBuf, indptr, pageVals, pages, lenBuf, attnOut, pods.attn], [1, Q.heads])
     await dispatch(gateP, [attnOut, gateBuf, pods.gate], [Q.qDim / 256])
     const bytes = await runCompute(device, mm, [outBuf, attnOut, oScales, oWeights, pods.o], [d], 0, d * 2)
@@ -1974,7 +1974,10 @@ const recurFixture = buildRecurFixture()
 function testKvQuantizeInt8Wide(device) {
   const r = rng(29)
   const HD = Q.headDim, POS = 20, NUM_PAGES = 2
-  const pageNo = (POS / Q.pageSize) | 0, slot = POS % Q.pageSize
+  // Shuffled table (logical page 1 → physical page 0): the quantizer must
+  // resolve page_table_values for BOTH the word page and the scale page.
+  const pageOrder = [1, 0]
+  const pageNo = pageOrder[(POS / Q.pageSize) | 0], slot = POS % Q.pageSize
   const kSlot = arr(Q.kvDim, () => toF16(r() * 2 - 1))
   const vSlot = arr(Q.kvDim, () => toF16(r() * 2 - 1))
   const pipe = pipelineFor(device, wgsl('kv_quantize_int8.wgsl'), 'kv_quantize_int8')
@@ -1998,6 +2001,7 @@ function testKvQuantizeInt8Wide(device) {
     scalesBuf,
     buffer(device, new Int32Array([POS]), BU.STORAGE | BU.COPY_DST),
     buffer(device, new Uint32Array([0, 0, 0, WGS]), BU.UNIFORM | BU.COPY_DST),
+    buffer(device, new Int32Array(pageOrder), BU.STORAGE | BU.COPY_DST),
   ]
   return runComputeReads(device, pipe, buffers, [WGS], [
     { index: 2, bytes: NUM_PAGES * Q.kvI8PageWords * 4 },

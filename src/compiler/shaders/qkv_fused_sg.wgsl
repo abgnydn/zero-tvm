@@ -6,7 +6,8 @@
 // subgroupAdd per subgroup (two subgroups of 32 lanes on Apple Metal-3), then a
 // single workgroupBarrier + lane-0 finalisation.
 //
-// Requires sg_size = 32 (gated in chat.ts).
+// Requires sg_size = 32 (gated in chat.ts). The logical KV page is resolved
+// through page_table_values (same buffer as the readers).
 //
 // Model-shape constants are injected by src/compiler/shader-prelude.ts.
 
@@ -26,6 +27,7 @@ struct PODArgs {
   packGridDimX             : u32,
 }
 @group(0) @binding(6) var<uniform> podArgs : PODArgs;
+@group(0) @binding(7) var<storage, read> page_table_values : array<i32>;
 
 const KV_GROUP_PAIRS = KV_DIM / 2;   // KV_HEADS * HALF_HEAD_DIM
 
@@ -127,8 +129,8 @@ fn qkv_fused_sg(
 
   if (group == 2) {
     let position : i32 = position_map[podArgs.position_map_elem_offset];
-    let page_no : i32 = position / PAGE_SIZE;
-    let slot : i32 = position - page_no * PAGE_SIZE;
+    let page_no : i32 = page_table_values[position / PAGE_SIZE];
+    let slot : i32 = position % PAGE_SIZE;
     let v_base : i32 = page_no * KV_PAGE_STRIDE + head * HEAD_PAGE_STRIDE + slot * HEAD_DIM
                        + V_PAGE_OFFSET + podArgs.pages_elem_offset;
     kv_pages[v_base + dim_lo]                 = f16(v_lo);
@@ -150,8 +152,8 @@ fn qkv_fused_sg(
     q_out[base + HALF_HEAD_DIM] = f16(rot_hi);
   } else {
     let position : i32 = position_map[podArgs.position_map_elem_offset];
-    let page_no : i32 = position / PAGE_SIZE;
-    let slot : i32 = position - page_no * PAGE_SIZE;
+    let page_no : i32 = page_table_values[position / PAGE_SIZE];
+    let slot : i32 = position % PAGE_SIZE;
     let k_base : i32 = page_no * KV_PAGE_STRIDE + head * HEAD_PAGE_STRIDE + slot * HEAD_DIM
                        + podArgs.pages_elem_offset;
     kv_pages[k_base + dim_lo]                 = f16(rot_lo);

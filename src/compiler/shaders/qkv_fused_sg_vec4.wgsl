@@ -15,7 +15,8 @@
 //     experiment with a thread-count change — bisect against ?sgqkv=0 and
 //     the qkv-tile negative results when measuring.
 //
-// Requires sg_size = 32 (gated in chat.ts).
+// Requires sg_size = 32 (gated in chat.ts). The logical KV page is resolved
+// through page_table_values (same buffer as the readers).
 //
 // Measured 2026-07-25 (M2 Max): +4.2% alone, +7.1% combined with ?vec4=1
 // — promoted to default (opt out with ?vec4qkv=0; see BENCH.md
@@ -39,6 +40,7 @@ struct PODArgs {
   packGridDimX             : u32,
 }
 @group(0) @binding(6) var<uniform> podArgs : PODArgs;
+@group(0) @binding(7) var<storage, read> page_table_values : array<i32>;
 
 const D_PACKED_V4 = D_PACKED / 4;   // vec4<u32> words per K=D weight row
 const KV_GROUP_PAIRS = KV_DIM / 2;  // KV_HEADS * HALF_HEAD_DIM
@@ -134,8 +136,8 @@ fn qkv_fused_sg_vec4(
 
   if (group == 2) {
     let position : i32 = position_map[podArgs.position_map_elem_offset];
-    let page_no : i32 = position / PAGE_SIZE;
-    let slot : i32 = position - page_no * PAGE_SIZE;
+    let page_no : i32 = page_table_values[position / PAGE_SIZE];
+    let slot : i32 = position % PAGE_SIZE;
     let v_base : i32 = page_no * KV_PAGE_STRIDE + head * HEAD_PAGE_STRIDE + slot * HEAD_DIM
                        + V_PAGE_OFFSET + podArgs.pages_elem_offset;
     kv_pages[v_base + dim_lo]                 = f16(v_lo);
@@ -157,8 +159,8 @@ fn qkv_fused_sg_vec4(
     q_out[base + HALF_HEAD_DIM] = f16(rot_hi);
   } else {
     let position : i32 = position_map[podArgs.position_map_elem_offset];
-    let page_no : i32 = position / PAGE_SIZE;
-    let slot : i32 = position - page_no * PAGE_SIZE;
+    let page_no : i32 = page_table_values[position / PAGE_SIZE];
+    let slot : i32 = position % PAGE_SIZE;
     let k_base : i32 = page_no * KV_PAGE_STRIDE + head * HEAD_PAGE_STRIDE + slot * HEAD_DIM
                        + podArgs.pages_elem_offset;
     kv_pages[k_base + dim_lo]                 = f16(rot_lo);

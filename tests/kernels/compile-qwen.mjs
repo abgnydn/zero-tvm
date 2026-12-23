@@ -354,6 +354,9 @@ function testQkNormRopeAppend(device) {
     usage: BU.STORAGE | BU.COPY_DST | BU.COPY_SRC,
   })
   device.queue.writeBuffer(pages, 0, new Uint16Array(NUM_PAGES * PAGE))
+  // Shuffled logical→physical table: logical page 1 (position 20) lives at
+  // physical page 0, so a writer that computes position / PAGE_SIZE misses.
+  const pageOrder = [1, 0]
   const buffers = [
     qOut,
     pages,
@@ -362,6 +365,7 @@ function testQkNormRopeAppend(device) {
     buffer(device, f16Array(kGamma), BU.STORAGE | BU.COPY_DST),
     buffer(device, new Int32Array([POS]), BU.STORAGE | BU.COPY_DST),
     podBuffer(device, [{ i32: 1 }, { u32: WGS }]),
+    buffer(device, new Int32Array(pageOrder), BU.STORAGE | BU.COPY_DST),
   ]
   return runComputeReads(device, pipe, buffers, [WGS], [
     { index: 0, bytes: Q.qDim * 2 },
@@ -372,10 +376,11 @@ function testQkNormRopeAppend(device) {
     const gotPages = Array.from(gotPageBits, f16BitsToF32)
     let maxAbs = 0
     for (let i = 0; i < Q.qDim; i++) maxAbs = Math.max(maxAbs, Math.abs(gotQ[i] - refQ[i]))
+    const physPage = pageOrder[pageNo]
     let vBad = 0
     const rawBits = f16Array(qkv)
     for (let kh = 0; kh < Q.kvHeads; kh++) {
-      const kBase = pageNo * PAGE + kh * Q.headPageStride + slot * HD
+      const kBase = physPage * PAGE + kh * Q.headPageStride + slot * HD
       for (let d = 0; d < HD; d++) {
         maxAbs = Math.max(maxAbs, Math.abs(gotPages[kBase + d] - refK[kh][d]))
         // Negative control: V must be the RAW projection value, bit-exact.
@@ -398,14 +403,16 @@ function testQkNormRopeAppend(device) {
 // ── qkv_fused — GQA decomposition + RoPE + paged KV append ───────────────────
 // Full 6144-row projection; the reference spot-checks Q heads {0,15,31}
 // (rotated, → q_out), K heads {0,7} (rotated, → per-KV-head page rows) and V
-// heads {0,7} (raw, → V page region).
+// heads {0,7} (raw, → V page region). The page table is shuffled (logical page
+// 1 → physical page 0): a kernel that writes position / PAGE_SIZE misses.
 function makeQkvFusedTest(file, entry) {
   return function qkvFusedTest(device) {
     const r = rng(10)
     const D = Q.d, ROWS = Q.qkvDim, KP = Q.dPacked, SPR = Q.dScales
     const HD = Q.headDim, HALF = Q.halfHeadDim
     const POS = 20, NUM_PAGES = 2, PAGE = Q.kvPageStride
-    const pageNo = (POS / Q.pageSize) | 0, slot = POS % Q.pageSize
+    const pageOrder = [1, 0]
+    const physPage = pageOrder[(POS / Q.pageSize) | 0], slot = POS % Q.pageSize
     const PAIRS = Q.qkvPairs
 
     const hidden = new Float32Array(D)
@@ -431,6 +438,7 @@ function makeQkvFusedTest(file, entry) {
       buffer(device, weights, BU.STORAGE | BU.COPY_DST),
       buffer(device, new Int32Array([POS]), BU.STORAGE | BU.COPY_DST),
       buffer(device, new Uint32Array([0, 0, PAIRS, 0]), BU.UNIFORM | BU.COPY_DST),
+      buffer(device, new Int32Array(pageOrder), BU.STORAGE | BU.COPY_DST),
     ]
     return runComputeReads(device, pipe, buffers, [PAIRS], [
       { index: 0, bytes: Q.qDim * 2 },
@@ -459,14 +467,14 @@ function makeQkvFusedTest(file, entry) {
         for (const kh of [0, 7]) {
           const rowLo = Q.qDim + kh * HD + dimLo
           const [lo, hi] = rot(dimLo, dot(rowLo), dot(rowLo + HALF))
-          const kBase = pageNo * PAGE + kh * Q.headPageStride + slot * HD
+          const kBase = physPage * PAGE + kh * Q.headPageStride + slot * HD
           check(gotPages[kBase + dimLo], lo)
           check(gotPages[kBase + dimLo + HALF], hi)
         }
         // V heads → V page region, no RoPE (rows [qDim+kvDim, qkvDim)).
         for (const vh of [0, 7]) {
           const rowLo = Q.qDim + Q.kvDim + vh * HD + dimLo
-          const vBase = pageNo * PAGE + vh * Q.headPageStride + slot * HD + Q.vPageOffset
+          const vBase = physPage * PAGE + vh * Q.headPageStride + slot * HD + Q.vPageOffset
           check(gotPages[vBase + dimLo], toF16(dot(rowLo)))
           check(gotPages[vBase + dimLo + HALF], toF16(dot(rowLo + HALF)))
         }
@@ -626,7 +634,10 @@ function testKvAppend(device) {
   const HD = Q.headDim
   const kData = arr(ROW, () => toF16(r() * 2 - 1))
   const vData = arr(ROW, () => toF16(r() * 2 - 1))
-  const pageNo = (position / Q.pageSize) | 0, slot = position % Q.pageSize
+  // Shuffled table (logical page 1 → physical page 0) so the writer must
+  // resolve page_table_values rather than compute position / PAGE_SIZE.
+  const pageOrder = [1, 0]
+  const pageNo = pageOrder[(position / Q.pageSize) | 0], slot = position % Q.pageSize
   const pipe = pipelineFor(device, wgsl('kv_append.wgsl'), 'kv_append')
   const pages = device.createBuffer({
     size: NUM_PAGES * PAGE * 2,
@@ -639,6 +650,7 @@ function testKvAppend(device) {
     pages,
     buffer(device, new Int32Array([position]), BU.STORAGE | BU.COPY_DST),
     buffer(device, new Uint32Array([1, NUM_PAGES, 0, 0, ROW / 256]), BU.UNIFORM | BU.COPY_DST),
+    buffer(device, new Int32Array(pageOrder), BU.STORAGE | BU.COPY_DST),
   ]
   return runCompute(device, pipe, buffers, [ROW / 256], 2, NUM_PAGES * PAGE * 2).then((bytes) => {
     const got = new Uint16Array(bytes)
@@ -688,7 +700,10 @@ function makeArgmaxTest(file, entry) {
 function testKvQuantizeInt8(device) {
   const r = rng(12)
   const HD = Q.headDim, POS = 20, NUM_PAGES = 2
-  const pageNo = (POS / Q.pageSize) | 0, slot = POS % Q.pageSize
+  // Shuffled table (logical page 1 → physical page 0): both the packed words
+  // and the per-row scales must resolve through it.
+  const pageOrder = [1, 0]
+  const pageNo = pageOrder[(POS / Q.pageSize) | 0], slot = POS % Q.pageSize
   const kSlot = arr(Q.kvDim, () => toF16(r() * 2 - 1))
   const vSlot = arr(Q.kvDim, () => toF16(r() * 2 - 1))
 
@@ -711,6 +726,7 @@ function testKvQuantizeInt8(device) {
     scalesBuf,
     buffer(device, new Int32Array([POS]), BU.STORAGE | BU.COPY_DST),
     buffer(device, new Uint32Array([0, 0, 0, WGS]), BU.UNIFORM | BU.COPY_DST),
+    buffer(device, new Int32Array(pageOrder), BU.STORAGE | BU.COPY_DST),
   ]
   return runComputeReads(device, pipe, buffers, [WGS], [
     { index: 2, bytes: NUM_PAGES * Q.kvI8PageWords * 4 },

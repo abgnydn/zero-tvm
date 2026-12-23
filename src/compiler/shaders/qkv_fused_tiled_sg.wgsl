@@ -9,7 +9,8 @@
 // implementation of the tiled pattern (4 output rows, 4 accumulators/thread,
 // QKV_DIM/4 WGs, 1 subgroup of 32 threads, shared-mem input cache for the
 // D-wide f16 hidden vector). Bind-group layout matches qkv_fused_sg.wgsl so
-// chat.ts can swap the pipeline reference.
+// chat.ts can swap the pipeline reference. The logical KV page is resolved
+// through page_table_values (same buffer as the readers).
 //
 // Model-shape constants are injected by src/compiler/shader-prelude.ts.
 
@@ -29,6 +30,7 @@ struct PODArgs {
   packGridDimX             : u32,
 }
 @group(0) @binding(6) var<uniform> podArgs : PODArgs;
+@group(0) @binding(7) var<storage, read> page_table_values : array<i32>;
 
 const PAIRS_PER_WG : u32 = 2u;
 const KV_GROUP_PAIRS = KV_DIM / 2;   // KV_HEADS * HALF_HEAD_DIM
@@ -134,8 +136,8 @@ fn qkv_fused_tiled_sg(
 
   let position : i32 = position_map[podArgs.position_map_elem_offset];
   let pos_f : f32 = f32(position);
-  let page_no : i32 = position / PAGE_SIZE;
-  let slot    : i32 = position - page_no * PAGE_SIZE;
+  let page_no : i32 = page_table_values[position / PAGE_SIZE];
+  let slot    : i32 = position % PAGE_SIZE;
 
   for (var k : u32 = 0u; k < PAIRS_PER_WG; k = k + 1u) {
     let dim_lo : u32 = dim_lo_0 + k;

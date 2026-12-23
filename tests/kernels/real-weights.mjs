@@ -522,6 +522,7 @@ async function qwen36Attn(device, dir, meta) {
   const pos = buffer(device, new Int32Array([POS]), BU.STORAGE | BU.COPY_DST)
   const len = buffer(device, new Int32Array([POS + 1]), BU.STORAGE | BU.COPY_DST)
   const WGS_NORM = S.heads + S.kvHeads
+  const pageTable = buffer(device, Int32Array.from({ length: PAGES }, (_, i) => i), BU.STORAGE | BU.COPY_DST)
 
   const steps = [
     [norm, [xn, st('x_f16', Uint16Array), st('norm1_gamma_f16', Uint16Array), u32([D])], [1]],
@@ -531,7 +532,7 @@ async function qwen36Attn(device, dir, meta) {
               i32([1, WGS_NORM])], [WGS_NORM]],
     [rope, [qB, kB, vB, qkv, pos, u32([1, 0, 1, S.qkvDim / 256]),
             buffer(device, ropeInvFreqTable(S), BU.STORAGE | BU.COPY_DST)], [S.qkvDim / 256]],
-    [kvAppend, [kB, vB, pages, pos, u32([1, PAGES, 0, 0, S.kvDim / 256])], [S.kvDim / 256]],
+    [kvAppend, [kB, vB, pages, pos, u32([1, PAGES, 0, 0, S.kvDim / 256]), pageTable], [S.kvDim / 256]],
     [attention, [qB, buffer(device, new Int32Array([0, PAGES]), BU.STORAGE | BU.COPY_DST),
                  buffer(device, new Int32Array([0]), BU.STORAGE | BU.COPY_DST), pages, len, attnOut,
                  buffer(device, (() => { const b = new ArrayBuffer(64); const iv = new Int32Array(b)

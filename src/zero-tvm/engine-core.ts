@@ -2070,9 +2070,9 @@ export async function buildDecodeEngine(
       if (S.qkNorm) qkNormBG = qkNormBGFor()
       if (int8Mode) {
         kvQuantizeBG = bg(device, P.kvQuantizeInt8,
-          [B.kOut!, B.vOut!, kvL(), kvScales![kvIndex[L]], B.posMap, kvQuantU!])
+          [B.kOut!, B.vOut!, kvL(), kvScales![kvIndex[L]], B.posMap, kvQuantU!, B.pageValues])
       } else {
-        kvAppBG = bg(device, P.kvAppend, [B.kOut!, B.vOut!, kvL(), B.posMap, kvAppU!])
+        kvAppBG = bg(device, P.kvAppend, [B.kOut!, B.vOut!, kvL(), B.posMap, kvAppU!, B.pageValues])
       }
       attnBG = int8Mode
         ? bg(device, P.attentionInt8, [
@@ -2092,7 +2092,7 @@ export async function buildDecodeEngine(
           throw new Error(`buildDecodeEngine: spec ${S.id} sets qkNorm but layer ${L} has no q_norm/k_norm weights`)
         }
         qkFusedBG = bg(device, P.qkNormRopeAppend, [
-          B.qOut, kvL(), B.qkvOut!, lw.qNormGamma, lw.kNormGamma, B.posMap, qkFuseU!,
+          B.qOut, kvL(), B.qkvOut!, lw.qNormGamma, lw.kNormGamma, B.posMap, qkFuseU!, B.pageValues,
         ])
       } else {
         if (S.qkNorm) qkNormBG = qkNormBGFor()
@@ -2101,9 +2101,9 @@ export async function buildDecodeEngine(
         // cache must hold — and one extra output, the per-row scales.
         if (int8Mode) {
           kvQuantizeBG = bg(device, P.kvQuantizeInt8,
-            [B.kOut!, B.vOut!, kvL(), kvScales![L], B.posMap, kvQuantU!])
+            [B.kOut!, B.vOut!, kvL(), kvScales![L], B.posMap, kvQuantU!, B.pageValues])
         } else {
-          kvAppBG = bg(device, P.kvAppend, [B.kOut!, B.vOut!, kvL(), B.posMap, kvAppU!])
+          kvAppBG = bg(device, P.kvAppend, [B.kOut!, B.vOut!, kvL(), B.posMap, kvAppU!, B.pageValues])
         }
       }
       attnBG = int8Mode
@@ -2119,7 +2119,7 @@ export async function buildDecodeEngine(
         B.qOut, B.kSlot!, B.vSlot!, B.hidden1, lw.qkvScales!, lw.qkvWeights!, B.posMap, qkvFusedScratchU!,
       ])
       kvQuantizeBG = bg(device, P.kvQuantizeInt8, [
-        B.kSlot!, B.vSlot!, kvL(), kvScales![L], B.posMap, kvQuantU!,
+        B.kSlot!, B.vSlot!, kvL(), kvScales![L], B.posMap, kvQuantU!, B.pageValues,
       ])
       attnBG = bg(device, P.attentionInt8, [
         B.qOut, B.pageIndptr, B.pageValues, kvL(), kvScales![L],
@@ -2128,7 +2128,7 @@ export async function buildDecodeEngine(
       oProjBG = bg(device, R.matmulOProj, [B.hidden2, B.attnOut, lw.oProjScales!, lw.oProjWeights!, oProjU])
     } else {
       qkvBG = bg(device, R.qkvFused, [
-        B.qOut, kvL(), B.hidden1, lw.qkvScales!, lw.qkvWeights!, B.posMap, qkvFusedU!,
+        B.qOut, kvL(), B.hidden1, lw.qkvScales!, lw.qkvWeights!, B.posMap, qkvFusedU!, B.pageValues,
       ])
       attnBG = attnF16BG()
       oProjBG = bg(device, R.matmulOProj, [B.hidden2, B.attnOut, lw.oProjScales!, lw.oProjWeights!, oProjU])
@@ -4363,8 +4363,8 @@ export async function buildDecodeEngine(
           // the dispatch below must move with it or WebGPU discards the submit.
           kvApp: int8Mode
             ? bg(device, P.kvQuantizeInt8,
-              [CB.kOut, CB.vOut, kvPages[kvIndex[L]], kvScales![kvIndex[L]], CB.posMap, cU.kvQuant])
-            : bg(device, P.kvAppend, [CB.kOut, CB.vOut, kvPages[kvIndex[L]], CB.posMap, cU.kvApp]),
+              [CB.kOut, CB.vOut, kvPages[kvIndex[L]], kvScales![kvIndex[L]], CB.posMap, cU.kvQuant, B.pageValues])
+            : bg(device, P.kvAppend, [CB.kOut, CB.vOut, kvPages[kvIndex[L]], CB.posMap, cU.kvApp, B.pageValues]),
           attn: int8Mode
             ? bg(device, P.attentionPrefillInt8, [CB.qOut, B.pageValues, kvPages[kvIndex[L]],
               kvScales![kvIndex[L]], CB.attnOut, cU.attnI8])

@@ -14,7 +14,9 @@
 //              + s * KV_I8_SLOT_WORDS
 //              + side * KV_I8_ROW_WORDS
 //              + q
-//     (side = 0 for K, 1 for V; q = dim/4)
+// (side = 0 for K, 1 for V; q = dim/4). The logical page (position /
+// PAGE_SIZE) is resolved through page_table_values (same buffer as readers);
+// both the word page and the scale page use that one physical page number.
 //
 // Layout of kv_scales (f16):
 //   scale_idx = page_no * KV_SCALES_PER_PAGE + h * KV_SCALES_PER_HEAD
@@ -41,6 +43,7 @@ struct PODArgs {
   packGridDimX             : u32,  // KV_HEADS × 2 sides
 }
 @group(0) @binding(5) var<uniform> podArgs : PODArgs;
+@group(0) @binding(6) var<storage, read> page_table_values : array<i32>;
 
 const EPT = HEAD_DIM / 32;   // dims per thread in the max phase (Phi-3: 3, Qwen3: 4)
 
@@ -102,8 +105,8 @@ fn kv_quantize_int8(
 
   // Compute destination page/slot.
   let position : i32 = position_map[podArgs.position_map_elem_offset + tok];
-  let page_no : i32 = position / PAGE_SIZE;
-  let slot : i32 = position - page_no * PAGE_SIZE;
+  let page_no : i32 = page_table_values[position / PAGE_SIZE];
+  let slot : i32 = position % PAGE_SIZE;
 
   // Thread 0 writes the scale.
   if (tid == 0) {
