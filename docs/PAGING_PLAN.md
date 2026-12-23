@@ -538,6 +538,88 @@ Truncate entries from the tail in last-attach LRU order; an entry truncated to i
 Prime the pool with conversation D whose tokens match B's **except at a single position deep in the prefix** — token 900 of 1000. Then run B. Assert (i) B's logits equal a fresh full prefill of B bit-exactly, and (ii) B's logits **differ** from a run where the pool was deliberately allowed to serve D past the divergence. Assertion (ii) is what proves the test has teeth: one changed token at position 900 of 1000 produces a small nonzero logit delta, which is the realistic shape of the leak — not a garbage blowup. Run under the **shipped** variant set, not scalar.
 Plus an overlap test: two conversations sharing 56 full pages plus a partial — assert the shared columns are physically **aliased** (refcount 2, same index) and the partial is private to each.
 
+> **RESULT, 2026-12-23 — decoy + overlap + engine registry wiring landed (E-029; ZTVM-028).**
+> New `src/zero-tvm/resident-prefix-index.ts`: `buildResidentIndex(registry,
+> root)` inserts every registered entry's full `pageSize`-token blocks into a
+> fresh `PoolIndex` (`prefix-pool.ts`) under the chain root (`h_0 = root`,
+> `h_i = H(h_{i-1} ‖ block)`), and `lookupResidentPrefix(registry, root,
+> promptIds)` walks the prompt block by block until the first miss. A hit must
+> satisfy BOTH the exact stored ids at every block AND the owning entry's own
+> leading chain hashes equal the walk's; the result is PAGE-ALIGNED (`blocks`
+> full pages, `tokens = blocks * pageSize`, `columns = rec.columns.slice(0,
+> blocks)`; a partial tail is never shared here). `matchToEntry` converts the
+> match to a `ResidentEntry` for `attachEntry`. The manifest is rebuilt from the
+> registry on every lookup, so truncation/eviction shrinks it in the same tick;
+> when several entries cover the matched blocks, the first registered owner
+> wins. `ResidentEntryPool` gains an optional `release?: (columns) => void`
+> sink: `dropTo` UNMARKS the pooled ownership flag (`pool.unmarkPooled`) and
+> hands dropped tail columns to the sink INSTEAD of synchronous
+> `pool.release`/`pool.evict`, keeping the pool reference until the caller
+> confirms GPU completion (unchanged without a sink). Unmarking means a stale
+> entry naming a dropped column is refused by `register()` while the release
+> is pending, and the column's eventual release goes to FREE rather than COLD.
+> `engine-core.ts`: option `residentChainRoot?: string` (32 lowercase hex,
+> default all-zero; MLA refuses any explicit value, like `pageColumnOrder`);
+> lazy `residentRegistry = new ResidentEntryPool({pool, pageSize, release:
+> (cols) => deferred.release(cols)})` (eviction frees therefore wait for GPU
+> completion like `detach`); new `DecodeEngine` methods
+> `registerResidentEntry(id, entry)`, `lookupResidentPrefix(promptIds)` and
+> `attachResidentPrefix(promptIds)`. Register and attach refuse MLA, pipeline
+> stages and hybrids (lookup returns an empty match there — no registry can
+> exist); attach clamps blocks to `floor((promptIds.length-1)/pageSize)` so at
+> least one prompt token always runs, and calls `touch(entryId)` on success
+> (last-attach LRU). A `readResidentRegistry()` test seam exposes entry sizes
+> and ticks. `detach()` drains pending registry-eviction releases even when the
+> sequence maps no columns (`cols.length > 0 || deferred.pendingCount > 0`).
+> *Decoy gate (`scripts/decoy-test.mjs` + `model-smoke.html` `__decoyCheck` on
+> llama32; variants `{...SCALAR_VARIANTS, subgroups:true, matmul:'tiled',
+> splitK:8}` — `sgAttn`/`sgArgmax`/`sgQkv`/`sgFfn` stay false, not the chat
+> page's resolved `?sg` set; the subject is the pure-TS chain lookup and
+> fresh-vs-pooled bit equality on one engine; pageSize 16):* D prefills 1000
+> tokens (63 pages) → `captureEntry` → `registerResidentEntry('D')` (mapped 0,
+> referenced 63, free 1985, pending 0). B matches D except at token 900 of 1000
+> plus a 4-token suffix: lookup stops at 56 blocks = 896 tokens (reason
+> `unknown-block`, hashes 56), columns `[0..55]`, attach 56 blocks, GPU page
+> table `[0..55]`, reuse starts at 896. Fresh prefill vs pooled: max|Δ|
+> 0.00e+0 (0/128256 differ). **Teeth** (forged entry `{ids: B prefix, columns:
+> D columns}` attached through the public seam): startPos 1000, max|Δ| 8.86e-3,
+> mean|Δ| 1.27e-3 (128248/128256 differ) — one token changed deep in the
+> prefix is visible. Attach also bumps the entry's last-attach tick
+> (`lastUsed 1 -> 2`); a 16-token prompt (exactly one full block) looks up
+> 1 block but attaches NOTHING (`prompt-exhausted`, attach null), and a
+> 17-token prompt attaches 1 block = 16 tokens, leaving the final token to
+> run. 0 GPU errors.
+> *Overlap (headless, `tests/unit/resident-prefix-index.test.ts`):* entry 56
+> full pages + a 5-token partial (57 columns) on a cap-60 pool; B's prompt
+> shares all 56 full pages and adds a new token → lookup serves 56 blocks; B
+> attaches them and opens its own partial page in a fresh column. The 56 shared
+> columns are PHYSICALLY ALIASED: same indices, refcount 2, pooled, referenced;
+> entry tail refs 1 (pooled), B tail refs 1 (unpooled), distinct columns; counts
+> `{free:2, cold:0, referenced:58}`.
+> *Mutations (restored green):* M7 ignore the walk boundary (serve entry columns up to the prompt floor, capped only
+> by the proven hashes) → unit red (blocks 62 vs 56); decoy gate red on 6
+> checks (blocks 62 / tokens 992, columns `[0..61]`, attach 62 blocks, startPos
+> 992, pooled max|Δ| 8.86e-3). M8 ignore the release sink (synchronous
+> release+evict) → sink unit test red (`[]` vs `[[5]]`; column already freed).
+> *Regression:* `npm run typecheck` 0; `npm run test:unit` 1634/1634 (70
+> files; 4 new lookup/overlap tests + sink test incl. stale re-register
+> refusal); `npm run build` 0; `attach-test.mjs llama32` PASS (f16 + int8KV;
+> 0 GPU errors); `paging-test.mjs llama32` PASS; `decoy-test.mjs llama32`
+> PASS (15 checks, 0 GPU errors).
+> *Review:* independent reviewer (`opencode/hy4-flash-free#high`): approve
+> with nits; all addressed — `attachResidentPrefix` calls `touch`;
+> `unmarkPooled` closes the window where a stale entry could adopt a
+> pending-release column; MLA explicit-root and lookup-vs-refuse wording;
+> stale comments (`truncate`/`reclaim` return "dropped" counts; pageSize not
+> 16 in the header); variant-set caveat; decoy gate gained touch +
+> leave-one-token clamp checks.
+> *UNRUN / not wired:* engine-level eviction under real capacity pressure on
+> GPU (llama32's pool is 2048 pages; the deferred sink path is pinned
+> headlessly only), automatic attach in the chat/generation loop (methods exist;
+> callers still use prefix reuse), phi3/qwen3/qwen35/embed checkpoints,
+> hybrid/MoE real weights, GDN blob attach, MLA, 32-lane subgroup / matrix-unit
+> variants.
+
 ---
 
 ### PHASE 4 — Deferred, with what breaks meanwhile

@@ -640,12 +640,27 @@ exhausted `alloc()` ask it for one column and still return null otherwise
 (slot exclusive — a second registry throws, `dispose()` clears it; a nested
 `alloc()` from the reclaimer returns null; pinned by
 `tests/unit/resident-entry-pool.test.ts`). Registration accepts only pooled
-entry-owned columns. No engine path registers
-entries yet, and the decoy (§3.6) is not built.
+entry-owned columns. §3.6 landed on the same layers:
+`src/zero-tvm/resident-prefix-index.ts` walks a prompt against every
+registered entry's full blocks in a fresh `PoolIndex` manifest under a chain
+root (`h_i = H(h_{i-1} ‖ block)`), requires exact stored ids + matching
+leading hashes, and returns a PAGE-ALIGNED prefix (never a partial tail;
+manifest rebuilt per lookup so truncation shows immediately). The engine
+exposes `registerResidentEntry(id, entry)`, `lookupResidentPrefix(promptIds)`
+and `attachResidentPrefix(promptIds)` (register/attach refuse MLA, stages and
+hybrids; lookup returns an empty match there; attach clamps to leave one token
+to run and touches the entry for last-attach LRU); its lazy registry takes an
+optional `release` sink so eviction frees route through `DeferredReleases`
+(confirmed after `onSubmittedWorkDone`; dropped columns are unmarked pooled so
+a stale re-register is refused, and `detach()` drains pending eviction
+releases even with no mapped columns) — `residentChainRoot` sets the 32-hex
+root, default all-zero; MLA refuses any explicit value. Automatic attach in
+the chat loop is not wired yet.
 
 ```bash
 node scripts/paging-test.mjs llama32     # writers honour the table; --expect-fail for pre-§2.2 behaviour
 node scripts/attach-test.mjs llama32     # §3.4 attach + tail-page COW; --descending for reverse pool order
+node scripts/decoy-test.mjs llama32      # §3.6 decoy: 1 token changed at 900/1000; teeth arm proves it
 node scripts/paging-measure.mjs --full   # the four transfer rates
 node scripts/prefix-stability-test.mjs --list
 ```

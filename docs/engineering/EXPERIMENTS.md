@@ -1257,3 +1257,85 @@ Red→green evidence for the audit-driven fixes:
   header caveat); cross-entry shared-column registration is refused
   (chain-hash dedupe is the index's job); §3.6 decoy; phi3/qwen3/qwen35/embed,
   hybrid/MoE, MLA, subgroup-matrix variants as before.
+
+## E-029 — PAGING_PLAN §3.6: chain-hash resident lookup, decoy gate, overlap, engine registry wiring (2026-12-23)
+
+- **Scope**: the §3.6 decoy (one changed token at 900/1000) + 56-full-page
+  overlap + engine-level registry/lookup/attach wiring on top of §3.4/§3.5.
+- **Change**:
+  - NEW `src/zero-tvm/resident-prefix-index.ts` (pure TS): `buildResidentIndex
+    (registry, root)` inserts every registered entry's full `pageSize`-token
+    blocks into a fresh `PoolIndex` (`prefix-pool.ts`) under the chain root;
+    `lookupResidentPrefix(registry, root, promptIds)` walks the prompt until the
+    first miss, requires exact stored block ids equal the prompt AND the owning
+    entry's leading chain hashes equal the walk's, and returns a page-aligned
+    result (`blocks`, `tokens = blocks * pageSize`, `columns =
+    rec.columns.slice(0, blocks)`, `ids`, `hashes`, `reason`); never a partial
+    tail. Manifest is rebuilt from the registry per lookup, so truncation is
+    reflected immediately; multiple owners → first registered wins.
+    `matchToEntry` builds a `ResidentEntry` for `attachEntry`.
+  - `src/zero-tvm/resident-entry-pool.ts`: optional `release?: (columns) =>
+    void` sink in options; `dropTo` UNMARKS pooled ownership
+    (`pool.unmarkPooled`, new in page-column-pool.ts) and hands dropped tail
+    columns to the sink INSTEAD of `pool.release` + `pool.evict`, so the
+    column keeps its pool reference until the caller confirms GPU completion,
+    a stale entry naming it is refused by `register()` meanwhile, and its
+    eventual release goes to FREE. Header caveat updated.
+  - `src/zero-tvm/engine-core.ts`: `residentChainRoot?: string` option (32
+    lowercase hex, default all-zero; MLA refuses any explicit value).
+    Lazy `residentRegistry = new ResidentEntryPool({pool, pageSize, release:
+    (cols) => deferred.release(cols)})`. New methods `registerResidentEntry(id,
+    entry)`, `lookupResidentPrefix(promptIds)`, `attachResidentPrefix(
+    promptIds)` — register/attach refuse MLA/stages/hybrids (lookup returns an
+    empty match there); attach clamps blocks to `floor((promptIds.length-1)/
+    pageSize)` leaving one token to run and calls `touch(entryId)` on success.
+    New `readResidentRegistry()` test seam. `detach()` drains pending eviction
+    releases even when no columns are mapped (`cols.length > 0 ||
+    deferred.pendingCount > 0`).
+  - `tests/unit/resident-prefix-index.test.ts` (new, 4 tests):
+    token-900 refusal → 56 blocks / 896 tokens / reason `unknown-block` /
+    hashes 56 / columns = entry slice; matching prompt matches 62 full blocks
+    (partial tail never shared); empty prompt/registry and block-0 mismatch
+    return null; registry truncation to 50 pages reflected immediately; 56
+    shared pages + 5-token partial overlap: shared columns physically aliased
+    (same index, refcount 2, pooled), partials private (entry tail refs 1
+    pooled, B tail fresh refs 1 unpooled, distinct), counts `{free:2, cold:0,
+    referenced:58}` on cap 60.
+  - `tests/unit/resident-entry-pool.test.ts`: release-sink test — reclaimed
+    tail column handed to sink, ownership unmarked (unpooled), state stays
+    `referenced` refs 1 until release, a stale one-page entry re-using the
+    column is refused (`not pooled`), then release sends it to FREE and
+    alloc() returns it.
+  - `model-smoke.html`: `window.__decoyCheck(dPrefix, bPrefix, suffix, opts)`
+    (one engine: fresh / pooled / forged-leak arms + touch snapshot + 16- and
+    17-token leave-one-token clamp probes). NEW `scripts/decoy-test.mjs`: GPU
+    gate on llama32, 15 checks.
+- **Measured (llama32, pageSize 16, shipped-shaped variants `{subgroups:true,
+  matmul:'tiled', splitK:8}`)**: D 1000 tokens = 63 pages; register → mapped 0,
+  referenced 63/63, free 1985, pending 0. B changed at token 900 + 4-token
+  suffix: lookup 56 blocks = 896 tokens (`unknown-block`, hashes 56), columns
+  `[0..55]`, attach tokens 896, GPU table `[0..55]`, reuse startPos 896.
+  Pooled vs fresh: max|Δ| 0.00e+0 (0/128256 differ). Forged-leak teeth arm:
+  startPos 1000, max|Δ| 8.86e-3, mean|Δ| 1.27e-3 (128248/128256 differ).
+  Attach bumps lastUsed 1 -> 2 (insertedAt 1); 16-token prompt: lookup 1
+  block/16 tokens `prompt-exhausted`, attach null; 17-token prompt: lookup 1
+  block, attach 1 block/16 tokens. 0 GPU errors.
+- **Mutations (restored green)**: M7 ignore walk boundary (serve entry
+  columns up to prompt floor capped by proven hashes) → unit red (62 vs 56
+  blocks); decoy gate red on 6 checks (lookup blocks 62/tokens 992, columns
+  `[0..61]`, attach 62, startPos 992, pooled max|Δ| 8.86e-3). M8 ignore release
+  sink → sink test red (`[]` vs `[[5]]`; column freed synchronously) — re-run
+  after the unmarkPooled change, still red, restored.
+- **Verified**: typecheck 0; `npm run test:unit` 1634/1634 (70 files); build 0;
+  `attach-test.mjs llama32` PASS; `paging-test.mjs llama32` PASS;
+  `decoy-test.mjs llama32` PASS (15 checks, 0 GPU errors).
+- **Review**: independent reviewer (`opencode/hy4-flash-free#high`): approve
+  with nits; all addressed — attach touches entry (last-attach LRU);
+  dropped sink columns unmarked pooled so stale re-registration is refused
+  (with unit test); MLA explicit-root wording + lookup-vs-refuse wording;
+  truncate/reclaim return-value comments; pageSize in header; variant-set
+  caveat; decoy gate gained touch + clamp checks.
+- **UNRUN / not wired**: GPU-capacity eviction path not exercised (llama32
+  poolPages 2048; sink pinned headlessly); automatic attach in chat/generation
+  not wired; phi3/qwen3/qwen35/embed, hybrid/MoE, GDN blob attach, MLA,
+  32-lane/matrix variants as before.

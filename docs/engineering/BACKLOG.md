@@ -890,3 +890,49 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
   DeferredReleases after GPU completion; cross-entry shared columns refused
   at registration; §3.6 decoy; prior checkpoint/hybrid/MLA/subgroup-matrix
   UNRUN set unchanged.
+
+## ZTVM-028 — PAGING_PLAN Phase 3.6: chain-hash resident lookup + decoy gate + engine registry wiring
+
+- **Priority**: P1 (inference-first paging plan; the decoy is the proof the
+  pool refuses a divergent prefix, and engine wiring makes the registry usable).
+- **Affected modules**: `src/zero-tvm/resident-prefix-index.ts` (new),
+  `src/zero-tvm/resident-entry-pool.ts` (`release` sink + `unmarkPooled`),
+  `src/zero-tvm/page-column-pool.ts` (`unmarkPooled`),
+  `src/zero-tvm/engine-core.ts` (registry/lookup/attach + touch +
+  readResidentRegistry seam + detach drain), `model-smoke.html`
+  (`__decoyCheck`), `scripts/decoy-test.mjs` (new),
+  `tests/unit/resident-prefix-index.test.ts` (new),
+  `tests/unit/resident-entry-pool.test.ts`, docs.
+- **Status**: `done` for chain-hash lookup + decoy + overlap + engine wiring
+  (2026-12-23; E-029). Manifest rebuilt per lookup (truncation reflected same
+  tick); walk stops at first miss; exact-id + chain-hash proof; page-aligned
+  only; multiple owners → first registered. Registry `release` sink unmarks
+  pooled ownership (`unmarkPooled`) and routes eviction frees through
+  `DeferredReleases` (stale re-registration refused while pending);
+  `attachResidentPrefix` touches the entry for last-attach LRU and leaves one
+  token; `detach()` drains pending eviction releases.
+- **Verification commands**: `npm run typecheck`, `npm run test:unit`
+  (1634/1634; 70 files), `npm run build`,
+  `node --experimental-strip-types scripts/decoy-test.mjs llama32` (15 checks),
+  `node --experimental-strip-types scripts/attach-test.mjs llama32`,
+  `node --experimental-strip-types scripts/paging-test.mjs llama32`.
+- **Measured (llama32, pageSize 16, variants SCALAR_VARIANTS + subgroups/
+  matmul/splitK)**: D 1000 tokens = 63 pages; B changed at token 900 +
+  4-token suffix → lookup 56 blocks = 896 tokens; attach/reuse startPos 896;
+  pooled vs fresh max|Δ| 0.00e+0 (0/128256 differ); forged-leak teeth arm
+  startPos 1000, max|Δ| 8.86e-3 (128248/128256 differ); attach touch lastUsed
+  1 -> 2; 16-token prompt attach null, 17-token prompt attach 1 block/16
+  tokens; 0 GPU errors. Overlap (headless): 56 shared full pages physically
+  aliased refcount 2, partials private, counts `{free:2, cold:0,
+  referenced:58}` on cap 60.
+- **Mutations**: M7 ignore walk boundary red (unit 62 vs 56 blocks; decoy gate
+  6 checks incl. pooled max|Δ| 8.86e-3); M8 ignore release sink red (sink test
+  `[]` vs `[[5]]`); restored. Independent reviewer
+  (`opencode/hy4-flash-free#high`): approve with nits; addressed — attach
+  touches entry, unmarkPooled closes stale re-register window, MLA
+  explicit-root + lookup-vs-refuse wording, stale comments/pageSize header,
+  variant-set caveat, decoy touch + clamp checks.
+- **Remaining uncertainty / UNRUN**: GPU capacity-pressure eviction not
+  exercised (llama32 poolPages 2048; sink pinned headlessly); automatic attach
+  in chat/generation loop not wired; prior checkpoint/hybrid/MoE/GDN-blob/
+  MLA/subgroup-matrix UNRUN set unchanged.

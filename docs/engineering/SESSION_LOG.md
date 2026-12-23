@@ -1010,3 +1010,52 @@ exercise a distinct free fallback model (ZTVM-009).
   triggered by engine paths; eviction frees synchronously, so wiring must
   route frees through DeferredReleases after GPU completion); §3.6 decoy;
   prior UNRUN set unchanged.
+
+## 2026-12-23 — Session 1, phase 35: PAGING_PLAN Phase 3.6 chain lookup + decoy + engine registry wiring
+
+- **Owner**: continue inference-first; §3.6 after §3.5 shipped and deployed
+  (`6b77a88`).
+- **Change**: new `src/zero-tvm/resident-prefix-index.ts` — chain-hash lookup
+  over registered resident entries (`buildResidentIndex` rebuilds a manifest
+  from the registry per lookup; `lookupResidentPrefix` walks the prompt until
+  the first miss and requires exact stored ids + matching leading chain
+  hashes; page-aligned result, never a partial tail; `matchToEntry`).
+  `resident-entry-pool.ts` gains optional `release` sink (dropped tail columns
+  are unmarked pooled via new `PageColumnPool.unmarkPooled` and handed to the
+  sink instead of synchronous release/evict, keeping refs until GPU
+  completion; a stale entry naming a dropped column is refused meanwhile).
+  `engine-core.ts`: `residentChainRoot` option (MLA refuses any explicit
+  value); lazy `ResidentEntryPool` with sink → `DeferredReleases`;
+  `registerResidentEntry` / `lookupResidentPrefix` / `attachResidentPrefix`
+  (register/attach refuse MLA/stages/hybrids; lookup returns an empty match
+  there; attach clamps to `floor((len-1)/pageSize)` and calls `touch` on
+  success); `readResidentRegistry` seam; `detach()` drains pending eviction
+  releases even with zero mapped columns. `model-smoke.html` `__decoyCheck`
+  also probes lastUsed touch and the 16/17-token leave-one-token clamp; new
+  `scripts/decoy-test.mjs` (15 checks); new
+  `tests/unit/resident-prefix-index.test.ts` (4 tests) + release-sink test in
+  `tests/unit/resident-entry-pool.test.ts` (incl. stale re-register refused).
+- **Verification**: typecheck 0; unit 1634/1634 (70 files); build 0;
+  `decoy-test.mjs llama32` PASS — pageSize 16, D 1000 tokens / 63 pages,
+  register mapped 0 referenced 63 free 1985; B changed at 900 + 4 suffix →
+  lookup 56 blocks = 896 tokens (`unknown-block`, hashes 56), columns `[0..55]`,
+  attach 56, GPU table `[0..55]`, reuse startPos 896; pooled vs fresh max|Δ|
+  0.00e+0 (0/128256 differ); forged-leak teeth arm startPos 1000, max|Δ|
+  8.86e-3, mean|Δ| 1.27e-3 (128248/128256 differ); attach touch lastUsed 1 ->
+  2; clamp probes: 16-token prompt attaches null, 17-token prompt attaches
+  1 block/16 tokens; 0 GPU errors. Regression:
+  `attach-test.mjs llama32` PASS (f16 + int8KV), `paging-test.mjs llama32`
+  PASS. Mutations: M7 ignore walk boundary → unit red (62 vs 56) and decoy
+  gate red on 6 checks (lookup 992, columns `[0..61]`, attach 62, startPos
+  992, pooled max|Δ| 8.86e-3); M8 ignore release sink → sink test red (`[]` vs
+  `[[5]]`, re-run after unmarkPooled change); restored. Independent reviewer
+  (`opencode/hy4-flash-free#high`): approve with nits; all addressed —
+  attach touches entry for LRU, unmarkPooled closes stale re-register window,
+  MLA explicit-root + lookup-vs-refuse wording, return-value comments,
+  pageSize header, variant-set caveat, decoy touch/clamp checks. Recorded
+  E-029, ZTVM-028, PAGING_PLAN §3.6 RESULT.
+- **UNRUN / notes**: GPU capacity-pressure eviction not exercised (llama32
+  poolPages 2048; sink pinned headlessly); automatic attach in
+  chat/generation loop not wired; prior UNRUN set (phi3/qwen3/qwen35/embed,
+  hybrid/MoE weights, GDN blob attach, MLA, 32-lane/matrix variants)
+  unchanged.
