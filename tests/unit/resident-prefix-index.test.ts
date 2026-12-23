@@ -175,3 +175,50 @@ describe('overlap test — 56 shared full pages + partials private to each conve
     })
   })
 })
+
+describe('lookupResidentPrefix — child entry sharing a parent prefix (§3.8)', () => {
+  it('picks the longer child for prompts extending past the parent and the parent for its own prefix', () => {
+    const pool = new PageColumnPool(40)
+    const reg = new ResidentEntryPool({ pool, pageSize: PAGE, floorPages: FLOOR })
+    const parent = makeEntry(pool, 4 * PAGE, 3000) // cols 0..3, tokens 64
+    reg.register('P', parent)
+    // Child: attach parent's 4 pages, add 2 private pages -> 6 pages / 96 tokens.
+    const seq = new SequencePageTable(pool, PAGE)
+    seq.attachPrefix(parent.columns, null)
+    seq.ensurePages(6)
+    const childColumns = seq.columnsSnapshot()
+    for (const c of childColumns) { pool.markPooled(c); pool.retain(c) }
+    for (const c of seq.dropMappings()) pool.release(c)
+    const child = {
+      ids: [...parent.ids, ...Array.from({ length: 2 * PAGE }, (_, i) => 6000 + i)],
+      columns: childColumns,
+    }
+    reg.register('C', child)
+    expect(childColumns.slice(0, 4)).toEqual(parent.columns)
+    expect(childColumns.slice(4)).toEqual([4, 5])
+    expect(pool.liveRefCount(0)).toBe(2)
+
+    // Prompt extending the child: blocks 0..5 prove the child (6 blocks = 96 tokens).
+    const longPrompt = [...child.ids, 7001, 7002]
+    const mLong = lookupResidentPrefix(reg, ROOT, longPrompt)
+    expect(mLong.entryId).toBe('C')
+    expect(mLong.blocks).toBe(6)
+    expect(mLong.tokens).toBe(6 * PAGE)
+    expect(mLong.columns).toEqual(childColumns)
+    expect(mLong.reason).toBe('prompt-exhausted')
+
+    // Prompt of the parent's 4 pages: the parent is the first sufficient owner.
+    const shortPrompt = [...parent.ids, 7001, 7002]
+    const mShort = lookupResidentPrefix(reg, ROOT, shortPrompt)
+    expect(mShort.entryId).toBe('P')
+    expect(mShort.blocks).toBe(4)
+    expect(mShort.tokens).toBe(4 * PAGE)
+    expect(mShort.columns).toEqual(parent.columns)
+
+    // Divergence right after the shared prefix: still stops at 4 blocks.
+    const div = [...parent.ids, 999999, 7002]
+    const mDiv = lookupResidentPrefix(reg, ROOT, div)
+    expect(mDiv.blocks).toBe(4)
+    expect(mDiv.columns).toEqual(parent.columns)
+  })
+})

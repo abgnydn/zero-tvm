@@ -379,7 +379,7 @@ try{
       const divergent = entry.ids.slice()
       divergent[divAt] = (divergent[divAt] + 1) % 997
       let guard = {
-        threw: false, message: '', doubleAttach: '', captureAttached: '', tailBytesChanged: 0,
+        threw: false, message: '', doubleAttach: '', tailBytesChanged: 0,
         chunkThrew: false, chunkMessage: '', chunkFullLastBytesChanged: null,
       }
       try {
@@ -389,7 +389,6 @@ try{
         guard.message = String(err && err.message || err)
       }
       try { e.attachEntry(entry) } catch (err) { guard.doubleAttach = String(err && err.message || err) }
-      try { e.captureEntry() } catch (err) { guard.captureAttached = String(err && err.message || err) }
       // Second guard path: a divergent prompt long enough to enter the CHUNKED
       // prefill loop (divergence 10 tokens below the boundary + a 23-token
       // continuation ⇒ last - startPos ≫ CHUNK_MIN) must be refused by
@@ -432,6 +431,93 @@ try{
         kvPageBytes: pageBytes,
         entry: { tokens: entry.ids.length, pages, full, hasTail, columns: [...entry.columns], tailColumn: entryTail },
         afterPrefill, captured, arms: armOut, guard, chunk,
+      }
+    } finally {
+      e.destroy()
+      if (Array.isArray(kv)) for (const b of kv) b.destroy()
+      else { for (const b of kv.pages) b.destroy(); for (const b of kv.scales) b.destroy() }
+    }
+  }
+
+  // PAGING_PLAN §3.8 — shared-prefix child entry (drives
+  // scripts/share-entry-test.mjs): capture a sequence WHILE ATTACHED after it
+  // extended the parent, register the child sharing the parent's prefix
+  // columns, and prove both entries remain usable and correct.
+  window.__shareCheck = async (prefixIds, suffixA, suffixB) => {
+    const V = { ...SCALAR_VARIANTS, subgroups: true, matmul: 'tiled', splitK: 8 }
+    const kv = allocKVPages(dev, S)
+    const e = await buildDecodeEngine(dev, weights, kv, {
+      spec: S, variants: V, chunkedPrefill: false,
+    })
+    const prefix = [...prefixIds]
+    const promptA = [...prefix, ...suffixA]
+    try {
+      await e.forwardLogits(prefix)
+      const e1 = e.captureEntry()
+      e.registerResidentEntry('E1', e1)
+      const poolAfterE1 = e.readPagePool()
+      const attach1 = e.attachResidentPrefix(promptA)
+      const genA = []
+      await e.generatePipelined(promptA, 4, (id) => genA.push(id), () => false)
+      const poolBeforeCapture2 = e.readPagePool()
+      // Capture WHILE ATTACHED (§3.8): shared prefix columns now have E1's ref
+      // plus the child's; new suffix columns are the child's alone.
+      const e2 = e.captureEntry()
+      const poolAfterCapture2 = e.readPagePool()
+      e.registerResidentEntry('E2', e2)
+      const poolAfterE2 = e.readPagePool()
+      const registryAfterE2 = e.readResidentRegistry()
+      const promptB = [...e2.ids, ...suffixB]
+      const lookB = e.lookupResidentPrefix(promptB)
+      const lookBColumns = Array.from(lookB.columns)
+      const attachB = e.attachResidentPrefix(promptB)
+      const reused = await e.reuseForwardLogits(promptB)
+      const pooled = Array.from(reused.logits)
+      await e.detach()
+      const poolAfterReuseDetach = e.readPagePool()
+      const fresh = Array.from(await e.forwardLogits(promptB))
+      await e.detach()
+      let maxAbs = 0, diffs = 0
+      for (let i = 0; i < pooled.length; i++) {
+        const d = Math.abs(pooled[i] - fresh[i])
+        if (d !== 0) diffs++
+        if (d > maxAbs) maxAbs = d
+      }
+      // The parent is still the first sufficient owner for its own prefix.
+      const shortPrompt = [...prefix, ...suffixB]
+      const lookShort = e.lookupResidentPrefix(shortPrompt)
+      const attachShort = e.attachResidentPrefix(shortPrompt)
+      const shortReusedStart = (await e.reuseForwardLogits(shortPrompt)).startPos
+      await e.detach()
+      const poolEnd = e.readPagePool()
+      return {
+        spec: { id: S.id, pageSize: S.pageSize, poolPages: S.poolPages },
+        prefixPages: Math.ceil(prefix.length / S.pageSize),
+        e1: { tokens: e1.ids.length, pages: e1.columns.length, columns: Array.from(e1.columns) },
+        poolAfterE1: { counts: poolAfterE1.counts, pendingReleases: poolAfterE1.pendingReleases },
+        attach1,
+        genA,
+        e2: {
+          tokens: e2.ids.length, pages: e2.columns.length, columns: Array.from(e2.columns),
+          sharedPrefix: e1.columns.every((c, i) => e2.columns[i] === c),
+        },
+        poolBeforeCapture2: { counts: poolBeforeCapture2.counts, pendingReleases: poolBeforeCapture2.pendingReleases, mapped: poolBeforeCapture2.mapped.length },
+        poolAfterCapture2: { counts: poolAfterCapture2.counts, pendingReleases: poolAfterCapture2.pendingReleases, mapped: poolAfterCapture2.mapped.length },
+        poolAfterE2: {
+          counts: poolAfterE2.counts, pendingReleases: poolAfterE2.pendingReleases,
+          refs: e2.columns.map((c) => poolAfterE2.refs[c]),
+          pooled: e2.columns.map((c) => poolAfterE2.pooled[c]),
+        },
+        registryAfterE2,
+        lookB: { entryId: lookB.entryId, blocks: lookB.blocks, tokens: lookB.tokens, reason: lookB.reason, columns: lookBColumns },
+        attachB,
+        reusedStartPos: reused.startPos,
+        pooledVsFresh: { maxAbs, diffs, n: pooled.length },
+        poolAfterReuseDetach: { counts: poolAfterReuseDetach.counts, pendingReleases: poolAfterReuseDetach.pendingReleases, mapped: poolAfterReuseDetach.mapped.length },
+        lookShort: { entryId: lookShort.entryId, blocks: lookShort.blocks, tokens: lookShort.tokens, reason: lookShort.reason },
+        attachShort,
+        shortReusedStart,
+        poolEnd: { counts: poolEnd.counts, pendingReleases: poolEnd.pendingReleases, mapped: poolEnd.mapped.length },
       }
     } finally {
       e.destroy()

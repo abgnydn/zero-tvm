@@ -519,8 +519,10 @@ export interface DecodeEngine {
    * PAGING_PLAN §3.4 — freeze the valid absorbed prefix as a RESIDENT ENTRY:
    * the entry takes one live reference on every mapped page-column and marks
    * them pooled, then this sequence's references are dropped, leaving the
-   * engine empty. Refused for MLA, pipeline stages, hybrids (the GDN state
-   * blob is not attached yet) and an attached sequence.
+   * engine empty. Allowed while attached: shared prefix columns then belong to
+   * both the parent entry and the new one (each holds a reference). Refused
+   * for MLA, pipeline stages and hybrids (the GDN state blob is not attached
+   * yet).
    */
   captureEntry(): ResidentEntry
   /**
@@ -539,6 +541,9 @@ export interface DecodeEngine {
    * exhaustion evicts tail pages and routes their frees through
    * DeferredReleases). Refused for MLA, stages and hybrids (GDN blob not
    * built). The entry must come from this engine's pool (captureEntry()).
+   * An entry captured after extending an attached entry SHARES its prefix
+   * columns with the parent entry (each holds its own live reference); eviction
+   * never drops a column another entry still names.
    */
   registerResidentEntry(id: string, entry: ResidentEntry): void
   /**
@@ -4241,9 +4246,14 @@ export async function buildDecodeEngine(
    * none can be handed out). The engine is left with an empty sequence —
    * ready to attach that entry, or another.
    *
-   * Refused for MLA (no table), pipeline stages (like exportKV), hybrids (the
-   * GDN recurrent-state blob attach does not restore yet) and an attached
-   * sequence.
+   * PAGING_PLAN §3.8 — an ATTACHED sequence may be captured too (after it has
+   * extended past the entry): shared prefix columns keep the parent's existing
+   * reference and take this entry's own (retain, then the sequence's ref is
+   * dropped), so the captured entry shares its prefix columns with the parent
+   * entry(ies) and owns its new suffix columns alone. attachedFloor is cleared.
+   *
+   * Refused for MLA (no table), pipeline stages (like exportKV) and hybrids
+   * (the GDN recurrent-state blob attach does not restore yet).
    */
   function captureEntry(): ResidentEntry {
     if (!pageTable || !columnPool) {
@@ -4257,9 +4267,6 @@ export async function buildDecodeEngine(
         'captureEntry: a hybrid entry carries a GDN recurrent-state blob; attach does not restore it yet — ' +
         'pooling a hybrid prefix without its recurrence would serve fluent wrong output',
       )
-    }
-    if (attachedFloor > 0) {
-      throw new Error(`captureEntry: this sequence is attached to a resident entry (${attachedFloor} tokens) — detach() first`)
     }
     if (!absorbed.isValid || absorbed.length === 0) {
       throw new Error('captureEntry: no valid absorbed prefix to capture (empty, or the last readback failed)')
@@ -4279,6 +4286,7 @@ export async function buildDecodeEngine(
       columnPool.retain(c)
     }
     for (const c of pageTable.dropMappings()) columnPool.release(c)
+    attachedFloor = 0
     absorbed.clear()
     gdnStatePos = 0
     lastPrefill = null

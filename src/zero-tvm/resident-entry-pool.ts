@@ -17,10 +17,14 @@
  * slice. Nothing is ever removed from the middle of an entry: no holes.
  *
  * Ownership contract: `register` accepts only ENTRY-OWNED columns — pooled,
- * state `referenced`, at least one live reference (§3.4 captureEntry's
- * shape). An unpooled column belongs to a live sequence; pooling it would make
- * the sequence's later release drop the column to COLD while the entry still
- * names it, so registration refuses it rather than trusting the caller.
+ * state `referenced`, and one live reference held FOR THIS ENTRY per column
+ * (§3.4 captureEntry's shape). An unpooled column belongs to a live sequence;
+ * pooling it would make the sequence's later release drop the column to COLD
+ * while the entry still names it, so registration refuses it rather than
+ * trusting the caller. Two entries MAY share columns (a child captured from a
+ * sequence attached to a parent): each holds its own reference, the column is
+ * tracked under both owners, and eviction never drops a column that any other
+ * entry still names — the tail truncation stops at the shared boundary.
  *
  * WHY NOT PLAIN LRU (the plan's own counterexample)
  * -------------------------------------------------
@@ -30,7 +34,7 @@
  * turn pushes out a large, expensive conversation prefix that merely happened
  * not to be touched this minute. Victim order is therefore cost-aware:
  *
- *   1. fewest reclaimable tail pages (`pages - floorPages`, ascending) first —
+ *   1. fewest reclaimable tail pages (`privateTail`, ascending) first —
  *      entries with the least to lose and the cheapest recompute go first;
  *   2. ties broken by last-attach LRU (lowest `lastUsed`), then id;
  *   3. inside the victim, strictly TAIL-FIRST, one page per step.
@@ -43,8 +47,11 @@
  * HARD INVARIANTS (pinned by tests/unit/resident-entry-pool.test.ts)
  * ------------------------------------------------------------------
  * - A column with an external live reference (`liveRefCount > 1`, e.g. a
- *   sequence attached through the entry) is never released by eviction: the
- *   truncation stops rather than skip the page (that would punch a hole).
+ *   sequence attached through the entry or another entry sharing the prefix)
+ *   is never released by eviction: the truncation stops rather than skip the
+ *   page (that would punch a hole). With shared columns the ownership set
+ *   (`ownersByColumn`) is the second gate: an eviction only drops a column
+ *   whose sole owner is the victim and whose live reference count is 1.
  * - A pinned column is never reclaimed.
  * - Freeing a column is `pool.release(entryRef)` (1 -> 0, pooled -> COLD) then
  *   `pool.evict(col)` (COLD unpinned -> FREE), so nothing an active sequence
@@ -113,7 +120,10 @@ export class ResidentEntryPool {
   readonly pageSize: number
   readonly floorPages: number
   private readonly entriesById = new Map<string, EntryState>()
-  private readonly ownerByColumn = new Map<number, string>()
+  /** Column → registered entries that own a live reference on it. One owner
+   *  for an ordinary column, several when a child entry shares a parent's
+   *  prefix columns. */
+  private readonly ownersByColumn = new Map<number, Set<string>>()
   private readonly releaseSink: ((columns: readonly number[]) => void) | null
   private tick = 0
   private readonly reclaimOne = (): number => this.reclaim(1)
@@ -173,11 +183,15 @@ export class ResidentEntryPool {
   /**
    * Register a resident entry and ADOPT its existing live reference per
    * column (§3.4 captureEntry's entry-owned columns: pooled, state
-   * `referenced`, one live reference). Rejects malformed entries, free/cold
-   * columns, UNPOOLED columns (a live sequence's own column would go COLD on
-   * its release while the entry still names it), duplicates within the entry,
-   * columns already owned by another registered entry, and pools whose
-   * reclaimer slot is already taken by another registry.
+   * `referenced`, one live reference per entry). Rejects malformed entries,
+   * free/cold columns, UNPOOLED columns (a live sequence's own column would go
+   * COLD on its release while the entry still names it), duplicates within the
+   * entry, a column shared with already-registered entries that does not hold
+   * enough live references for the new entry's own reference (e.g. passing the
+   * same entry object twice), and pools whose reclaimer slot is already taken
+   * by another registry. An entry MAY share columns with an existing entry
+   * when each owns its own reference — the child produced by capturing a
+   * sequence attached to the parent.
    */
   register(id: string, entry: ResidentEntry): ResidentEntryRecord {
     if (typeof id !== 'string' || id.length === 0) {
@@ -209,10 +223,6 @@ export class ResidentEntryPool {
         throw new Error(`ResidentEntryPool.register(${id}): column ${c} appears more than once`)
       }
       seen.add(c)
-      const other = this.ownerByColumn.get(c)
-      if (other !== undefined) {
-        throw new Error(`ResidentEntryPool.register(${id}): column ${c} is already owned by entry "${other}"`)
-      }
       if (this.pool.stateOf(c) !== 'referenced' || this.pool.liveRefCount(c) < 1) {
         throw new Error(
           `ResidentEntryPool.register(${id}): column ${c} is ${this.pool.stateOf(c)} — the entry must hold a live reference`,
@@ -224,11 +234,28 @@ export class ResidentEntryPool {
           'may be registered; an unpooled sequence column would be released to FREE while the entry still names it',
         )
       }
+      // An entry must bring its OWN live reference per column. A column already
+      // named by k registered entries holds at least k references; requiring
+      // k + 1 rejects re-registering the same entry object (and anything else
+      // that did not create a fresh reference), while a child captured from a
+      // sequence attached to the parent legitimately holds owner + sequence +
+      // its own, i.e. >= k + 1.
+      const priorOwners = this.ownersByColumn.get(c)?.size ?? 0
+      if (this.pool.liveRefCount(c) < priorOwners + 1) {
+        throw new Error(
+          `ResidentEntryPool.register(${id}): column ${c} is shared by ${priorOwners} entry(ies) but holds ` +
+          `${this.pool.liveRefCount(c)} live reference(s) — a registering entry needs its own reference (captureEntry)`,
+        )
+      }
     }
     const now = ++this.tick
     const state: EntryState = { id, ids, columns, lastUsed: now, insertedAt: now }
     this.entriesById.set(id, state)
-    for (const c of columns) this.ownerByColumn.set(c, id)
+    for (const c of columns) {
+      const owners = this.ownersByColumn.get(c)
+      if (owners) owners.add(id)
+      else this.ownersByColumn.set(c, new Set([id]))
+    }
     return this.snapshot(state)
   }
 
@@ -290,16 +317,32 @@ export class ResidentEntryPool {
     return freed
   }
 
+  /** Exclusive tail pages above the floor: the longest suffix of columns this
+   *  entry alone owns and that no live sequence/pin holds. Truncation can
+   *  reclaim exactly this many pages, so it is both the victim-presence test
+   *  and the cost-aware ordering key. */
+  private privateTail(s: EntryState): number {
+    let n = 0
+    for (let i = s.columns.length - 1; i >= this.floorPages; i--) {
+      const col = s.columns[i]
+      const owners = this.ownersByColumn.get(col)
+      if (
+        this.pool.liveRefCount(col) !== 1 || !owners || owners.size !== 1 ||
+        !owners.has(s.id) || this.pool.isPinned(col)
+      ) break
+      n++
+    }
+    return n
+  }
+
   /** Cost-aware victim: fewest reclaimable tail pages first, then last-attach
-   *  LRU, then id. Only entries above the floor with an evictable tail. */
+   *  LRU, then id. Only entries above the floor with an exclusive tail page. */
   private pickVictim(): EntryState | null {
     let best: EntryState | null = null
     let bestReclaimable = 0
     for (const s of this.entriesById.values()) {
-      const reclaimable = s.columns.length - this.floorPages
+      const reclaimable = this.privateTail(s)
       if (reclaimable <= 0) continue
-      const tail = s.columns[s.columns.length - 1]
-      if (this.pool.liveRefCount(tail) !== 1 || this.pool.isPinned(tail)) continue
       if (
         best === null ||
         reclaimable < bestReclaimable ||
@@ -315,14 +358,19 @@ export class ResidentEntryPool {
 
   /** Drop tail pages until `s.columns.length === keepPages`, one page per
    *  step, never skipping a page (no holes). Stops early if the tail column
-   *  has an external reference or is pinned. */
+   *  has an external reference, is shared with another entry, or is pinned. */
   private dropTo(s: EntryState, keepPages: number): number {
     let freed = 0
     while (s.columns.length > keepPages) {
       const col = s.columns[s.columns.length - 1]
-      // External reference (attached live sequence) or pinned: the tail cannot
-      // be freed, and dropping anything under it would punch a hole.
-      if (this.pool.liveRefCount(col) !== 1 || this.pool.isPinned(col)) break
+      // External reference (attached live sequence / another entry sharing this
+      // column) or pinned: the tail cannot be freed, and dropping anything
+      // under it would punch a hole the entry still names.
+      const owners = this.ownersByColumn.get(col)
+      if (
+        this.pool.liveRefCount(col) !== 1 || !owners || owners.size !== 1 ||
+        !owners.has(s.id) || this.pool.isPinned(col)
+      ) break
       if (this.releaseSink) {
         // Engine wiring: drop ownership first (pooled -> unpooled) so a stale
         // entry naming this column cannot be re-registered while the release
@@ -339,7 +387,8 @@ export class ResidentEntryPool {
         }
       }
       s.columns.pop()
-      this.ownerByColumn.delete(col)
+      // The guard above established this entry is the column's ONLY owner.
+      this.ownersByColumn.delete(col)
       freed++
     }
     if (freed > 0) {

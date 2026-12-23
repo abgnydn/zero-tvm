@@ -18,8 +18,9 @@
 //      of the same prompt bit-for-bit (max|Δ| = 0); then detach() must return
 //      shared pages to the entry and free the private pages.
 //   3. A divergent prompt rewinding BELOW the attached boundary must throw
-//      (never overwrite shared slots), and misuse (double attach, capture
-//      while attached) must refuse; entry bytes must be unchanged.
+//      (never overwrite shared slots), and double attach must refuse; entry
+//      bytes must be unchanged. (Capturing a sequence while attached is
+//      allowed since §3.8 and covered by scripts/share-entry-test.mjs.)
 //   4. A 23-token continuation (≥ CHUNK_MIN) drives generatePipelined through
 //      the chunked-prefill path from the mid-page boundary; its tokens must
 //      equal the from-zero control and getLastPrefill().reused must be the
@@ -163,7 +164,6 @@ try {
       g.threw ? g.message.slice(0, 100) : 'did not throw')
     check(`${tag} / guard wrote no bytes`, g.tailBytesChanged === 0, `tail dbytes ${g.tailBytesChanged}`)
     check(`${tag} / double attach refused`, /already attached/.test(g.doubleAttach), g.doubleAttach.slice(0, 90))
-    check(`${tag} / capture while attached refused`, /attached|detach/i.test(g.captureAttached), g.captureAttached.slice(0, 90))
     check(`${tag} / divergent chunked rewind refused`,
       g.chunkThrew === true && /chunk prefill|shared|detach/i.test(g.chunkMessage),
       g.chunkThrew ? g.chunkMessage.slice(0, 100) : 'did not throw')

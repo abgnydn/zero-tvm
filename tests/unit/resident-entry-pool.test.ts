@@ -120,9 +120,106 @@ describe('ResidentEntryPool registration', () => {
 
     reg.register('a', entry)
     expect(() => reg.register('a', entry)).toThrow(/already registered/)
+    // Re-registering the same columns without a fresh live reference is refused:
+    // the column holds one reference, one owner already (needs priorOwners + 1).
     expect(() => reg.register('b', { ids: [7], columns: [entry.columns[0]] }))
-      .toThrow(/already owned by entry "a"/)
+      .toThrow(/needs its own reference/)
     expect(reg.size).toBe(1)
+  })
+})
+
+/** Mirror an attached extension + captureEntry (§3.8): attach `sharePages`
+ *  full columns of `parent`, allocate `extraPages` private pages, then give the
+ *  child entry one live reference per mapped column and drop the sequence's.
+ *  Shared columns end with parent ref + child ref = 2; private columns 1. */
+const childEntry = (
+  pool: PageColumnPool, parent: { ids: readonly number[]; columns: readonly number[] },
+  sharePages: number, extraPages: number, base = 5000,
+) => {
+  const seq = new SequencePageTable(pool, PAGE)
+  seq.attachPrefix(parent.columns.slice(0, sharePages), null)
+  seq.ensurePages(sharePages + extraPages)
+  const columns = seq.columnsSnapshot()
+  for (const c of columns) {
+    pool.markPooled(c)
+    pool.retain(c)
+  }
+  for (const c of seq.dropMappings()) pool.release(c)
+  const ids = [
+    ...parent.ids.slice(0, sharePages * PAGE),
+    ...Array.from({ length: extraPages * PAGE }, (_, i) => base + i),
+  ]
+  return { ids, columns }
+}
+
+describe('ResidentEntryPool shared columns (§3.8 live entry capture)', () => {
+  it('registers a child captured from an attached parent; each holds its own ref', () => {
+    const pool = new PageColumnPool(12)
+    const reg = new ResidentEntryPool({ pool, pageSize: PAGE, floorPages: 2 })
+    const parent = makeEntry(pool, 4 * PAGE) // cols 0..3, refs 1
+    reg.register('P', parent)
+    const child = childEntry(pool, parent, 4, 2) // shared 0..3 + private 4,5
+    expect(child.columns).toEqual([0, 1, 2, 3, 4, 5])
+    const rec = reg.register('C', child)
+    expect(rec.ids).toEqual(child.ids)
+    expect(rec.columns).toEqual(child.columns)
+    for (let c = 0; c < 4; c++) {
+      expect(pool.liveRefCount(c)).toBe(2)
+      expect(pool.isPooled(c)).toBe(true)
+      expect(pool.stateOf(c)).toBe('referenced')
+    }
+    for (const c of [4, 5]) {
+      expect(pool.liveRefCount(c)).toBe(1)
+      expect(pool.isPooled(c)).toBe(true)
+    }
+    expect(pool.counts()).toEqual({ free: 6, cold: 0, referenced: 6 })
+    expect(reg.get('P')?.columns).toEqual([0, 1, 2, 3])
+    expect(reg.get('C')?.columns).toEqual([0, 1, 2, 3, 4, 5])
+  })
+
+  it('evicts private tails only and never drops a shared prefix column', () => {
+    const pool = new PageColumnPool(12)
+    const reg = new ResidentEntryPool({ pool, pageSize: PAGE, floorPages: 2 })
+    const parent = makeEntry(pool, 6 * PAGE) // cols 0..5, refs 1
+    reg.register('P', parent)
+    // Child shares P's first 4 columns; its own cols are 6,7 (allocated after P).
+    const child = childEntry(pool, parent, 4, 2)
+    expect(child.columns).toEqual([0, 1, 2, 3, 6, 7])
+    reg.register('C', child)
+    // P exclusive tail: 5,4 (stops at shared 3). C exclusive tail: 7,6 (stops at shared 3).
+    expect(pool.counts()).toEqual({ free: 4, cold: 0, referenced: 8 })
+
+    // Cost-aware + LRU: P (older, same private tail 2) goes first: drops 5,4;
+    // then C drops 7,6; both reach the 4-page shared prefix and stop.
+    expect(reg.reclaim(10)).toBe(4)
+    expect(reg.reclaim(1)).toBe(0)
+    expect(reg.get('P')?.columns).toEqual([0, 1, 2, 3])
+    expect(reg.get('C')?.columns).toEqual([0, 1, 2, 3])
+    expect(reg.get('P')?.ids.length).toBe(4 * PAGE)
+    expect(reg.get('C')?.ids.length).toBe(4 * PAGE)
+    for (let c = 0; c < 4; c++) {
+      expect(pool.liveRefCount(c)).toBe(2)
+      expect(pool.isPooled(c)).toBe(true)
+      expect(pool.stateOf(c)).toBe('referenced')
+    }
+    // Shared columns sit BELOW the floor-eligible tail and stay referenced;
+    // dropped private columns are FREE.
+    expect(pool.counts()).toEqual({ free: 8, cold: 0, referenced: 4 })
+  })
+
+  it('truncate stops at a shared tail column (no hole)', () => {
+    const pool = new PageColumnPool(12)
+    const reg = new ResidentEntryPool({ pool, pageSize: PAGE, floorPages: 2 })
+    const parent = makeEntry(pool, 4 * PAGE)
+    reg.register('P', parent)
+    const child = childEntry(pool, parent, 4, 2)
+    reg.register('C', child)
+    // Dropping the 2 private pages works; the next request stops at shared col 3.
+    expect(reg.truncate('C', 4)).toBe(2)
+    expect(reg.truncate('C', 3)).toBe(0)
+    expect(reg.get('C')?.columns).toEqual([0, 1, 2, 3])
+    expect(pool.liveRefCount(3)).toBe(2)
+    expect(reg.get('P')?.columns).toEqual([0, 1, 2, 3])
   })
 })
 
