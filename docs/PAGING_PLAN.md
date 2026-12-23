@@ -403,7 +403,12 @@ Reject the alternative (truncate to a page boundary, re-prefill the ≤15-token 
 > `onSubmittedWorkDone` confirms them), `reuseForwardLogits(promptIds)` and the
 > `readPagePool()` test seam. While attached (`attachedFloor > 0`),
 > `writeStepState` and `chunkPrefill.record` refuse any position below the
-> entry boundary; `resetKVTracking` refuses; `importKV` returns false.
+> entry boundary; `resetKVTracking` refuses; `importKV` returns false; and
+> `attachEntry` refuses `prefixReuse: false` (reuseStart would be 0 and every
+> continuation would hit the floor guard). The COW step is wrapped so a
+> failed scratch/submit rolls the attached mapping back (no half-attached
+> table with `attachedFloor` still 0); `captureEntry`/`detach` reset the GDN
+> position and stale `lastPrefill`.
 > Refusals: MLA (no table), pipeline stages, hybrids (the GDN state blob attach
 > is not built — refused rather than serving a stale recurrence), non-empty or
 > already-attached sequences.
@@ -424,7 +429,11 @@ Reject the alternative (truncate to a page boundary, re-prefill the ≤15-token 
 > maps one private page; detach returns entry pages to refs 1 and frees private
 > pages (pending 0); a divergent prompt rewinding below the boundary throws
 > (`writeStepState: position 52 would rewrite tokens 0..52 shared ... call
-> detach()`); double attach / capture while attached refuse; the chunked
+> detach()`); a divergent prompt that diverges 10 tokens below the boundary and
+> is long enough for the chunked prefill loop is refused by
+> `chunkPrefill.record` (`chunk prefill: position 43 would rewrite tokens
+> 0..52 shared ...`) leaving the last shared full page byte-identical (0 diff);
+> double attach / capture while attached refuse; the chunked
 > pipelined arm (23-token continuation, reused 53, chunks 1) reproduces the
 > from-zero tokens; GPU errors 0. Ascending and `--descending` both green.
 > *Mutations:* skip the COW submit → gate red on logits (max|Δ| 3.24e-1 /
@@ -432,7 +441,12 @@ Reject the alternative (truncate to a page boundary, re-prefill the ≤15-token 
 > instead of COW → red on column identity, pool counts and bytes (22,474 /
 > 22,485 B f16; 11,132 / 11,144 B + 352 / 351 scale bytes int8) while logits
 > alone stayed 0 — the byte and ownership assertions are what catch tail
-> aliasing; disable the floor guard → red ("did not throw") in both modes.
+> aliasing; disable the floor guard → red ("did not throw") in both modes;
+> disable the chunk-prefill guard → red ("divergent chunked rewind refused —
+> did not throw"; last full-page bytes changed 1,997 B f16 / 1,002 B int8KV).
+> Independent reviewer (`opencode/hy4-flash-free#high`): approve with nits (no
+> blocking/major); nits addressed — COW-failure rollback, chunk-guard gate + M4
+> mutation, stale diagnostics, prefixReuse refusal.
 > *Regression:* `paging-test.mjs llama32` PASS; `kv-export-test.mjs llama32
 > --reverse` 7/7 PASS (continuation identical 16/16, 0 GPU errors); units
 > 1617/1617; typecheck 0; build 0.

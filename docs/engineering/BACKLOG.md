@@ -847,6 +847,11 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
   `node --experimental-strip-types scripts/paging-test.mjs llama32`,
   `node --experimental-strip-types scripts/kv-export-test.mjs llama32 --reverse`.
 - **Hardware**: local Chrome/WebGPU + llama32 weights (mirrored).
+- **Review / mutations**: independent reviewer (`opencode/hy4-flash-free#high`)
+  approved with nits (all fixed: COW-failure rollback, chunk-prefill floor
+  guard gate + M4 mutation, stale diagnostic resets, `prefixReuse: false`
+  refused); M1–M4 all red then restored green. Gate also covers a divergent
+  chunked `generatePipelined` rewind refused by `chunkPrefill.record`.
 - **Remaining uncertainty / UNRUN**: phi3/qwen3/qwen35/embed; hybrid GDN blob
   attach (refused); MLA; 32-lane/matrix variants; `poolPages > maxPages`
   pressure; §3.5 eviction + §3.6 decoy; entry cold/storage ownership move on

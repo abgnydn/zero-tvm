@@ -1127,12 +1127,18 @@ Red→green evidence for the audit-driven fixes:
     `DeferredReleases` and confirms after `await queue.onSubmittedWorkDone()`.
     Guard: `writeStepState` and `chunkPrefill.record` throw for positions
     below `attachedFloor`; `resetKVTracking` throws while attached;
-    `importKV` returns false while attached. Seams: `reuseForwardLogits`,
-    `readPagePool`.
+    `importKV` returns false while attached; `prefixReuse: false` refuses
+    attach; a COW encode/submit failure rolls the attached mapping back.
+    `captureEntry`/`detach` reset the GDN position and stale `lastPrefill`.
+    Seams: `reuseForwardLogits`, `readPagePool`.
   - `tests/unit/sequence-page-table.test.ts`: five unit cases (share + private
     tail, page-aligned no allocation, refusals/duplicates/free columns, rollback
     on exhaustion, dropMappings).
-  - `model-smoke.html` `__attachCheck` + `scripts/attach-test.mjs`: the gate.
+  - `model-smoke.html` `__attachCheck` + `scripts/attach-test.mjs`: the gate,
+    including a divergent chunked-`generatePipelined` arm for the chunk guard.
+  - Independent reviewer (`opencode/hy4-flash-free#high`): approve with nits
+    (no blocking/major); nits addressed: COW-failure rollback, chunk-guard
+    gate + M4, stale diagnostics reset, prefixReuse refusal.
 - **Scope vs plan text**: attach is `attachEntry(entry)` on an empty engine
   instead of `attach(entry, promptIds)` (the floor guard enforces extension).
   Entries hold one live reference per column, so alloc cannot reclaim them
@@ -1153,7 +1159,11 @@ Red→green evidence for the audit-driven fixes:
     referenced 4, free 2044, pending 0; entry refs back to 1.
   - guard: divergent prompt throws `writeStepState: position 52 would rewrite
     tokens 0..52 shared with a resident entry ... call detach()`; entry bytes
-    unchanged; double attach and capture-while-attached refuse.
+    unchanged; a divergent prompt 10 tokens below the boundary with the
+    23-token continuation (chunked loop) throws `chunk prefill: position 43
+    would rewrite tokens 0..52 shared ...` and leaves the last shared full
+    page byte-identical (0 diff); double attach and capture-while-attached
+    refuse.
   - chunked pipelined arm: 23-token continuation, reused 53, chunks 1,
     generated tokens identical to the from-zero control; 0 GPU errors.
 - **Mutations (all restored green)**:
@@ -1166,6 +1176,9 @@ Red→green evidence for the audit-driven fixes:
     aliasing.
   - M3 disable the floor guard: gate red (`divergent rewind refused — did not
     throw`) in both modes.
+  - M4 disable the chunk-prefill floor guard: gate red (`divergent chunked
+    rewind refused — did not throw`; chunk guard last full-page bytes changed
+    1,997 B f16 / 1,002 B int8KV).
 - **Regression**: `paging-test.mjs llama32` PASS; `kv-export-test.mjs llama32
   --reverse` 7/7 PASS (16/16 continuation identical, 0 GPU errors); units
   1617/1617; typecheck 0; build 0.

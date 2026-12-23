@@ -968,8 +968,14 @@ exercise a distinct free fallback model (ZTVM-009).
   `kv-export-test.mjs llama32 --reverse` 7/7 PASS. Mutations: skip COW submit
   → red on logits (3.24e-1 etc.); share tail column → red on column/refs/bytes
   (22,474 B changed) while logits stayed 0; disable floor guard → red ("did
-  not throw"). Restored green. Recorded E-027, ZTVM-026, PAGING_PLAN §3.4
-  RESULT.
+  not throw"); disable the chunk-prefill guard → red ("did not throw", last
+  full-page bytes changed 1,997 B f16 / 1,002 B int8KV). Restored green.
+  Independent reviewer (`opencode/hy4-flash-free#high`): approve with nits (no
+  blocking/major); nits fixed — COW-failure rollback in `attachEntry`, chunk
+  guard exercised by a divergent chunked `generatePipelined` arm, stale
+  `lastPrefill`/GDN diagnostics reset, `prefixReuse: false` refused on attach.
+  Re-ran typecheck, unit, attach-test (ascending + descending) green. Recorded
+  E-027, ZTVM-026, PAGING_PLAN §3.4 RESULT.
 - **UNRUN / notes**: phi3/qwen3/qwen35/embed, hybrid/MoE weights, GDN blob
   attach, MLA, 32-lane/matrix variants, `poolPages > maxPages` pressure;
   pool-cold ownership move and live-entry publish deferred to §3.5.
