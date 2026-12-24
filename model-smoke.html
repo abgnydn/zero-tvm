@@ -664,6 +664,273 @@ try{
     }
   }
 
+  // PAGING_PLAN §3.10 — shared-prefix chain + unregister under real capacity
+  // pressure (drives scripts/chain-pressure-test.mjs). Small pool
+  // (specWithCtx(S, 256) → 16 × 16-token pages, chunkedPrefill off):
+  //   1. E1 = capture(prefix 64t/4pg); attach E1, generate 4 tokens, capture
+  //      WHILE ATTACHED → child E2 sharing E1's 4 prefix columns + private
+  //      suffix pages (7pg); X = 6pg filler entry → 13 referenced / 3 free
+  //   2. attach E2 to promptB (6 blocks / 96t): shared 0..3 refs 3 (E1,E2,seq),
+  //      private 4..5 refs 2 (E2,seq), tail 6 refs 1 (E2)
+  //   3. generatePipelined(65) opens pages 6..10: three from free, then the
+  //      child's sole private tail is evicted (E2 7→6, shared prefix intact),
+  //      then X's tail (X 6→5); tokens equal a no-entry control and the shared
+  //      and child-private page bytes are unchanged
+  //   4. unregister E1 while attached (shared refs 3→2 stay pooled; lookup
+  //      still serves E2); detach then re-attach E2 while E1 is gone (refs
+  //      2/2 pooled, mapped 6); unregister E2 while attached (its 6 columns
+  //      drop to refs 1 unpooled, registry X only, lookup miss)
+  //   5. continuation (reuseForwardLogits over promptB + genB + extra) replays
+  //      positions 96..189 (pages 6..11): five from free, page 11 under
+  //      pressure → X 5→4; logits equal a from-zero control bit-for-bit
+  //   6. detach frees the sequence's columns (X 4 referenced, free 12,
+  //      pending 0); unregister X → all 16 free, pending 0, registry empty;
+  //      a fresh forwardLogits allocates from the full pool
+  window.__chainPressureCheck = async (prefixIds, suffixA, suffixB, fillerIds, extraIds, opts) => {
+    const o = opts || {}
+    const Ss = specWithCtx(S, o.ctx || 256)
+    const V = { ...SCALAR_VARIANTS, subgroups: true, matmul: 'tiled', splitK: 8 }
+    const build = async () => {
+      const kv = allocKVPages(dev, Ss)
+      const e = await buildDecodeEngine(dev, weights, kv, {
+        spec: Ss, variants: V, chunkedPrefill: false,
+      })
+      return { e, kv }
+    }
+    const pageBytes = Ss.kvPageStride * 2
+    const built = []
+    const readPage = async (buf, col, bytes) => {
+      const stage = dev.createBuffer({ size: bytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+      try {
+        const enc = dev.createCommandEncoder()
+        enc.copyBufferToBuffer(buf, col * bytes, stage, 0, bytes)
+        dev.queue.submit([enc.finish()])
+        await stage.mapAsync(GPUMapMode.READ)
+        const out = new Uint8Array(stage.getMappedRange().slice(0))
+        stage.unmap()
+        return out
+      } finally { stage.destroy() }
+    }
+    const diffBytes = (a, b) => {
+      if (!a || !b || a.length !== b.length) return -1
+      let n = 0
+      for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) n++
+      return n
+    }
+    const diffAll = (a, b) => {
+      let n = 0
+      for (let i = 0; i < a.length; i++) {
+        const d = diffBytes(a[i], b[i])
+        if (d < 0) return -1
+        n += d
+      }
+      return n
+    }
+    const snap = (p) => ({
+      counts: { free: p.counts.free, cold: p.counts.cold, referenced: p.counts.referenced },
+      pendingReleases: p.pendingReleases,
+      mapped: p.mapped.length,
+      pooledMapped: p.mapped.map((m) => p.pooled[m.column]),
+    })
+    const look = (m) => ({
+      entryId: m.entryId, blocks: m.blocks, tokens: m.tokens, reason: m.reason,
+      columns: Array.from(m.columns),
+    })
+    try {
+      const arm = await build()
+      built.push(arm)
+      const ctrl = await build()
+      built.push(ctrl)
+      const e = arm.e
+      const ce = ctrl.e
+      // Byte snapshots are read with a raw copy encoder (not counted by
+      // submitEncoder/DeferredReleases), so only read when nothing is pending:
+      // a release tagged at the current submit ordinal could otherwise be
+      // confirmed while this uncounted copy is still in flight.
+      const readArmPages = async (cols) => {
+        if (e.readPagePool().pendingReleases !== 0) {
+          throw new Error('readArmPages: pending deferred releases — a byte read could race a reallocation')
+        }
+        const out = []
+        for (const c of cols) out.push(await readPage(arm.kv[0], c, pageBytes))
+        return out
+      }
+      const pageSize = Ss.pageSize
+      const prefix = [...prefixIds]
+      const promptA = [...prefix, ...suffixA]
+      const registerOn = async (eng, id, ids) => {
+        await eng.forwardLogits(ids)
+        const ent = eng.captureEntry()
+        eng.registerResidentEntry(id, ent)
+        return ent
+      }
+      const e1 = await registerOn(e, 'E1', prefix)
+      const poolAfterE1 = snap(e.readPagePool())
+      const attachA = e.attachResidentPrefix(promptA)
+      const genA = []
+      await e.generatePipelined(promptA, 4, (id) => genA.push(id), () => false)
+      const e2 = e.captureEntry()
+      e.registerResidentEntry('E2', e2)
+      const poolAfterE2Raw = e.readPagePool()
+      const poolAfterE2 = snap(poolAfterE2Raw)
+      const e2cols = Array.from(e2.columns)
+      const e1cols = Array.from(e1.columns)
+      const e2Refs = e2cols.map((c) => poolAfterE2Raw.refs[c])
+      const e2Pooled = e2cols.map((c) => poolAfterE2Raw.pooled[c])
+      const x = await registerOn(e, 'X', fillerIds)
+      const poolAfterX = snap(e.readPagePool())
+      const xcols = Array.from(x.columns)
+
+      // Bytes of the 4 shared prefix pages and the 2 child-private pages the
+      // attached sequence keeps (c4, c5); they must never be rewritten below
+      // the attached boundary (position 96).
+      const sharedCols = e1cols.slice()
+      const keptChildPrivate = e2cols.slice(e1cols.length, e1cols.length + 2)
+      const baseShared = await readArmPages(sharedCols)
+      const baseChildPriv = await readArmPages(keptChildPrivate)
+
+      const promptB = [...e2.ids, ...suffixB]
+      const lookB = e.lookupResidentPrefix(promptB)
+      const attachB = e.attachResidentPrefix(promptB)
+      const poolAttachedRaw = e.readPagePool()
+      const poolAttached = snap(poolAttachedRaw)
+      const attachedE2Refs = e2cols.map((c) => poolAttachedRaw.refs[c])
+      const attachedE2Pooled = e2cols.map((c) => poolAttachedRaw.pooled[c])
+
+      const maxTokens = o.maxTokens || 65
+      const genB = []
+      await e.generatePipelined(promptB, maxTokens, (id) => genB.push(id), () => false)
+      const poolAfterGenRaw = e.readPagePool()
+      const poolAfterGen = snap(poolAfterGenRaw)
+      const registryAfterGen = e.readResidentRegistry()
+      const survivingE2 = e2cols.slice(0, e2cols.length - 1)
+      const genE2Refs = survivingE2.map((c) => poolAfterGenRaw.refs[c])
+      const genE2Pooled = survivingE2.map((c) => poolAfterGenRaw.pooled[c])
+      const lookAfterGen = look(e.lookupResidentPrefix(promptB))
+      const lookXAfterGen = look(e.lookupResidentPrefix([...fillerIds, ...suffixB]))
+      const sharedAfterGen = await readArmPages(sharedCols)
+      const childPrivAfterGen = await readArmPages(keptChildPrivate)
+
+      const controlGen = []
+      await ce.generatePipelined(promptB, maxTokens, (id) => controlGen.push(id), () => false)
+
+      await e.unregisterResidentEntry('E1')
+      const poolAfterUnregE1Raw = e.readPagePool()
+      const poolAfterUnregE1 = snap(poolAfterUnregE1Raw)
+      const unregE1E2Refs = survivingE2.map((c) => poolAfterUnregE1Raw.refs[c])
+      const unregE1E2Pooled = survivingE2.map((c) => poolAfterUnregE1Raw.pooled[c])
+      const registryAfterUnregE1 = e.readResidentRegistry()
+      const lookAfterUnregE1 = look(e.lookupResidentPrefix(promptB))
+
+      // Re-attach the surviving child after its parent was removed: detach
+      // frees the sequence's private pages (E2 6 cols refs 1 pooled + X 5 cols
+      // = 11 referenced / 5 free), then attachResidentPrefix(promptB) must
+      // serve E2 without E1 in the registry.
+      await e.detach()
+      const poolAfterParentUnregDetach = snap(e.readPagePool())
+      const reattach = e.attachResidentPrefix(promptB)
+      const poolAfterReattachRaw = e.readPagePool()
+      const poolAfterReattach = snap(poolAfterReattachRaw)
+      const reattachRefs = survivingE2.map((c) => poolAfterReattachRaw.refs[c])
+      const reattachPooled = survivingE2.map((c) => poolAfterReattachRaw.pooled[c])
+
+      await e.unregisterResidentEntry('E2')
+      const poolAfterUnregE2Raw = e.readPagePool()
+      const poolAfterUnregE2 = snap(poolAfterUnregE2Raw)
+      const unregE2Refs = survivingE2.map((c) => poolAfterUnregE2Raw.refs[c])
+      const unregE2Pooled = survivingE2.map((c) => poolAfterUnregE2Raw.pooled[c])
+      const registryAfterUnregE2 = e.readResidentRegistry()
+      const lookAfterUnregE2 = look(e.lookupResidentPrefix(promptB))
+
+      // Continuation: the re-attached E2 leaves the sequence at absorbed 96
+      // tokens, so reuseForwardLogits over promptB + genB + extra replays
+      // positions 96..189 (pages 6..11): pages 6..10 come from free (5), page
+      // 11 needs headroom (only X is left to trim: 5→4). Control runs the
+      // same sequence from zero.
+      const fullSeq = [...promptB, ...genB, ...extraIds]
+      const cont = await e.reuseForwardLogits(fullSeq)
+      const contLogits = Array.from(cont.logits)
+      const poolAfterCont = snap(e.readPagePool())
+      const registryAfterCont = e.readResidentRegistry()
+      const lookXAfterCont = look(e.lookupResidentPrefix([...fillerIds, ...suffixB]))
+      const sharedAfterCont = await readArmPages(sharedCols)
+      const childPrivAfterCont = await readArmPages(keptChildPrivate)
+      const ctrlLogits = Array.from(await ce.forwardLogits(fullSeq))
+      let maxAbs = 0
+      let diffs = 0
+      for (let i = 0; i < contLogits.length; i++) {
+        const d = Math.abs(contLogits[i] - ctrlLogits[i])
+        if (d !== 0) diffs++
+        if (d > maxAbs) maxAbs = d
+      }
+
+      await e.detach()
+      const poolAfterDetach = snap(e.readPagePool())
+      const registryAfterDetach = e.readResidentRegistry()
+      const lookAfterDetach = look(e.lookupResidentPrefix(promptB))
+
+      await e.unregisterResidentEntry('X')
+      const poolAfterUnregX = snap(e.readPagePool())
+      const registryAfterUnregX = e.readResidentRegistry()
+      const lookAfterUnregX = look(e.lookupResidentPrefix(promptB))
+
+      const freshLogits = await e.forwardLogits([...prefix, ...extraIds])
+      const poolFresh = snap(e.readPagePool())
+      await e.detach()
+      const poolFreshDetached = snap(e.readPagePool())
+
+      return {
+        spec: { id: Ss.id, pageSize, poolPages: Ss.poolPages, maxContext: Ss.maxContext },
+        e1: { tokens: e1.ids.length, pages: e1cols.length, columns: e1cols },
+        e2: {
+          tokens: e2.ids.length, pages: e2cols.length, columns: e2cols,
+          sharedPrefix: e1cols.every((c, i) => e2cols[i] === c),
+        },
+        x: { tokens: x.ids.length, pages: xcols.length, columns: xcols },
+        poolAfterE1, attachA, genA, poolAfterE2, e2Refs, e2Pooled, poolAfterX,
+        lookB: look(lookB), attachB,
+        attachedView: { pool: poolAttached, refs: attachedE2Refs, pooled: attachedE2Pooled },
+        genB, controlGen,
+        afterGen: {
+          pool: poolAfterGen, registry: registryAfterGen,
+          e2Refs: genE2Refs, e2Pooled: genE2Pooled,
+          lookE2: lookAfterGen, lookX: lookXAfterGen,
+          sharedBytesDiff: diffAll(baseShared, sharedAfterGen),
+          childPrivBytesDiff: diffAll(baseChildPriv, childPrivAfterGen),
+        },
+        unregE1: {
+          pool: poolAfterUnregE1, refs: unregE1E2Refs, pooled: unregE1E2Pooled,
+          registry: registryAfterUnregE1, look: lookAfterUnregE1,
+        },
+        reattach: {
+          attach: reattach,
+          afterParentUnregDetach: poolAfterParentUnregDetach,
+          pool: poolAfterReattach, refs: reattachRefs, pooled: reattachPooled,
+        },
+        unregE2: {
+          pool: poolAfterUnregE2, refs: unregE2Refs, pooled: unregE2Pooled,
+          registry: registryAfterUnregE2, look: lookAfterUnregE2,
+        },
+        cont: {
+          startPos: cont.startPos, nLogits: contLogits.length,
+          maxAbs, diffs, pool: poolAfterCont, registry: registryAfterCont,
+          lookX: lookXAfterCont,
+          sharedBytesDiff: diffAll(baseShared, sharedAfterCont),
+          childPrivBytesDiff: diffAll(baseChildPriv, childPrivAfterCont),
+        },
+        afterDetach: { pool: poolAfterDetach, registry: registryAfterDetach, look: lookAfterDetach },
+        unregX: { pool: poolAfterUnregX, registry: registryAfterUnregX, look: lookAfterUnregX },
+        fresh: { nLogits: freshLogits.length, pool: poolFresh, poolDetached: poolFreshDetached },
+      }
+    } finally {
+      for (const { e: eng, kv } of built) {
+        eng.destroy()
+        if (Array.isArray(kv)) for (const b of kv) b.destroy()
+        else { for (const b of kv.pages) b.destroy(); for (const b of kv.scales) b.destroy() }
+      }
+    }
+  }
+
   // PAGING_PLAN §3.6 — THE DECOY (drives scripts/decoy-test.mjs). One engine,
   // shipped-shaped variants:
   //   1. prefill D (a 1000-token prefix), captureEntry + registerResidentEntry('D')
