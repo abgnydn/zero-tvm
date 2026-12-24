@@ -672,7 +672,15 @@ its own prefix. §3.9 adds whole-entry removal: `ResidentEntryPool.unregister
 (id)` releases the entry's own refs (shared columns stay pooled for remaining
 owners; sole-owner last references defer through the release sink) and engine
 `unregisterResidentEntry(id): Promise<void>` awaits completion so columns are
-actually free. Automatic attach in the chat loop is not wired yet.
+actually free. §3.10 adds the GPU capacity-pressure closure for that
+lifecycle: `scripts/chain-pressure-test.mjs` (`__chainPressureCheck`, llama32
+`specWithCtx(S, 256)` → 16 pages) proves eviction trims only the child's sole
+private tail (E2 7→6) before X (6→5) with shared prefix refs/bytes intact,
+parent unregister keeps shared refs pooled and the child re-attachable,
+child unregister leaves an attached sequence valid (refs 1 unpooled) through
+a page-11 continuation whose logits equal the from-zero control (max|Δ| 0),
+and unregistering the last entry returns all 16 columns. Automatic attach in
+the chat loop is not wired yet.
 
 ```bash
 node scripts/paging-test.mjs llama32     # writers honour the table; --expect-fail for pre-§2.2 behaviour
@@ -680,6 +688,7 @@ node scripts/attach-test.mjs llama32     # §3.4 attach + tail-page COW; --desce
 node scripts/decoy-test.mjs llama32      # §3.6 decoy: 1 token changed at 900/1000; teeth arm proves it
 node scripts/capacity-test.mjs llama32   # §3.7 engine eviction under small-pool capacity pressure
 node scripts/share-entry-test.mjs llama32 # §3.8 capture while attached → shared-prefix child entry
+node scripts/chain-pressure-test.mjs llama32 # §3.10 shared-prefix chain + unregister under capacity pressure
 node scripts/paging-measure.mjs --full   # the four transfer rates
 node scripts/prefix-stability-test.mjs --list
 ```

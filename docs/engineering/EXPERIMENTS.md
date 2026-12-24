@@ -1517,3 +1517,55 @@ Red→green evidence for the audit-driven fixes:
 - **UNRUN**: unregister while another entry/sequence shares columns under real
   GPU capacity pressure (unit/gate cover clean cases), hybrid/GDN blob attach,
   MoE/other checkpoints, MLA, automatic chat/agent integration.
+
+## E-034 — PAGING_PLAN §3.10: shared-prefix chain + unregister under real capacity pressure (2026-12-24)
+
+- **Scope**: close the §3.8/§3.9 UNRUN item — eviction of a shared-prefix
+  child chain, victim cost order across shared ownership, and whole-entry
+  unregister (parent then child, then last entry) while an attached sequence
+  holds columns, on a real GPU under pool exhaustion.
+- **Change**: new `model-smoke.html` `window.__chainPressureCheck` and
+  `scripts/chain-pressure-test.mjs` (small-pool llama32
+  `specWithCtx(S, 256)` → 16 pages × 16 tokens, `chunkedPrefill: false`, one
+  arm + one no-entry control). No production code changed. Byte snapshots
+  guard on `pendingReleases === 0` (the raw copy encoder is not counted by
+  `submitEncoder`/`DeferredReleases`), and both engine builds sit inside the
+  `finally` teardown list.
+- **Measured (llama32, 23 checks, 0 GPU errors)**: E1 4pg/64t → attach +
+  generate 4 → capture child E2 while attached 7pg/100t (shared cols 0..3
+  refs 2, private 4..6 refs 1, pooled) → filler X 6pg/96t fills to 13
+  referenced / 3 free. promptB 109t → lookup E2 6 blocks/96t
+  (`prompt-exhausted`); attach E2: refs `[3,3,3,3,2,2,1]` all pooled, mapped
+  6, counts 13/3. `generatePipelined(65)` → tokens equal control (65),
+  evictions E2 7→6 (96t) then X 6→5 (80t), surviving E2 cols contiguous
+  prefix `[0..5]` refs `[3,3,3,3,2,2]` pooled, X cols `[7,8,9,10,11]`, mapped
+  11, counts `{free:0,cold:0,referenced:16}`, pending 0, shared (4) +
+  child-private (2) page byte diffs 0. Unregister E1 while attached → E2 cols
+  refs `[2×6]` pooled, counts unchanged, registry `E2:6pg/96t X:5pg/80t`,
+  lookup E2 6b/96t. Detach → `{free:5,referenced:11}` pending 0; re-attach E2
+  with E1 gone → E2 6b/96t, refs `[2×6]` pooled, mapped 6. Unregister E2
+  while attached → refs `[1×6]` unpooled, still referenced, pending 0,
+  registry `X:5pg/80t`, lookup null/0. Continuation
+  `reuseForwardLogits(promptB+genB+extra)` (190t, startPos 96) → X 5→4
+  (64t), logits equal from-zero control max|Δ| 0.00e+0 (0/128256 differ),
+  mapped 12, `{free:0,cold:0,referenced:16}` pending 0, byte diffs 0. Detach
+  → X 4 referenced / free 12 / pending 0 / mapped 0, registry `X:4pg/64t`,
+  lookup null/0. Unregister X → `{free:16,referenced:0}` pending 0, registry
+  empty, lookup null/0. Fresh `forwardLogits` → mapped 5, referenced 5 / free
+  11, pooled false on mapped columns; detach → free 16, referenced 0.
+- **Mutation (restored green)**: M14 `ResidentEntryPool.unregister` skips the
+  entry's release when refs > 1 (attached sequence holds the column) → gate
+  fails 4 checks (unreg E2 refs stay 2; detach leaves referenced 10;
+  unregister X leaves 6 referenced; fresh pool only 5 free).
+- **Review**: independent reviewer (`opencode-go/hy4-flash#high`, Go fallback
+  after free primary `opencode/hy4-flash-free#high` quota error) — approve
+  with nits, all addressed: byte-read pending guard, build-failure teardown,
+  fresh pooled assertion, real re-attach after parent unregister. Remaining
+  note: LRU tie-break not exercised at GPU level (unit/decoy cover it).
+- **Verified**: typecheck 0; unit 1641/1641 (70 files); build 0;
+  chain-pressure-test PASS (23 checks); share-entry-test PASS (16 checks);
+  attach-test PASS (f16 + int8KV); decoy-test PASS; capacity-test PASS (13
+  checks); paging-test PASS.
+- **UNRUN**: hybrid/GDN blob attach, MoE/other checkpoints, MLA, chunked
+  prefill under pressure, LRU tie-break at GPU gate, automatic chat/agent
+  integration.

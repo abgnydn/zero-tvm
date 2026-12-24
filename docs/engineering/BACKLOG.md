@@ -1063,3 +1063,35 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
 - **Remaining uncertainty / UNRUN**: unregister while other entries/sequences
   share columns under GPU capacity pressure, hybrid/GDN blob attach, MoE/other
   checkpoints, MLA, automatic chat/agent integration.
+
+## ZTVM-033 — PAGING_PLAN Phase 3.10: shared-prefix chain + unregister under GPU capacity pressure
+
+- **Priority**: P1 (closes the §3.8/§3.9 UNRUN item before automatic
+  integration).
+- **Affected modules**: `model-smoke.html` (`__chainPressureCheck`),
+  `scripts/chain-pressure-test.mjs` (new), docs.
+- **Status**: `done` (2026-12-24; E-034). New 23-check gate on small-pool
+  llama32 (ctx 256 → 16 pages × 16 tokens): E1 4pg → child E2 7pg (4 shared +
+  3 private) → filler X 6pg → attach E2 (6 blocks/96t) → generate 65 evicts
+  E2 7→6 then X 6→5 (shared prefix intact; tokens equal no-entry control;
+  shared/child-private page bytes diff 0) → unregister E1 while attached
+  (shared refs 3→2 stay pooled; lookup serves E2) → detach + re-attach E2
+  with E1 gone (refs 2 pooled, mapped 6) → unregister E2 while attached
+  (refs 1 unpooled, still referenced, pending 0; registry X only; lookup
+  miss) → continuation startPos 96 crosses page 11 (X 5→4; logits equal
+  from-zero control max|Δ| 0, 0/128256) → detach (X 4 referenced / free 12 /
+  pending 0) → unregister X (all 16 free, pending 0, registry empty) → fresh
+  forwardLogits maps 5 unpooled pages from the full pool. No production code
+  changed.
+- **Verification commands**: `npm run typecheck`, `npm run test:unit`,
+  `npm run build`,
+  `node --experimental-strip-types scripts/chain-pressure-test.mjs llama32`,
+  `scripts/{share-entry,attach,decoy,capacity,paging}-test.mjs llama32`.
+- **Measured (llama32)**: 23 checks PASS, 0 GPU errors; see E-034.
+- **Mutations**: M14 unregister skips the entry's release when refs > 1 →
+  gate fails 4 checks; restored green.
+- **Review**: independent reviewer `opencode-go/hy4-flash#high` (free primary
+  quota error, Go fallback) approve with nits; all addressed.
+- **Remaining uncertainty / UNRUN**: hybrid/GDN blob attach, MoE/other
+  checkpoints, MLA, chunked prefill under pressure, LRU tie-break at GPU gate,
+  automatic chat/agent integration.

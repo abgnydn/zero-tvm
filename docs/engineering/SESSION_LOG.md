@@ -1173,3 +1173,34 @@ exercise a distinct free fallback model (ZTVM-009).
   entries/sequences sharing columns (unit/gate cover clean cases),
   hybrid/GDN blob attach, MoE/other checkpoints, MLA, automatic chat/agent
   integration.
+
+## 2026-12-24 — Session 1, phase 40: PAGING_PLAN Phase 3.10 chain + unregister under GPU capacity pressure
+
+- **Owner**: continue inference-first; close the §3.8/§3.9 UNRUN item
+  (shared-prefix chain eviction + whole-entry unregister on GPU under real
+  pool exhaustion).
+- **Change**: new `model-smoke.html` `__chainPressureCheck` +
+  `scripts/chain-pressure-test.mjs` (23 checks; small-pool llama32 ctx 256 →
+  16 pages × 16 tokens, arm + no-entry control). No production code changed.
+  Scenario: E1 4pg → child E2 7pg (4 shared + 3 private) → filler X 6pg →
+  attach E2 (6 blocks/96t) → generate 65 (evictions E2 7→6 then X 6→5; tokens
+  = control; shared/child-private bytes diff 0) → unregister E1 while
+  attached (shared refs 3→2 pooled; lookup serves E2) → detach + re-attach E2
+  with E1 gone (refs 2 pooled, mapped 6) → unregister E2 while attached
+  (refs 1 unpooled, still referenced, pending 0) → continuation startPos 96
+  crosses page 11 (X 5→4; logits = from-zero control max|Δ| 0, 0/128256) →
+  detach → unregister X (all 16 free) → fresh forwardLogits from full pool.
+- **Verification**: typecheck 0; unit 1641/1641 (70 files); build 0;
+  chain-pressure-test llama32 PASS (23 checks, 0 GPU errors, max|Δ| 0.00e+0
+  0/128256); share-entry-test PASS (16 checks); attach-test PASS (f16 +
+  int8KV); decoy-test PASS; capacity-test PASS (13 checks); paging-test PASS.
+  Mutation M14 (unregister skips release when refs > 1) → gate fails 4
+  checks; restored byte-identical green. Reviewer: free primary
+  `opencode/hy4-flash-free#high` hit the workspace quota error; same session
+  re-dispatched on Go fallback `opencode-go/hy4-flash#high` → approve with
+  nits, all addressed (byte-read pending guard, build-failure teardown, fresh
+  pooled assertion, real re-attach after parent unregister). Recorded E-034,
+  ZTVM-033, PAGING_PLAN §3.10 RESULT.
+- **UNRUN / notes**: hybrid/GDN blob attach, MoE/other checkpoints, MLA,
+  chunked prefill under pressure, LRU tie-break at GPU gate, automatic
+  chat/agent integration.
