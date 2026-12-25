@@ -1105,7 +1105,7 @@ try{
     }
   }
 
-  // PAGING_PLAN §3.12 — autoBranch under real capacity pressure
+  // PAGING_PLAN §3.12/§3.14 — autoBranch under real capacity pressure
   // (drives scripts/auto-branch-stress-test.mjs). Small pool
   // (specWithCtx(S, 256) → 16 pages × 16 tokens, chunkedPrefill off):
   //   A/B/A2 as §3.11: A 7pg → B captures auto:1, attach 4 blocks (10 unique,
@@ -1119,19 +1119,49 @@ try{
   //   → E captures D as auto:5; 5 auto entries > cap 4 evicts LRU auto:2 (B),
   //   freeing its 3 private cols; attach auto:1 4 blocks reuses them for the
   //   prefill; tokens equal control; registry [auto:1,auto:3,auto:4,auto:5].
+  // opts.int8KV builds both engines on the int8 KV layout (allocKVPagesInt8 +
+  // variants.int8KV); after E, all FULL logical pages (floor(finalTokens/pages))
+  // are read back per layer and diffed byte-for-byte against the control
+  // engine (pages + int8 scales), and returned as `bytes`.
   window.__autoBranchPressureCheck = async (prefixIds, suffixA, suffixB, suffixA2, suffixC, suffixD, suffixE, opts) => {
     const o = opts || {}
     const Ss = specWithCtx(S, o.ctx || 256)
-    const V = { ...SCALAR_VARIANTS, subgroups: true, matmul: 'tiled', splitK: 8 }
+    const int8KV = o.int8KV === true
+    const V = {
+      ...SCALAR_VARIANTS, subgroups: true, matmul: 'tiled',
+      ...(int8KV ? { int8KV: true } : { splitK: 8 }),
+    }
     const built = []
     const build = async (autoBranch) => {
-      const kv = allocKVPages(dev, Ss)
+      const kv = int8KV ? allocKVPagesInt8(dev, Ss) : allocKVPages(dev, Ss)
       const e = await buildDecodeEngine(dev, weights, kv, {
         spec: Ss, variants: V, chunkedPrefill: false, autoBranch,
       })
       const b = { e, kv }
       built.push(b)
       return b
+    }
+    const destroyKv = (kv) => {
+      if (Array.isArray(kv)) for (const b of kv) b.destroy()
+      else { for (const b of kv.pages) b.destroy(); for (const b of kv.scales) b.destroy() }
+    }
+    const readPage = async (buf, col, bytes) => {
+      const stage = dev.createBuffer({ size: bytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+      try {
+        const enc = dev.createCommandEncoder()
+        enc.copyBufferToBuffer(buf, col * bytes, stage, 0, bytes)
+        dev.queue.submit([enc.finish()])
+        await stage.mapAsync(GPUMapMode.READ)
+        const out = new Uint8Array(stage.getMappedRange().slice(0))
+        stage.unmap()
+        return out
+      } finally { stage.destroy() }
+    }
+    const diffBytes = (a, b) => {
+      if (!a || !b || a.length !== b.length) return -1
+      let n = 0
+      for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) n++
+      return n
     }
     const poolSnap = (p) => ({
       counts: { free: p.counts.free, cold: p.counts.cold, referenced: p.counts.referenced },
@@ -1204,16 +1234,66 @@ try{
       const prefillE = prefillSnap(e)
       const afterE = { pool: poolSnap(e.readPagePool()), registry: registrySnap(e) }
 
+      // §3.14 — byte-level KV diff vs the fresh-prefill control: every FULL
+      // logical page of the final sequence (the tail page can hold stale bytes
+      // past the absorbed span) must match exactly for every attention layer
+      // (int8 includes the per-row scales pages).
+      const ctrlPoolE = ce.readPagePool()
+      const pageBytes = int8KV ? Ss.kvI8PageWords * 4 : Ss.kvPageStride * 2
+      const scalePageBytes = Ss.kvScalesPerPage * 2
+      const finalTokens = promptE.length + T - 1
+      const fullPages = Math.floor(finalTokens / Ss.pageSize)
+      const armCol = new Map(afterE.pool.mapped.map((m) => [m.page, m.column]))
+      const ctrlCol = new Map(ctrlPoolE.mapped.map((m) => [m.page, m.column]))
+      const armPages = int8KV ? arm.kv.pages : arm.kv
+      const ctrlPages = int8KV ? ctrl.kv.pages : ctrl.kv
+      const armScales = int8KV ? arm.kv.scales : null
+      const ctrlScales = int8KV ? ctrl.kv.scales : null
+      let byteError = null
+      let pagesCompared = 0
+      let layersCompared = 0
+      let pageDiff = 0
+      let scaleDiff = 0
+      if (afterE.pool.pending !== 0 || ctrlPoolE.pendingReleases !== 0) {
+        byteError = `pending releases (arm ${afterE.pool.pending}, ctrl ${ctrlPoolE.pendingReleases})`
+      } else if (armPages.length !== ctrlPages.length) {
+        byteError = `layer count ${armPages.length} vs ${ctrlPages.length}`
+      } else {
+        layersCompared = armPages.length
+        for (let p = 0; p < fullPages && !byteError; p++) {
+          const ac = armCol.get(p)
+          const cc = ctrlCol.get(p)
+          if (ac === undefined || cc === undefined) {
+            byteError = `logical page ${p} not mapped (arm ${ac}, ctrl ${cc})`
+            break
+          }
+          for (let l = 0; l < armPages.length; l++) {
+            pageDiff += diffBytes(
+              await readPage(armPages[l], ac, pageBytes),
+              await readPage(ctrlPages[l], cc, pageBytes),
+            )
+            if (int8KV) {
+              scaleDiff += diffBytes(
+                await readPage(armScales[l], ac, scalePageBytes),
+                await readPage(ctrlScales[l], cc, scalePageBytes),
+              )
+            }
+          }
+          pagesCompared++
+        }
+      }
+
       return {
         spec: { id: Ss.id, pageSize: Ss.pageSize, poolPages: Ss.poolPages, maxContext: Ss.maxContext },
         genA, ctrlA, afterA, genB, ctrlB, afterB, genA2, ctrlA2, afterA2,
         genC, ctrlC, prefillC, afterC, genD, ctrlD, prefillD, afterD,
         genE, ctrlE, prefillE, afterE,
+        bytes: { finalTokens, fullPages, pagesCompared, layersCompared, pageDiff, scaleDiff, byteError },
       }
     } finally {
       for (const { e: eng, kv } of built) {
         eng.destroy()
-        for (const b of kv) b.destroy()
+        destroyKv(kv)
       }
     }
   }
@@ -1335,6 +1415,112 @@ try{
         eng.destroy()
         for (const b of kv) b.destroy()
       }
+    }
+  }
+
+  // PAGING_PLAN §3.14 — OPFS `poolSave`/`poolTryRestore` through the
+  // fingerprint wrapper with autoBranch enabled, saving while the sequence is
+  // ATTACHED to auto:1 (the real agent-host configuration; §3.12 gated the raw
+  // exportKV/importKV seam only). llama32 ctx 1024 → 64 pages:
+  //   1. arm A (100t + 4 gen) → B diverges at 64: captures auto:1, attaches
+  //      4 blocks/64t; poolSave(arm) succeeds with 103 tokens while attached
+  //   2. fresh autoBranch engine poolTryRestore(full = 103 ids + 9 extra) → 103,
+  //      mapped 7 / referenced 7 / free 57 / 0 pending
+  //   3. continuation generates 4 tokens identical to a from-zero control,
+  //      reuses 103, autoBranch null, mapped 8 / referenced 8 / 56 free
+  //   4. a chunked-fingerprint poolTryRestore into a fresh engine refuses (0)
+  // Runs on both f16 and int8 KV (opts.int8KV) — format-2 entries carry the
+  // per-row scales, so the wrapper round-trip covers both layouts.
+  window.__autoBranchOpfsPoolCheck = async (prefixIds, suffixA, suffixB, extraIds, opts) => {
+    const o = opts || {}
+    const Ss = specWithCtx(S, o.ctx || 1024)
+    const int8KV = o.int8KV === true
+    const V = {
+      ...SCALAR_VARIANTS, subgroups: true, matmul: 'tiled',
+      ...(int8KV ? { int8KV: true } : { splitK: 8 }),
+    }
+    const { poolSave, poolTryRestore, poolClear } = await import('/src/zero-tvm/kv-pool.ts')
+    const built = []
+    const build = async (autoBranch) => {
+      const kv = int8KV ? allocKVPagesInt8(dev, Ss) : allocKVPages(dev, Ss)
+      const e = await buildDecodeEngine(dev, weights, kv, {
+        spec: Ss, variants: V, chunkedPrefill: false, autoBranch,
+      })
+      const b = { e, kv }
+      built.push(b)
+      return b
+    }
+    const destroyKv = (kv) => {
+      if (Array.isArray(kv)) for (const b of kv) b.destroy()
+      else { for (const b of kv.pages) b.destroy(); for (const b of kv.scales) b.destroy() }
+    }
+    const cfg = {
+      spec: Ss, weightRevision: Ss.hfRepo, variants: V, fused: false, int8KV,
+      prefillPath: 'per-token',
+      adapter: { vendor: ad.info?.vendor ?? '?', architecture: ad.info?.architecture ?? '?' },
+    }
+    const poolSnap = (p) => ({
+      counts: { free: p.counts.free, cold: p.counts.cold, referenced: p.counts.referenced },
+      pending: p.pendingReleases,
+      mapped: p.mapped.map((m) => ({ page: m.page, column: m.column })),
+    })
+    const prefillSnap = (e) => {
+      const p = e.getLastPrefill()
+      if (!p) return null
+      return {
+        promptLen: p.promptLen, reused: p.reused, chunks: p.chunks,
+        lcp: p.lcp, absorbed: p.absorbed,
+        autoBranch: p.autoBranch ? { ...p.autoBranch } : null,
+      }
+    }
+    try {
+      await poolClear()
+      const arm = await build(true)
+      const rest = await build(true)
+      const ctrl = await build(false)
+      const bad = await build(true)
+      const T = o.maxTokens || 4
+      const runOn = async (eng, prompt) => {
+        const out = []
+        await eng.generatePipelined(prompt, T, (id) => out.push(id), () => false)
+        return out
+      }
+      const promptA = [...prefixIds, ...suffixA]
+      const promptB = [...prefixIds, ...suffixB]
+      const genA = await runOn(arm.e, promptA)
+      const genB = await runOn(arm.e, promptB)
+      const prefillB = prefillSnap(arm.e)
+      const attachedPool = poolSnap(arm.e.readPagePool())
+      const expectedIds = [...promptB, ...genB.slice(0, T - 1)]
+      const saved = await poolSave(arm.e, cfg)
+
+      const full = [...expectedIds, ...extraIds]
+      ctrl.e.resetKVTracking()
+      const ctrlCont = await runOn(ctrl.e, full)
+      const restored = await poolTryRestore(rest.e, cfg, full)
+      const afterImport = poolSnap(rest.e.readPagePool())
+      const genCont = await runOn(rest.e, full)
+      const prefillCont = prefillSnap(rest.e)
+      const afterCont = poolSnap(rest.e.readPagePool())
+
+      const tampered = await poolTryRestore(bad.e, { ...cfg, prefillPath: 'chunked' }, full)
+      return {
+        spec: { id: Ss.id, pageSize: Ss.pageSize, poolPages: Ss.poolPages, maxContext: Ss.maxContext },
+        int8KV,
+        promptBLen: promptB.length, expectedLen: expectedIds.length, fullLen: full.length,
+        genA, genB, prefillB, attachedPool,
+        saved: { tokens: saved.tokens, reason: saved.reason ?? '' },
+        restored: restored.restored, restoreReason: restored.reason ?? '',
+        afterImport,
+        genCont, ctrlCont, prefillCont, afterCont,
+        tamperRestored: tampered.restored, tamperReason: tampered.reason ?? '',
+      }
+    } finally {
+      for (const { e: eng, kv } of built) {
+        eng.destroy()
+        destroyKv(kv)
+      }
+      await poolClear()
     }
   }
 
