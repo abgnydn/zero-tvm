@@ -41,6 +41,14 @@
 
 export const AUTO_BRANCH_MAX_ENTRIES = 4
 
+/**
+ * Query-flag policy shared by every surface that enables autoBranch
+ * (agent-host and chat-flow): on by default, `?branch=0` opts out.
+ */
+export function autoBranchFlagFromSearch(search: string): boolean {
+  return new URLSearchParams(search).get('branch') !== '0'
+}
+
 export interface AutoBranchInput {
   pageSize: number
   /** Absorbed record valid AND non-empty would still be captured only if its

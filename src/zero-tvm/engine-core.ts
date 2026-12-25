@@ -817,8 +817,8 @@ export interface DecodeEngineOptions {
   prefixReuse?: boolean
   /**
    * PAGING_PLAN §3.11 — automatic branch retention and resident switching in
-   * generatePipelined (default false; agent-host enables it, `?branch=0` opts
-   * out). Only active on whole-model pure-attention engines with `prefixReuse`
+   * generatePipelined (default false; chat-flow and agent-host enable it,
+   * `?branch=0` opts out). Only active on whole-model pure-attention engines with `prefixReuse`
    * on and a page table: hybrids, MLA and pipeline stages ignore it because
    * resident entries refuse them. On a prompt that would overwrite at least a
    * page of the absorbed prefix (or escape an attached floor), the engine

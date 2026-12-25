@@ -9,6 +9,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   AUTO_BRANCH_MAX_ENTRIES,
+  autoBranchFlagFromSearch,
   pickAutoBranchVictim,
   planAutoBranch,
   type AutoBranchInput,
@@ -155,6 +156,16 @@ describe('planAutoBranch (§3.11)', () => {
   it('rejects a non-positive page size', () => {
     expect(() => planAutoBranch(base({ pageSize: 0 }))).toThrow(/pageSize/)
     expect(() => planAutoBranch(base({ pageSize: -16 }))).toThrow(/pageSize/)
+  })
+})
+
+describe('autoBranchFlagFromSearch (§3.13 shared wiring)', () => {
+  it('defaults on and opts out only on ?branch=0', () => {
+    expect(autoBranchFlagFromSearch('')).toBe(true)
+    expect(autoBranchFlagFromSearch('?model=qwen3')).toBe(true)
+    expect(autoBranchFlagFromSearch('?branch=0')).toBe(false)
+    expect(autoBranchFlagFromSearch('?model=llama32&branch=0')).toBe(false)
+    expect(autoBranchFlagFromSearch('?branch=1')).toBe(true)
   })
 })
 

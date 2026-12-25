@@ -27,6 +27,7 @@ import {
   type DecodeEngine,
 } from './engine-core.js'
 import { parseVariantFlags, ENGINE_GPU_FEATURES, PROFILE_GPU_FEATURES } from './variants.js'
+import { autoBranchFlagFromSearch } from './auto-branch.js'
 import { bootEngine, setBadge, log as bootLog, type BootResult } from './loading-ui.js'
 import type { Tokenizer } from './tokenizer.js'
 import type { ModelSpec } from '../compiler/model-spec.js'
@@ -184,6 +185,10 @@ export function bootChatEngine(opts: BootChatOptions): Promise<BootResult> {
         ...(opts.layerRange ? { layerRange: opts.layerRange } : {}),
         ...(poolSlots ? { expertPool: poolSlots } : {}),
         prefixReuse: q.get('reuse') !== '0',
+        // PAGING_PLAN §3.13: automatic branch retention/switching on the local
+        // chat surfaces too (pure-attention whole-model engines only; the
+        // engine ignores it on hybrids/MLA/stages). ?branch=0 opts out.
+        autoBranch: autoBranchFlagFromSearch(search),
         chunkedPrefill: q.get('chunk') !== '0',
         pooledChunkedPrefill: q.get('chunk') === '1',
         sampling: temperature > 0
@@ -220,6 +225,9 @@ export function bootChatEngine(opts: BootChatOptions): Promise<BootResult> {
       const t0 = performance.now()
       log?.(`Warming up pipeline — ${warmupIds.length} token(s)${spec.moe ? ' (single-pass: MoE)' : ''}…`)
       await engine.generatePipelined(warmupIds, 1, () => {})
+      // The warmup is throwaway: drop its absorbed record so the first real
+      // turn neither reuses a partial "Hi." prompt nor captures it as auto:1.
+      engine.resetKVTracking()
       log?.(`Warmup done in ${((performance.now() - t0) / 1000).toFixed(1)}s`)
     },
   })

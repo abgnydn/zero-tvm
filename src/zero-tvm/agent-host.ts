@@ -27,6 +27,7 @@
 import { bootEngine } from './loading-ui.js'
 import { buildDecodeEngine, allocKVFor } from './engine-core.js'
 import { parseVariantFlags, ENGINE_GPU_FEATURES, type VariantFlags } from './variants.js'
+import { autoBranchFlagFromSearch } from './auto-branch.js'
 import { poolSave, poolTryRestore, type PoolConfig } from './kv-pool.js'
 import { specFromSearch, buildChatPromptFor, modelBranding } from './model-select.js'
 import {
@@ -179,7 +180,7 @@ async function main(): Promise<void> {
       // revisiting it attaches pages by reference instead of re-prefilling.
       // Pure-attention engines only (the engine ignores it on hybrids/MLA/
       // stages). ?branch=0 opts out; gate: scripts/auto-branch-test.mjs.
-      const autoBranch = new URL(location.href).searchParams.get('branch') !== '0'
+      const autoBranch = autoBranchFlagFromSearch(location.search)
       return await buildDecodeEngine(device, weights, allocKVFor(device, sp, flags), {
         spec: sp, variants: flags, autoBranch,
       })
