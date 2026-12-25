@@ -933,8 +933,9 @@ try{
 
   // PAGING_PLAN §3.11 — automatic branch retention + resident switching
   // (drives scripts/auto-branch-test.mjs). Small pool
-  // (specWithCtx(S, 1024) → 64 pages × 16 tokens); built twice, with
-  // chunkedPrefill off (`opts.chunked` false) and on (`opts.chunked` true):
+  // (specWithCtx(S, 1024) → 64 pages × 16 tokens); chunkedPrefill
+  // (`opts.chunked`) and int8 KV (`opts.int8KV`, allocKVPagesInt8 +
+  // variants.int8KV) are independent — per-token, chunked, int8KV, and both:
   //   A: prompt = P(64t) + suffixA(36t) = 100t, generate 4 → absorbed 103t /
   //      7 pages; no registry yet (nothing to retain or attach).
   //   B: prompt = P + suffixB (diverges at 64): auto-branch captures A as
@@ -963,10 +964,14 @@ try{
   window.__autoBranchCheck = async (prefixIds, suffixA, suffixB, suffixA2, suffixC, suffixD, suffixE, suffixF, suffixG, opts) => {
     const o = opts || {}
     const Ss = specWithCtx(S, o.ctx || 1024)
-    const V = { ...SCALAR_VARIANTS, subgroups: true, matmul: 'tiled', splitK: 8 }
+    const int8KV = o.int8KV === true
+    const V = {
+      ...SCALAR_VARIANTS, subgroups: true, matmul: 'tiled',
+      ...(int8KV ? { int8KV: true } : { splitK: 8 }),
+    }
     const built = []
     const build = async (autoBranch) => {
-      const kv = allocKVPages(dev, Ss)
+      const kv = int8KV ? allocKVPagesInt8(dev, Ss) : allocKVPages(dev, Ss)
       const e = await buildDecodeEngine(dev, weights, kv, {
         spec: Ss, variants: V, chunkedPrefill: o.chunked === true, autoBranch,
       })
@@ -1096,6 +1101,239 @@ try{
         eng.destroy()
         if (Array.isArray(kv)) for (const b of kv) b.destroy()
         else { for (const b of kv.pages) b.destroy(); for (const b of kv.scales) b.destroy() }
+      }
+    }
+  }
+
+  // PAGING_PLAN §3.12 — autoBranch under real capacity pressure
+  // (drives scripts/auto-branch-stress-test.mjs). Small pool
+  // (specWithCtx(S, 256) → 16 pages × 16 tokens, chunkedPrefill off):
+  //   A/B/A2 as §3.11: A 7pg → B captures auto:1, attach 4 blocks (10 unique,
+  //   6 free) → A2 captures auto:2, attach 6 blocks, maps 8 (12 unique, 4 free)
+  //   → C captures auto:3 (8pg/115t), attach 4 blocks, maps 7 (15 unique, 1 free)
+  //   → D captures auto:4, attach 4 blocks; prefill needs 3 pages with only 1
+  //   free → ensurePoolHeadroom reclaim(2) trims the CURRENTLY ATTACHED
+  //   auto:1's private tail (7→6pg/96t) then auto:3's (8→7pg/112t), frees
+  //   become available,
+  //   D maps 7 pages, tokens equal control; pool full (16 referenced, 0 free)
+  //   → E captures D as auto:5; 5 auto entries > cap 4 evicts LRU auto:2 (B),
+  //   freeing its 3 private cols; attach auto:1 4 blocks reuses them for the
+  //   prefill; tokens equal control; registry [auto:1,auto:3,auto:4,auto:5].
+  window.__autoBranchPressureCheck = async (prefixIds, suffixA, suffixB, suffixA2, suffixC, suffixD, suffixE, opts) => {
+    const o = opts || {}
+    const Ss = specWithCtx(S, o.ctx || 256)
+    const V = { ...SCALAR_VARIANTS, subgroups: true, matmul: 'tiled', splitK: 8 }
+    const built = []
+    const build = async (autoBranch) => {
+      const kv = allocKVPages(dev, Ss)
+      const e = await buildDecodeEngine(dev, weights, kv, {
+        spec: Ss, variants: V, chunkedPrefill: false, autoBranch,
+      })
+      const b = { e, kv }
+      built.push(b)
+      return b
+    }
+    const poolSnap = (p) => ({
+      counts: { free: p.counts.free, cold: p.counts.cold, referenced: p.counts.referenced },
+      pending: p.pendingReleases,
+      mapped: p.mapped.map((m) => ({ page: m.page, column: m.column })),
+      refs: Array.from(p.refs),
+      pooled: Array.from(p.pooled),
+      state: Array.from(p.state),
+    })
+    const prefillSnap = (e) => {
+      const p = e.getLastPrefill()
+      if (!p) return null
+      return {
+        promptLen: p.promptLen, reused: p.reused, chunks: p.chunks,
+        lcp: p.lcp, absorbed: p.absorbed,
+        autoBranch: p.autoBranch ? { ...p.autoBranch } : null,
+      }
+    }
+    const registrySnap = (e) => e.readResidentRegistry()
+    try {
+      const arm = await build(true)
+      const ctrl = await build(false)
+      const e = arm.e
+      const ce = ctrl.e
+      const T = o.maxTokens || 4
+      const runArm = async (prompt) => {
+        const out = []
+        await e.generatePipelined(prompt, T, (id) => out.push(id), () => false)
+        return out
+      }
+      const runCtrl = async (prompt) => {
+        ce.resetKVTracking()
+        const out = []
+        await ce.generatePipelined(prompt, T, (id) => out.push(id), () => false)
+        return out
+      }
+      const prefix = [...prefixIds]
+      const promptA = [...prefix, ...suffixA]
+      const promptB = [...prefix, ...suffixB]
+      const promptC = [...prefix, ...suffixC]
+      const promptD = [...prefix, ...suffixD]
+      const promptE = [...prefix, ...suffixE]
+
+      const ctrlA = await runCtrl(promptA)
+      const genA = await runArm(promptA)
+      const afterA = { prefill: prefillSnap(e), pool: poolSnap(e.readPagePool()), registry: registrySnap(e) }
+
+      const ctrlB = await runCtrl(promptB)
+      const genB = await runArm(promptB)
+      const afterB = { prefill: prefillSnap(e), pool: poolSnap(e.readPagePool()), registry: registrySnap(e) }
+
+      const aIds = [...promptA, ...genA.slice(0, T - 1)]
+      const promptA2 = [...aIds, ...suffixA2]
+      const ctrlA2 = await runCtrl(promptA2)
+      const genA2 = await runArm(promptA2)
+      const afterA2 = { prefill: prefillSnap(e), pool: poolSnap(e.readPagePool()), registry: registrySnap(e) }
+
+      const ctrlC = await runCtrl(promptC)
+      const genC = await runArm(promptC)
+      const prefillC = prefillSnap(e)
+      const afterC = { pool: poolSnap(e.readPagePool()), registry: registrySnap(e) }
+
+      const ctrlD = await runCtrl(promptD)
+      const genD = await runArm(promptD)
+      const prefillD = prefillSnap(e)
+      const afterD = { pool: poolSnap(e.readPagePool()), registry: registrySnap(e) }
+
+      const ctrlE = await runCtrl(promptE)
+      const genE = await runArm(promptE)
+      const prefillE = prefillSnap(e)
+      const afterE = { pool: poolSnap(e.readPagePool()), registry: registrySnap(e) }
+
+      return {
+        spec: { id: Ss.id, pageSize: Ss.pageSize, poolPages: Ss.poolPages, maxContext: Ss.maxContext },
+        genA, ctrlA, afterA, genB, ctrlB, afterB, genA2, ctrlA2, afterA2,
+        genC, ctrlC, prefillC, afterC, genD, ctrlD, prefillD, afterD,
+        genE, ctrlE, prefillE, afterE,
+      }
+    } finally {
+      for (const { e: eng, kv } of built) {
+        eng.destroy()
+        for (const b of kv) b.destroy()
+      }
+    }
+  }
+
+  // PAGING_PLAN §3.12 — exportKV on an auto-branched ATTACHED sequence and
+  // importKV into a fresh auto-branch engine (drives
+  // scripts/auto-branch-stress-test.mjs). llama32 ctx 1024 → 64 pages:
+  //   1. arm (autoBranch true) A → B: capture auto:1, attach A 4 blocks
+  //      (attachedFloor 64); tokens = control
+  //   2. exportKV() while attached returns snapshot tokens 103 = promptB +
+  //      genB[0..2], layers present
+  //   3. fresh imp (autoBranch true) importKV(snap) → true, maps 7 pages,
+  //      7 referenced / 57 free / pending 0
+  //   4. continuation prompt = snap.ids + extra (112t) → generate 4 tokens =
+  //      control, prefill reused 103, autoBranch null, mapped 8
+  //   5. divergent C (100t) on the imported engine captures the continuation
+  //      as auto:1 and attaches its 4 blocks/64t; tokens = control, mapped 7,
+  //      11 referenced / 53 free. `opts.order` runs the arm engine with a
+  //      descending pool column order so exportKV's columnOf gather is
+  //      exercised on a permuted table too.
+  window.__autoBranchPoolCheck = async (prefixIds, suffixA, suffixB, extraIds, suffixC, opts) => {
+    const o = opts || {}
+    const Ss = specWithCtx(S, o.ctx || 1024)
+    const V = { ...SCALAR_VARIANTS, subgroups: true, matmul: 'tiled', splitK: 8 }
+    const built = []
+    const build = async (autoBranch, order = 'ascending') => {
+      const kv = allocKVPages(dev, Ss)
+      const e = await buildDecodeEngine(dev, weights, kv, {
+        spec: Ss, variants: V, chunkedPrefill: false, autoBranch, pageColumnOrder: order,
+      })
+      const b = { e, kv }
+      built.push(b)
+      return b
+    }
+    const poolSnap = (p) => ({
+      counts: { free: p.counts.free, cold: p.counts.cold, referenced: p.counts.referenced },
+      pending: p.pendingReleases,
+      mapped: p.mapped.map((m) => ({ page: m.page, column: m.column })),
+    })
+    const prefillSnap = (e) => {
+      const p = e.getLastPrefill()
+      if (!p) return null
+      return {
+        promptLen: p.promptLen, reused: p.reused, chunks: p.chunks,
+        lcp: p.lcp, absorbed: p.absorbed,
+        autoBranch: p.autoBranch ? { ...p.autoBranch } : null,
+      }
+    }
+    try {
+      const arm = await build(true, o.order === 'descending' ? 'descending' : 'ascending')
+      const imp = await build(true)
+      const ctrl = await build(false)
+      const e = arm.e
+      const ie = imp.e
+      const ce = ctrl.e
+      const T = o.maxTokens || 4
+      const runOn = async (eng, prompt) => {
+        const out = []
+        await eng.generatePipelined(prompt, T, (id) => out.push(id), () => false)
+        return out
+      }
+      const runCtrl = async (prompt) => {
+        ce.resetKVTracking()
+        return await runOn(ce, prompt)
+      }
+      const prefix = [...prefixIds]
+      const promptA = [...prefix, ...suffixA]
+      const promptB = [...prefix, ...suffixB]
+      const promptC = [...prefix, ...suffixC]
+
+      const ctrlA = await runCtrl(promptA)
+      const genA = await runOn(e, promptA)
+      const ctrlB = await runCtrl(promptB)
+      const genB = await runOn(e, promptB)
+      const afterB = {
+        prefill: prefillSnap(e), pool: poolSnap(e.readPagePool()), registry: e.readResidentRegistry(),
+      }
+      const expectedIds = [...promptB, ...genB.slice(0, T - 1)]
+      const snap = await e.exportKV()
+      let snapOk = false
+      let snapTokens = -1
+      let snapIdsLen = -1
+      let snapLayers = -1
+      if (snap) {
+        snapTokens = snap.tokens
+        snapIdsLen = snap.ids.length
+        snapLayers = snap.layers.length
+        snapOk = snap.tokens === expectedIds.length &&
+          snap.ids.length === expectedIds.length &&
+          snap.ids.every((v, i) => v === expectedIds[i]) &&
+          snap.layers.length > 0
+      }
+      let imported = false
+      let afterImport = null
+      let cont = null
+      let div = null
+      if (snap) {
+        imported = ie.importKV(snap)
+        afterImport = { pool: poolSnap(ie.readPagePool()), registry: ie.readResidentRegistry() }
+        const contPrompt = [...snap.ids, ...extraIds]
+        const ctrlCont = await runCtrl(contPrompt)
+        const genCont = await runOn(ie, contPrompt)
+        const prefillCont = prefillSnap(ie)
+        const afterCont = { pool: poolSnap(ie.readPagePool()), registry: ie.readResidentRegistry() }
+        cont = { contPromptLen: contPrompt.length, genCont, ctrlCont, prefillCont, afterCont }
+        const ctrlC = await runCtrl(promptC)
+        const genC = await runOn(ie, promptC)
+        const prefillPC = prefillSnap(ie)
+        const afterPC = { pool: poolSnap(ie.readPagePool()), registry: ie.readResidentRegistry() }
+        div = { genC, ctrlC, prefillPC, afterPC }
+      }
+      return {
+        spec: { id: Ss.id, pageSize: Ss.pageSize, poolPages: Ss.poolPages, maxContext: Ss.maxContext },
+        genA, ctrlA, genB, ctrlB, afterB,
+        snapOk, snapTokens, snapIdsLen, snapLayers, imported, afterImport, cont, div,
+      }
+    } finally {
+      for (const { e: eng, kv } of built) {
+        eng.destroy()
+        for (const b of kv) b.destroy()
       }
     }
   }

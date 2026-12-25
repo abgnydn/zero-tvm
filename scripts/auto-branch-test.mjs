@@ -5,9 +5,10 @@
 //   node scripts/auto-branch-test.mjs [llama32]
 //
 // Drives window.__autoBranchCheck (model-smoke.html) with
-// specWithCtx(llama32, 1024) → poolPages 64 × pageSize 16, once on the
-// per-token prefill path and once with chunked prefill on (the second arm
-// asserts chunks > 0 so it cannot silently degrade to per-token):
+// specWithCtx(llama32, 1024) → poolPages 64 × pageSize 16, in four arms:
+// per-token prefill, chunked prefill on (asserts chunks > 0 so it cannot
+// silently degrade), int8 KV (allocKVPagesInt8 + variants.int8KV) on
+// per-token prefill, and int8 KV + chunked prefill together:
 //   1. A = P(64t) + suffixA(36t) = 100t, generate 4 → absorbed 103t/7pg, no
 //      auto entry (nothing to retain or attach yet)
 //   2. B = P + suffixB diverges at 64 → auto-branch captures A as auto:1 and
@@ -78,7 +79,7 @@ const checkArm = (res, tag, requireChunks) => {
   const bPrivRefs = aCols.slice(4).map((c) => afterB.pool.refs[c])
   const mappedB = afterB.pool.mapped
   check(name('B: retains A (auto:1), attaches 4 blocks/64t; tokens = control'),
-    same(res.genB, res.ctrlB) &&
+    same(res.genB, res.ctrlB) && res.genB.length === 4 &&
     afterB.prefill.reused === 64 && afterB.prefill.lcp === 64 &&
     afterB.prefill.absorbed === 103 &&
     objSame(afterB.prefill.autoBranch, { reason: 'retain-discarded', captured: 'auto:1', attached: 'auto:1' }) &&
@@ -104,7 +105,7 @@ const checkArm = (res, tag, requireChunks) => {
   const a2Refs = a2Cols.slice(0, 6).map((c) => afterA2.pool.refs[c])
   const bPrivCols = bEntryCols.filter((c) => !a2Cols.includes(c))
   check(name('A2: captures B (auto:2), attaches auto:1 6 blocks/96t; tokens = control'),
-    same(res.genA2, res.ctrlA2) &&
+    same(res.genA2, res.ctrlA2) && res.genA2.length === 4 &&
     afterA2.prefill.reused === 96 && afterA2.prefill.lcp === 64 &&
     afterA2.prefill.absorbed === 103 &&
     objSame(afterA2.prefill.autoBranch, { reason: 'retain-discarded', captured: 'auto:2', attached: 'auto:1' }) &&
@@ -133,7 +134,9 @@ const checkArm = (res, tag, requireChunks) => {
   const freedB = bColsAll.filter((c) => !a2Cols.includes(c))
   const unionE = unionSize((afterE.registry || []).map((r) => r.columns), afterE.pool.mapped.map((m) => m.column))
   check(name('C, D, E: retain auto:3/4/5 and attach 64t; tokens equal controls'),
-    same(res.genC, res.ctrlC) && same(res.genD, res.ctrlD) && same(res.genE, res.ctrlE) &&
+    same(res.genC, res.ctrlC) && res.genC.length === 4 &&
+    same(res.genD, res.ctrlD) && res.genD.length === 4 &&
+    same(res.genE, res.ctrlE) && res.genE.length === 4 &&
     res.prefillC.reused === 64 &&
     objSame(res.prefillC.autoBranch, { reason: 'retain-discarded', captured: 'auto:3', attached: 'auto:1' }) &&
     res.prefillD.reused === 64 &&
@@ -175,7 +178,7 @@ const checkArm = (res, tag, requireChunks) => {
   const ea = res.afterEmptyAttach
   const unionEA = unionSize((ea.registry || []).map((r) => r.columns), ea.pool.mapped.map((m) => m.column))
   check(name('empty engine attaches auto:3 6 blocks/96t (better-resident-prefix)'),
-    same(res.genA2b, res.ctrlA2) &&
+    same(res.genA2b, res.ctrlA2) && res.genA2b.length === 4 &&
     ea.prefill.reused === 96 && ea.prefill.lcp === 0 && ea.prefill.absorbed === 0 &&
     objSame(ea.prefill.autoBranch, { reason: 'better-resident-prefix', captured: null, attached: 'auto:3' }) &&
     ea.pool.mapped.length === 8 && ea.pool.pending === 0 &&
@@ -188,7 +191,7 @@ const checkArm = (res, tag, requireChunks) => {
   const esc = res.afterEscape
   const unionEsc = unionSize((esc.registry || []).map((r) => r.columns), esc.pool.mapped.map((m) => m.column))
   check(name('C escapes 96t attached floor: no capture, detach + attach auto:4 6 blocks/96t'),
-    same(res.genCb, res.ctrlC) &&
+    same(res.genCb, res.ctrlC) && res.genCb.length === 4 &&
     esc.prefill.reused === 96 && esc.prefill.lcp === 64 && esc.prefill.absorbed === 115 &&
     objSame(esc.prefill.autoBranch, { reason: 'escape-attached-floor', captured: null, attached: 'auto:4' }) &&
     same((esc.registry || []).map((r) => r.id), idsAfterE) &&
@@ -210,7 +213,7 @@ const checkArm = (res, tag, requireChunks) => {
   const g = res.afterG
   const gIds = (g.registry || []).map((r) => r.id)
   check(name('G extends attached C by 16t with no auto-branch; tokens = control'),
-    same(res.genG, res.ctrlG) && res.prefillG.reused === 103 &&
+    same(res.genG, res.ctrlG) && res.genG.length === 4 && res.prefillG.reused === 103 &&
     res.prefillG.lcp === 103 && res.prefillG.absorbed === 103 &&
     res.prefillG.autoBranch === null &&
     same(gIds, ['auto:1', 'auto:3', 'auto:4']) &&
@@ -222,7 +225,7 @@ const checkArm = (res, tag, requireChunks) => {
   const fIds = (f.registry || []).map((r) => r.id)
   const unionF = unionSize((f.registry || []).map((r) => r.columns), f.pool.mapped.map((m) => m.column))
   check(name('F captures G as auto:6; pruned cap keeps A/A2/C/G4 (no extra eviction)'),
-    same(res.genF, res.ctrlF) &&
+    same(res.genF, res.ctrlF) && res.genF.length === 4 &&
     res.prefillF.reused === 64 && res.prefillF.lcp === 64 && res.prefillF.absorbed === 122 &&
     objSame(res.prefillF.autoBranch, { reason: 'retain-discarded', captured: 'auto:6', attached: 'auto:1' }) &&
     same(fIds, ['auto:1', 'auto:3', 'auto:4', 'auto:6']) &&
@@ -257,15 +260,21 @@ try {
   const suffixG = mk(12000, pageSize)
   const maxTokens = 4
   console.log(`spec ${param} | ctx ${ctx} → ${poolPages} pool pages × ${pageSize} | ` +
-    `P 64t + suffix 36t; A2 extends A by 9t; G extends C by 16t; generate ${maxTokens} tokens | arms: per-token, chunked\n`)
+    `P 64t + suffix 36t; A2 extends A by 9t; G extends C by 16t; generate ${maxTokens} tokens | arms: per-token, chunked, int8KV, int8KV+chunked\n`)
 
-  for (const chunked of [false, true]) {
+  const arms = [
+    { tag: 'per-token', chunked: false, int8KV: false },
+    { tag: 'chunked', chunked: true, int8KV: false },
+    { tag: 'int8KV', chunked: false, int8KV: true },
+    { tag: 'int8KV+chunked', chunked: true, int8KV: true },
+  ]
+  for (const arm of arms) {
     const res = await page.evaluate(
-      (p, a, b, a2, c, d, e, f, g, n, ch) =>
-        window.__autoBranchCheck(p, a, b, a2, c, d, e, f, g, { ctx: 1024, maxTokens: n, chunked: ch }),
-      prefixIds, suffixA, suffixB, suffixA2, suffixC, suffixD, suffixE, suffixF, suffixG, maxTokens, chunked,
+      (p, a, b, a2, c, d, e, f, g, n, ch, i8) =>
+        window.__autoBranchCheck(p, a, b, a2, c, d, e, f, g, { ctx: 1024, maxTokens: n, chunked: ch, int8KV: i8 }),
+      prefixIds, suffixA, suffixB, suffixA2, suffixC, suffixD, suffixE, suffixF, suffixG, maxTokens, arm.chunked, arm.int8KV,
     )
-    checkArm(res, chunked ? 'chunked' : 'per-token', chunked)
+    checkArm(res, arm.tag, arm.chunked)
   }
 
   const gpuErrs = await page.evaluate(() => window.__gpuErrs())
@@ -273,7 +282,7 @@ try {
 
   console.log(`\n${failed ? 'FAILED' : 'PASSED'}: generatePipelined retained every discarded branch, revisited ` +
     'earlier branches by page-column reference with bit-identical tokens, bounded auto entries by evicting the LRU one, ' +
-    'and escaped an attached floor without rewriting shared pages (per-token and chunked prefill arms).')
+    'and escaped an attached floor without rewriting shared pages (per-token, chunked, int8KV, int8KV+chunked arms).')
 } finally {
   await stopHarness()
 }
