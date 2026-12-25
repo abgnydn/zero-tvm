@@ -21,6 +21,7 @@
  */
 
 import { LoadedWeights } from './weight-loader.js'
+import { resolveInt8Mode } from './kv-layout.js'
 import { ropeAttnScale, ropeInvFreqTable } from '../compiler/model-spec.js'
 import { compile, PHI3, type ModelSpec } from '../compiler/compiler.js'
 import { SCALAR_VARIANTS, resolveVariantPipelines, resolveMatmulForSpec, type VariantFlags } from './variants.js'
@@ -205,26 +206,6 @@ export function allocKVPages(device: GPUDevice, spec: ModelSpec = PHI3, layerRan
  * DecodeEngineOptions no longer carries a separate int8KV knob, so the engine
  * cannot disagree with the allocator about which cache layout is in use.
  */
-/**
- * Does this engine run an int8 KV cache? The ONE place that decides.
- *
- * Extracted because a test that re-implements this decision cannot see it
- * change — which happened: the first test for this pairing asserted a local
- * copy of the branch, and the mutation gate showed it stayed green when the
- * engine was reverted to the buggy version.
- *
- * VariantFlags.int8KV is the single source; DecodeEngineOptions no longer
- * carries a separate int8KV knob. MLA is excluded either way — it caches a
- * latent rather than per-head K/V and has no int8 path.
- */
-export function resolveInt8Mode(
-  variants: { int8KV?: boolean },
-  spec: { mla?: unknown },
-): boolean {
-  if (spec.mla) return false
-  return variants.int8KV ?? false
-}
-
 /**
  * How many prompt tokens go in one prefill chunk. The one place a DEFAULT cap
  * is derived — but not the last word on the shipped one: a pooled MoE build is

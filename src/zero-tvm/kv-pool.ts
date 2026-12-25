@@ -32,6 +32,7 @@ import type { DecodeEngine } from './engine-core.js'
 import type { ModelSpec } from '../compiler/model-spec.js'
 import type { VariantFlags } from './variants.js'
 import { computeFingerprint, type ComputeConfig, type Hash128 } from './prefix-pool.js'
+import { resolveInt8Mode } from './kv-layout.js'
 
 const POOL_DIR = 'zero-tvm-kvpool'
 /** Bump on any change to the entry layout — a stale entry must read as a
@@ -70,6 +71,43 @@ export function poolFingerprint(cfg: PoolConfig): Hash128 {
   return computeFingerprint(cc)
 }
 
+/**
+ * Build the PoolConfig for an engine from the SAME inputs that built it, so
+ * the fingerprint cannot disagree with the running engine. Regressions this
+ * guards:
+ *   - agent-host hardcoded int8KV: false while its flags default to ?kv8 ON,
+ *     so the default int8 engine was fingerprinted as f16.
+ *   - the old prefillPath expression kept `!spec.moe`, but MoE chunking has
+ *     been enabled since 2026-08-13 (engine-core.ts chunk gate has no !S.moe):
+ *     the flagship MoE agent-host runs chunked under subgroups.
+ *
+ * `fused` is the caller's engine mode (agent-host runs the unfused composition).
+ * The default `prefillPath` mirrors the whole-model unpooled engine with the
+ * default `chunkedPrefill: true`; callers with a stage/pooled/`chunkedPrefill:
+ * false engine pass `prefillPath` explicitly.
+ */
+export function poolConfigFor(
+  spec: ModelSpec,
+  variants: VariantFlags,
+  opts: {
+    fused: boolean
+    adapter: PoolConfig['adapter']
+    prefillPath?: PoolConfig['prefillPath']
+  },
+): PoolConfig {
+  const engineDefaultPrefill: PoolConfig['prefillPath'] =
+    !spec.mla && variants.subgroups ? 'chunked' : 'per-token'
+  return {
+    spec,
+    weightRevision: spec.hfRepo,
+    variants,
+    fused: opts.fused,
+    int8KV: resolveInt8Mode(variants, spec),
+    prefillPath: opts.prefillPath ?? engineDefaultPrefill,
+    adapter: opts.adapter,
+  }
+}
+
 async function poolDir(fingerprint: Hash128, create: boolean): Promise<FileSystemDirectoryHandle | null> {
   try {
     const root = await navigator.storage.getDirectory()
@@ -100,7 +138,7 @@ interface EntryMeta {
  */
 export async function poolSave(engine: DecodeEngine, cfg: PoolConfig): Promise<{ tokens: number; reason?: string }> {
   const snap = await engine.exportKV()
-  if (!snap) return { tokens: 0, reason: 'engine state not poolable (MLA/int8/stage/invalid/mid-chunk)' }
+  if (!snap) return { tokens: 0, reason: 'engine state not poolable (MLA/stage/invalid/mid-chunk)' }
   const dir = await poolDir(poolFingerprint(cfg), true)
   if (!dir) return { tokens: 0, reason: 'OPFS unavailable' }
 

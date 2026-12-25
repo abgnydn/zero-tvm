@@ -28,7 +28,7 @@ import { bootEngine } from './loading-ui.js'
 import { buildDecodeEngine, allocKVFor } from './engine-core.js'
 import { parseVariantFlags, ENGINE_GPU_FEATURES, type VariantFlags } from './variants.js'
 import { autoBranchFlagFromSearch } from './auto-branch.js'
-import { poolSave, poolTryRestore, type PoolConfig } from './kv-pool.js'
+import { poolSave, poolTryRestore, poolConfigFor, type PoolConfig } from './kv-pool.js'
 import { specFromSearch, buildChatPromptFor, modelBranding } from './model-select.js'
 import {
   withTools, parseToolCalls, renderAssistantCalls, foldToolResults, toolDialectFor,
@@ -199,13 +199,10 @@ async function main(): Promise<void> {
   // token-identical to full prefill under the per-token path, and shares the
   // existing cross-turn-reuse tolerance under chunking.
   const poolOn = new URL(location.href).searchParams.get('pool') !== '0'
-  const poolCfg = (): PoolConfig => ({
-    spec,
-    weightRevision: spec.hfRepo,
-    variants: flags!,
+  // Same inputs that built the engine: int8KV comes from resolveInt8Mode on
+  // the live flags (default ?kv8 ON), never a hardcoded false.
+  const poolCfg = (): PoolConfig => poolConfigFor(spec, flags!, {
     fused: false,
-    int8KV: false,
-    prefillPath: !spec.moe && flags!.subgroups ? 'chunked' : 'per-token',
     adapter: { vendor: 'browser', architecture: 'webgpu' },
   })
   let poolTried = false
