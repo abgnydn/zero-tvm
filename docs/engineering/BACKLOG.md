@@ -1135,3 +1135,41 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
   attached sequences + poolTryRestore into auto-branch engine, byte-level KV
   diff, prompts beyond ~120t, chat-page wiring; `agent-server-test.mjs` has a
   pre-existing model-name mismatch when given a spec param.
+
+## ZTVM-035 — PAGING_PLAN Phase 3.12: autoBranch under capacity pressure, int8 KV and export/import
+
+- **Priority**: P1 (closes the §3.11 UNRUN items before relying on autoBranch
+  in agent-host).
+- **Affected modules**: `model-smoke.html` (`__autoBranchCheck` int8KV support,
+  `__autoBranchPressureCheck`, `__autoBranchPoolCheck`),
+  `scripts/auto-branch-test.mjs` (4 arms), new
+  `scripts/auto-branch-stress-test.mjs`, docs. Verification only — no
+  production code changed.
+- **Status**: `done` (2026-12-25; E-036). Pressure arm (ctx 256 → 16 pages):
+  D prefill needs 3 pages with 1 free → ensurePoolHeadroom reclaim(2) trims
+  currently attached auto:1 7→6pg/96t then auto:3 8→7pg/112t; D maps 7 and
+  pool is full 16 referenced/0 free; E captures auto:5 (5>4) evicts LRU
+  auto:2 (B), frees its 3 private cols and reuses them after attaching auto:1
+  4 blocks; registry [auto:1:6pg/96t, auto:3:7pg/112t, auto:4:7pg/103t,
+  auto:5:7pg/103t], union 16, tokens = controls. Pool arm (ctx 1024 → 64
+  pages, arm ascending + descending columns): exportKV while attached returns
+  tokens 103/layers 16; importKV true → 7 mapped/7 referenced/57 free;
+  continuation reuses 103, tokens = control, mapped 8/8 referenced/56 free;
+  divergent C captures continuation as auto:1 8pg/115t, attaches 64t, tokens
+  = control, 11 referenced/53 free. int8 KV: all §3.11 assertions pass on
+  per-token and chunked arms.
+- **Verification commands**: `npm run typecheck`, `npm run test:unit`,
+  `npm run build`,
+  `node --experimental-strip-types scripts/auto-branch-test.mjs llama32`,
+  `node --experimental-strip-types scripts/auto-branch-stress-test.mjs llama32`,
+  `scripts/{decoy,capacity,share-entry}-test.mjs llama32`.
+- **Measured (llama32)**: auto-branch-test 57 checks, stress-test 18 checks,
+  0 GPU errors; see E-036.
+- **Mutations**: M18 exportKV refuses attached (`attachedFloor > 0`) → stress
+  gate 8 FAILs (4 per order); restored green. §3.11 M15–M17 unchanged.
+- **Review**: independent reviewer `opencode-go/hy4-flash#high` (free primary
+  quota error, Go fallback) approve with nits; all addressed.
+- **Remaining uncertainty / UNRUN**: hybrid/GDN/MoE/MLA no-op paths
+  (inspection only), byte-level KV diff vs control, prompts beyond ~120t,
+  chat-page wiring, OPFS poolSave/poolTryRestore fingerprint end-to-end,
+  autoBranch under pressure with int8 KV.

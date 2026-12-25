@@ -1240,3 +1240,31 @@ exercise a distinct free fallback model (ZTVM-009).
   poolSave/exportKV on attached sequences and poolTryRestore into an
   auto-branch engine, byte-level KV diff vs control, prompts beyond ~120t,
   chat-page wiring.
+
+## 2026-12-25 — Session 1, phase 42: PAGING_PLAN Phase 3.12 autoBranch pressure + int8 KV + export/import gate
+
+- **Owner**: continue inference-first; close §3.11 verification gaps.
+- **Change** (verification only, no production code): `__autoBranchCheck`
+  int8KV support; new `__autoBranchPressureCheck` (ctx 256, 16-page pool) and
+  `__autoBranchPoolCheck` (ctx 1024, arm columns ascending/descending);
+  `scripts/auto-branch-test.mjs` four arms (per-token, chunked, int8KV,
+  int8KV+chunked) = 57 checks; new `scripts/auto-branch-stress-test.mjs` =
+  18 checks.
+- **Verification**: typecheck 0; unit 1654/1654; build 0; auto-branch-test
+  PASS (57 checks, 0 GPU errors); auto-branch-stress-test PASS (18 checks, 0
+  GPU errors): pressure D reclaim(2) trims currently attached auto:1 7→6pg/96t
+  and auto:3 8→7pg/112t (16 referenced / 0 free after D), E cap evicts LRU
+  auto:2 (B) and reuses freed columns; exportKV while attached returns tokens
+  103/layers 16, import maps 7 pages, continuation reuses 103 (tokens =
+  control), divergent C captures auto:1 8pg/115t (both column orders).
+  Mutation M18 (exportKV refuses attached) → stress gate 8 FAILs (4 per
+  order); restored green. Reviewer: free primary quota error → same session
+  `opencode-go/hy4-flash#high` approve with nits; addressed (token length
+  guards, wording, descending-column pool arm, int8KV+chunked arm, docs
+  §3.12). Regression: decoy-test PASS, capacity-test PASS (13 checks),
+  share-entry-test PASS (16 checks). Recorded E-036, ZTVM-035, PAGING_PLAN
+  §3.12 RESULT.
+- **UNRUN / notes**: hybrid/GDN/MoE/MLA no-op paths (inspection only),
+  byte-level KV diff vs control, prompts beyond ~120t/context scale,
+  chat-page wiring, OPFS poolSave/poolTryRestore fingerprint end-to-end,
+  autoBranch under pressure with int8 KV.

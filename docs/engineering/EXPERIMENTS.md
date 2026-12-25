@@ -1649,3 +1649,56 @@ Red→green evidence for the audit-driven fixes:
   poolSave/exportKV on attached sequences and poolTryRestore into an
   auto-branch engine, byte-level KV diff vs control, prompts beyond ~120t,
   chat-page wiring.
+
+## E-036 — PAGING_PLAN §3.12: autoBranch under capacity pressure, int8 KV and export/import (2026-12-25)
+
+- **Scope**: close the three §3.11 UNRUN cases — autoBranch under real pool
+  exhaustion, int8 KV with autoBranch, and exportKV while attached /
+  importKV into a fresh auto-branch engine (the agent-host poolSave /
+  poolTryRestore seam; the OPFS fingerprint wrapper path itself stays
+  UNRUN). Verification only; no production code changed.
+- **Change**: `model-smoke.html` adds int8KV support in `__autoBranchCheck`
+  plus new `__autoBranchPressureCheck` and `__autoBranchPoolCheck` (arm
+  pageColumnOrder ascending or descending); `scripts/auto-branch-test.mjs`
+  now runs four arms (per-token, chunked, int8KV, int8KV+chunked) = 57
+  checks; new `scripts/auto-branch-stress-test.mjs` = 18 checks (pressure +
+  pool in both column orders).
+- **Measured — pressure (llama32 ctx 256 → 16 pages × 16, T=4)**: A 7 mapped /
+  7 referenced / 9 free; B captures auto:1, attaches 64t, 10 referenced / 6
+  free; A2 captures auto:2, attaches 96t, mapped 8, 12 referenced / 4 free;
+  C captures auto:3 (8pg/115t), attaches 64t, 15 referenced / 1 free; D
+  captures auto:4, attaches 64t, prefill needs 3 pages with 1 free →
+  ensurePoolHeadroom reclaim(2) trims the currently attached auto:1 7→6pg/96t
+  and auto:3 8→7pg/112t; D maps 7, tokens = control; registry
+  auto:1:6pg/96t, auto:2:7pg/103t, auto:3:7pg/112t, auto:4:7pg/103t, 16
+  referenced / 0 free / 0 pending; E captures auto:5 (5 > cap 4) evicts LRU
+  auto:2 (B), freeing its 3 private columns reused by E's prefill; tokens =
+  control; registry auto:1:6pg/96t, auto:3:7pg/112t, auto:4:7pg/103t,
+  auto:5:7pg/103t, union 16 referenced, 0 free, 0 pending. 0 GPU errors.
+- **Measured — export/import (llama32 ctx 1024 → 64 pages, arm columns
+  ascending and descending; identical both orders)**: B attaches auto:1 at
+  attachedFloor 64; exportKV while attached → tokens 103 = promptB +
+  genB[0..2], 16 layer buffers; fresh autoBranch imp importKV true → 7 mapped
+  / 7 referenced / 57 free; continuation snap.ids + 9 extra (112t) reuses
+  103, tokens = control, mapped 8 / 8 referenced / 56 free, autoBranch null;
+  divergent C (100t) captures continuation as auto:1 (8pg/115t), attaches
+  64t, tokens = control, mapped 7, 11 referenced / 53 free, pending 0.
+- **Measured — int8 KV**: §3.11 scenario passes in int8KV per-token and
+  int8KV+chunked arms (chunked asserts `chunks > 0`) with identical ref /
+  count / mapping assertions and tokens equal to their own int8 controls.
+- **Mutation (restored green)**: M18 `if (attachedFloor > 0) return null` in
+  exportKV → stress gate fails 8 checks (4 per order — snapOk false tokens
+  -1; import false; continuation missing; divergent missing).
+- **Review**: independent reviewer (`opencode/hy4-flash-free#high` quota error
+  → same session `opencode-go/hy4-flash#high`) approve with nits; all
+  addressed — token-array length guards (no empty-generate pass), "currently
+  attached" wording, descending-column pool arm, int8KV+chunked arm; docs
+  §3.12.
+- **Verified**: typecheck 0; unit 1654/1654; build 0; auto-branch-test PASS
+  (57 checks, 4 arms); auto-branch-stress-test PASS (18 checks); decoy-test
+  PASS; capacity-test PASS (13 checks); share-entry-test PASS (16 checks).
+- **UNRUN**: hybrid/GDN/MoE/MLA autoBranch no-op paths (inspection only),
+  byte-level KV diff vs control (token identity only; 4 generated tokens),
+  prompts beyond ~120t / context scale, chat-page wiring, OPFS
+  poolSave/poolTryRestore fingerprint path end-to-end (underlying
+  exportKV/importKV seam is gated), autoBranch under pressure with int8 KV.

@@ -848,8 +848,9 @@ destroyed the discarded branch.
 > carries the full prefill shape; `readResidentRegistry()` rows expose
 > `columns` for the gate. `agent-host` enables `autoBranch` (pure-attention
 > models; `?branch=0` opts out). `model-smoke.html` adds `__autoBranchCheck`
-> and `scripts/auto-branch-test.mjs` runs **29 checks, 0 GPU errors** across a
-> per-token arm and a chunked arm that asserts `chunks > 0`:
+> and `scripts/auto-branch-test.mjs` (extended in §3.12 to **57 checks, 0 GPU
+> errors** across per-token, chunked, int8KV and int8KV+chunked arms; chunked
+> arms assert `chunks > 0`):
 > *Gate (llama32, `specWithCtx(S, 1024)` → 64 pages × 16 tokens, P 64t +
 > suffixes 36t, T = 4):* A → absorbed 103t/7pg, no registry. B diverges at 64 →
 > captures auto:1 (A 7pg/103t), attaches 4 blocks/64t, tokens = control; A's 4
@@ -882,7 +883,8 @@ destroyed the discarded branch.
 > drop unused `minDiscardTokens`, fix smoke comments; plus a new gate step for
 > the prune path.
 > *Regression:* typecheck 0; unit 1654/1654 (71 files; +13 planner tests);
-> build 0; auto-branch-test PASS (29 checks, both arms); paging-test PASS;
+> build 0; auto-branch-test PASS (29 checks then; extended to 57 in §3.12);
+> paging-test PASS;
 > attach-test PASS (f16 + int8KV); decoy-test PASS; capacity-test PASS (13
 > checks); share-entry-test PASS (16 checks); chain-pressure-test PASS (23
 > checks); chunk-prefill-test PASS; kv-export-test `--reverse` PASS.
@@ -891,13 +893,70 @@ destroyed the discarded branch.
 > server rejects mismatched names by design (pre-existing, untouched files);
 > a direct check against the hosted id returned HTTP 200 "Paris" with
 > `reused prefix 30` from the disk pool.
-> *UNRUN:* autoBranch under capacity pressure (`ensurePoolHeadroom` reclaiming
-> auto entries; the 64-page gate holds ≤ 21 referenced), int8 KV (`?kv8=1`)
-> with autoBranch, hybrid/GDN/MoE/MLA no-op paths verified by code inspection
-> only, agent-host `poolSave`/`exportKV` on an attached sequence and
-> `poolTryRestore` into an auto-branch engine, byte-level KV diff vs control
-> (token identity only), scale beyond ~120-token prompts, chat page wiring
-> (agent-host only).
+> *UNRUN:* closed for pressure/int8/pool by §3.12 below; still open:
+> hybrid/GDN/MoE/MLA no-op paths verified by code inspection only, byte-level
+> KV diff vs control (token identity only), scale beyond ~120-token prompts,
+> chat page wiring (agent-host only).
+
+**3.12 — autoBranch under capacity pressure, int8 KV, and export/import (verification closure).**
+Closes the §3.11 UNRUN items: autoBranch under real pool exhaustion, int8 KV
+with autoBranch, and `exportKV` on an attached auto-branched state / `importKV`
+into a fresh auto-branch engine (the agent-host `poolSave`/`poolTryRestore`
+seam; the OPFS fingerprint wrapper path itself stays UNRUN). Verification
+only — no production code changed.
+
+> **RESULT, 2026-12-25 — landed (E-036; ZTVM-035).** `model-smoke.html` adds
+> `__autoBranchCheck` int8KV support (allocKVPagesInt8 + variants.int8KV),
+> `__autoBranchPressureCheck` and `__autoBranchPoolCheck` (arm columns
+> ascending or descending); `scripts/auto-branch-test.mjs` now runs four arms
+> (per-token, chunked, int8KV per-token, int8KV+chunked) = **57 checks**, and
+> new `scripts/auto-branch-stress-test.mjs` runs **18 checks**; both 0 GPU
+> errors.
+> *Pressure arm (llama32, ctx 256 → 16 pages × 16 tokens, chunkedPrefill off,
+> T = 4):* A 7 mapped / 7 referenced / 9 free → B captures auto:1, attaches
+> 4 blocks (10 referenced / 6 free) → A2 captures auto:2, attaches 6 blocks,
+> mapped 8 (12 referenced / 4 free) → C captures auto:3 (8pg/115t), attaches
+> 4 blocks (15 referenced / 1 free) → D captures auto:4, attaches 4 blocks;
+> prefill needs 3 pages with 1 free, so `ensurePoolHeadroom` `reclaim(2)`
+> trims the currently attached auto:1's private tail (7→6pg/96t) then
+> auto:3's (8→7pg/112t), and the confirmed frees satisfy the allocation; D
+> maps 7 pages, tokens = control; registry `[auto:1:6pg/96t,
+> auto:2:7pg/103t, auto:3:7pg/112t, auto:4:7pg/103t]`, 16 referenced / 0 free
+> / 0 pending → E captures D as auto:5 (5 > cap 4) → cap evicts LRU auto:2
+> (B), freeing its 3 private columns which the prefill reuses after attaching
+> auto:1 4 blocks; tokens = control; registry `[auto:1:6pg/96t,
+> auto:3:7pg/112t, auto:4:7pg/103t, auto:5:7pg/103t]`, referenced = union 16,
+> 0 free, 0 pending.
+> *Pool arm (llama32, ctx 1024 → 64 pages, arm columns ascending AND
+> descending, T = 4, both orders identical):* A → B captures auto:1 and
+> attaches 4 blocks (attachedFloor 64); `exportKV()` while attached returns
+> tokens 103 = promptB + genB[0..2] (16 layer buffers); fresh autoBranch
+> engine `importKV(snap)` = true → 7 mapped / 7 referenced / 57 free / 0
+> pending; continuation `snap.ids + 9 extra` (112t) reuses 103, tokens =
+> control, mapped 8 / 8 referenced / 56 free, autoBranch null; divergent C
+> (100t) then captures the continuation as auto:1 (8pg/115t) and attaches 4
+> blocks/64t, tokens = control, mapped 7, 11 referenced / 53 free / 0
+> pending.
+> *int8 KV:* the §3.11 gate scenario (A/B/A2/C/D/E/detach/empty-attach/
+> escape/prune/G/F) passes identically in int8KV per-token and int8KV+chunked
+> arms (chunked arms assert `chunks > 0`), with the same ref/count/mapping
+> assertions and bit-identical tokens vs their own int8 controls.
+> *Mutation (restored green):* M18 adds `if (attachedFloor > 0) return null`
+> to `exportKV` → stress gate fails 8 checks (4 per order — snapOk false
+> tokens -1; import false; continuation missing; divergent missing).
+> *Review:* independent reviewer (`opencode/hy4-flash-free#high` quota error →
+> same session `opencode-go/hy4-flash#high`): approve with nits; addressed —
+> token-array length guards (no empty-generate pass), "currently attached"
+> wording, permuted-column (descending) pool arm, int8KV+chunked arm; docs
+> §3.12.
+> *Regression:* typecheck 0; unit 1654/1654; build 0; auto-branch-test PASS
+> (57 checks); auto-branch-stress-test PASS (18 checks); decoy-test PASS;
+> capacity-test PASS (13 checks); share-entry-test PASS (16 checks).
+> *UNRUN:* hybrid/GDN/MoE/MLA autoBranch no-op paths (code inspection only),
+> byte-level KV diff vs control (token identity only; 4 generated tokens),
+> prompts beyond ~120 tokens / context scale, chat-page wiring, OPFS
+> `poolSave`/`poolTryRestore` fingerprint path end-to-end (the underlying
+> exportKV/importKV seam is gated), autoBranch under pressure with int8 KV.
 
 ---
 
