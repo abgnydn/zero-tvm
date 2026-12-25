@@ -54,6 +54,19 @@ describe('calibration plan and fixtures', () => {
     }
   })
 
+  it('each role plan primary matches the checked-in agent model pin', () => {
+    const plan = calib.loadPlan()
+    for (const role of calib.REQUIRED_ROLES) {
+      const agent = readFileSync(join(calib.ROOT, '.opencode', 'agents', `${role}.md`), 'utf8')
+      const match = /^model:\s*(\S+)/m.exec(agent)
+      expect(match, `${role}: agent config needs a model: pin`).not.toBeNull()
+      expect(
+        plan.roles[role].candidates[0].model,
+        `${role}: plan primary is stale vs .opencode/agents/${role}.md`,
+      ).toBe(match![1])
+    }
+  })
+
   it('--list exits 0 and emits the machine-readable plan without running models', () => {
     const out = execFileSync(process.execPath, [SCRIPT, '--list'], { encoding: 'utf8' })
     const parsed = JSON.parse(out)

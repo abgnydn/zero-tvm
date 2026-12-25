@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "snapshotDate": "2026-12-22",
-  "notes": "Prices are catalog USD per 1M tokens for provider opencode-go (free models are 0/0). Verify live /api/model and the official Go models endpoint (https://opencode.ai/inference/go/v1/models) costs in the daily routing review before changing a pin: the CLI response omits peak multipliers and monthly allowances. deepseek-v4.1-flash/-fast/v4-pro carry a x2 multiplier Mon-Fri 01:00-04:00 and 06:00-10:00 UTC; the estimate below uses base prices. claude-haiku-5-5 has a context tier: 0.10/0.50 at <=100k input, 0.50/2.50 above 100k. Go monthly usage allowances: deepseek-v4.1-flash $100, hy4-flash $100, muse-ember-1.1 $60, mimo-v2.6-flash $60, qwen3.8-flash $30, claude-haiku-5-5 $15, deepseek-v4.1-flash-fast $20. Default calibration plans avoid Anthropic-family candidates: invoking claude-haiku-5-5 on 2026-12-22 auto-created an anthropic vendor-settings audit record in OpenCode Console; its slot is now qwen3.8-flash#xhigh.",
+  "snapshotDate": "2026-12-25",
+  "notes": "Prices are catalog USD per 1M tokens for provider opencode-go (free models are 0/0). Verify live /api/model and the official Go models endpoint (https://opencode.ai/inference/go/v1/models) costs in the daily routing review before changing a pin: the CLI response omits peak multipliers and monthly allowances. deepseek-v4.1-flash/-fast/v4-pro carry a x2 multiplier Mon-Fri 01:00-04:00 and 06:00-10:00 UTC; the estimate below uses base prices. claude-haiku-5-5 has a context tier: 0.10/0.50 at <=100k input, 0.50/2.50 above 100k. Go monthly usage allowances: deepseek-v4.1-flash $100, hy4-flash $100, muse-ember-1.1 $60, mimo-v2.6-flash $60, qwen3.8-flash $30, claude-haiku-5-5 $15, deepseek-v4.1-flash-fast $20. Default calibration plans avoid Anthropic-family candidates: invoking claude-haiku-5-5 on 2026-12-22 auto-created an anthropic vendor-settings audit record in OpenCode Console; its slot is now qwen3.8-flash#xhigh. 2026-12-25 catalog update: opencode/subq-savant-1.4-free was removed from the CLI catalog (models.dev: deprecated); plan primaries and free fallback candidates now follow AGENT_ROUTING.md 2026-12-25 (architect primary is deepseek-v4.1-flash-free#max; free fallbacks use the documented free-first chain).",
   "rubric": [
     "correctness",
     "verification_discipline",
@@ -26,10 +26,10 @@
           "notes": "free fallback while workspace free quota permits"
         },
         {
-          "label": "free-savant-max",
-          "model": "opencode/subq-savant-1.4-free#max",
+          "label": "free-muse-max",
+          "model": "opencode/muse-ember-1.1-free#max",
           "price": { "input": 0, "output": 0, "cacheRead": 0 },
-          "notes": "known-working free fallback (E-014/E-015)"
+          "notes": "free fallback while workspace free quota permits (AGENT_ROUTING 2026-12-25)"
         },
         {
           "label": "free-lightning",
@@ -55,10 +55,16 @@
       "primaryKind": "free",
       "candidates": [
         {
-          "label": "primary-savant-free",
-          "model": "opencode/subq-savant-1.4-free#max",
+          "label": "primary-flash-free",
+          "model": "opencode/deepseek-v4.1-flash-free#max",
           "price": { "input": 0, "output": 0, "cacheRead": 0 },
-          "notes": "free primary"
+          "notes": "free primary (promoted 2026-12-25 after subq-savant-1.4-free removal; tiny read-only probe PASS)"
+        },
+        {
+          "label": "free-muse-max",
+          "model": "opencode/muse-ember-1.1-free#max",
+          "price": { "input": 0, "output": 0, "cacheRead": 0 },
+          "notes": "free fallback while workspace free quota permits (AGENT_ROUTING 2026-12-25)"
         },
         {
           "label": "free-lightning",
@@ -96,10 +102,10 @@
           "notes": "free primary"
         },
         {
-          "label": "free-savant-max",
-          "model": "opencode/subq-savant-1.4-free#max",
+          "label": "free-muse-max",
+          "model": "opencode/muse-ember-1.1-free#max",
           "price": { "input": 0, "output": 0, "cacheRead": 0 },
-          "notes": "known-working free fallback (E-014/E-015)"
+          "notes": "free fallback while workspace free quota permits (AGENT_ROUTING 2026-12-25)"
         },
         {
           "label": "free-lightning",
@@ -137,10 +143,10 @@
           "notes": "free primary"
         },
         {
-          "label": "free-savant-max",
-          "model": "opencode/subq-savant-1.4-free#max",
+          "label": "free-flash-high",
+          "model": "opencode/deepseek-v4.1-flash-free#high",
           "price": { "input": 0, "output": 0, "cacheRead": 0 },
-          "notes": "known-working free fallback (E-014/E-015)"
+          "notes": "free fallback while workspace free quota permits (AGENT_ROUTING 2026-12-25)"
         },
         {
           "label": "free-lightning",
@@ -178,10 +184,10 @@
           "notes": "free primary"
         },
         {
-          "label": "free-savant-max",
-          "model": "opencode/subq-savant-1.4-free#max",
+          "label": "free-flash-max",
+          "model": "opencode/deepseek-v4.1-flash-free#max",
           "price": { "input": 0, "output": 0, "cacheRead": 0 },
-          "notes": "known-working free fallback (E-014/E-015)"
+          "notes": "free fallback while workspace free quota permits; read-only role unchanged (AGENT_ROUTING 2026-12-25)"
         },
         {
           "label": "free-lightning",
@@ -219,10 +225,10 @@
           "notes": "free primary"
         },
         {
-          "label": "free-savant-max",
-          "model": "opencode/subq-savant-1.4-free#max",
+          "label": "free-flint",
+          "model": "opencode/flint-v1.1-free",
           "price": { "input": 0, "output": 0, "cacheRead": 0 },
-          "notes": "known-working free fallback (E-014/E-015)"
+          "notes": "free fallback while workspace free quota permits (AGENT_ROUTING 2026-12-25)"
         },
         {
           "label": "go-flash-high",
@@ -254,10 +260,10 @@
           "notes": "free primary"
         },
         {
-          "label": "free-savant-max",
-          "model": "opencode/subq-savant-1.4-free#max",
+          "label": "free-flint",
+          "model": "opencode/flint-v1.1-free",
           "price": { "input": 0, "output": 0, "cacheRead": 0 },
-          "notes": "known-working free fallback (E-014/E-015)"
+          "notes": "free fallback while workspace free quota permits (AGENT_ROUTING 2026-12-25)"
         },
         {
           "label": "free-lightning",
