@@ -1331,3 +1331,26 @@ exercise a distinct free fallback model (ZTVM-009).
 - **UNRUN / notes**: non-llama32 chat e2e (no weights), landing in-place chat
   and landing-kev not individually driven (same `bootChatEngine` path),
   prompt scale beyond 198 tokens, hybrid/MLA chat autoBranch no-op by design.
+
+## 2026-12-25 — Session 1, phase 46: PAGING_PLAN §3.14 autoBranch int8 pressure, KV byte diff, OPFS wrapper
+
+- **Owner**: continue autonomous loop; close the remaining §3.12 autoBranch
+  UNRUN items.
+- **Change** (verification only, no production code):
+  `model-smoke.html` `__autoBranchPressureCheck` supports `opts.int8KV` and
+  compares every full logical page per attention layer against the fresh
+  control (int8 also scale pages); new `__autoBranchOpfsPoolCheck` drives
+  `kv-pool.ts` poolSave/poolTryRestore on autoBranch attached state for f16 and
+  int8; `scripts/auto-branch-stress-test.mjs` now 37 checks (Part 1 f16+int8
+  with bytes, Part 2 ascending/descending raw export/import, Part 3 OPFS
+  f16+int8).
+- **Verification**: stress gate 37 checks PASS, 0 GPU errors. Pressure bytes:
+  6/6 full pages × 16 layers, pageDiff 0, scaleDiff 0 for f16 and int8. OPFS
+  f16/int8 save 103/103, restore 103 (7 mapped / 7 referenced / 57 free),
+  continuation reuses 103 with tokens = control and mapped 8 / 8 referenced /
+  56 free; tampered fingerprint refused. Mutation M18 (exportKV refuses
+  attached) → 14 FAILs (8 raw + 3 OPFS f16 + 3 OPFS int8); restored
+  byte-identical and reran green. `npm run typecheck` exit 0. Commit `d0847a6`.
+- **UNRUN / notes**: hybrid/GDN/MoE/MLA no-op paths (inspection only),
+  prompt/context scale beyond the 120-token pressure prompts, tail-page bytes
+  (full pages only), OPFS wrapper under quota/cross-tab pressure.

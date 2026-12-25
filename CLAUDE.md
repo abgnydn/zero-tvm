@@ -702,7 +702,10 @@ both `agent-host` and `chat-flow`, whose `bootChatEngine` passes `autoBranch`
 to `buildDecodeEngine` and clears the throwaway warmup record with
 `engine.resetKVTracking()`; `tests/e2e/llama32.test.ts` drives the real chat
 page (default captures `auto:1` on Regenerate with the greedy reply unchanged;
-`?branch=0` logs no auto-branch).
+`?branch=0` logs no auto-branch). §3.14 extends the stress gate to int8 KV
+under pressure, full-page KV byte diffs against the fresh control (page + scale
+diff 0), and the OPFS `poolSave`/`poolTryRestore` wrapper on attached
+auto-branch state (f16 + int8), 37 checks.
 
 ```bash
 node scripts/paging-test.mjs llama32     # writers honour the table; --expect-fail for pre-§2.2 behaviour
@@ -712,7 +715,7 @@ node scripts/capacity-test.mjs llama32   # §3.7 engine eviction under small-poo
 node scripts/share-entry-test.mjs llama32 # §3.8 capture while attached → shared-prefix child entry
 node scripts/chain-pressure-test.mjs llama32 # §3.10 shared-prefix chain + unregister under capacity pressure
 node scripts/auto-branch-test.mjs llama32 # §3.11 automatic branch retention + resident switching (4 arms)
-node scripts/auto-branch-stress-test.mjs llama32 # §3.12 pressure + export/import on auto-branched state
+node scripts/auto-branch-stress-test.mjs llama32 # §3.12/§3.14 pressure f16+int8 + KV byte diff + export/import + OPFS wrapper
 node scripts/paging-measure.mjs --full   # the four transfer rates
 node scripts/prefix-stability-test.mjs --list
 ```

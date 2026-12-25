@@ -1175,9 +1175,10 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
 - **Review**: independent reviewer `opencode-go/hy4-flash#high` (free primary
   quota error, Go fallback) approve with nits; all addressed.
 - **Remaining uncertainty / UNRUN**: hybrid/GDN/MoE/MLA no-op paths
-  (inspection only), byte-level KV diff vs control, prompts beyond ~120t,
-  chat-page wiring (closed in ZTVM-036), OPFS poolSave/poolTryRestore
-  fingerprint end-to-end, autoBranch under pressure with int8 KV.
+  (inspection only), byte-level KV diff vs control (closed in ZTVM-037),
+  prompts beyond ~120t, chat-page wiring (closed in ZTVM-036), OPFS
+  poolSave/poolTryRestore fingerprint end-to-end (closed in ZTVM-037),
+  autoBranch under pressure with int8 KV (closed in ZTVM-037).
 
 ## ZTVM-036 — PAGING_PLAN Phase 3.13: chat/landing autoBranch wiring + warmup isolation
 
@@ -1218,3 +1219,37 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
   locally), landing in-place chat and landing-kev not individually driven
   (same `bootChatEngine` path), prompt scale beyond the 198-token e2e prompt,
   hybrid/MLA chat autoBranch is a no-op by design.
+
+## ZTVM-037 — PAGING_PLAN Phase 3.14: autoBranch int8 pressure, KV byte diff, OPFS pool wrapper
+
+- **Priority**: P1 (closes the remaining §3.12 autoBranch UNRUN items before
+  relying on autoBranch + the persistent pool together in agent-host).
+- **Affected modules**: `model-smoke.html` (`__autoBranchPressureCheck` int8KV
+  + byte diff, new `__autoBranchOpfsPoolCheck`),
+  `scripts/auto-branch-stress-test.mjs`, docs. Verification only — no
+  production code changed.
+- **Dependencies**: ZTVM-034/035/036; llama32 weights + Chrome.
+- **Expected benefit**: int8 KV autoBranch survives pool exhaustion with the
+  same registry/eviction behavior and byte-identical full pages; the real
+  agent-host path (`poolSave`/`poolTryRestore` through `kv-pool.ts` with
+  autoBranch on, saving while attached) is covered on f16 and int8 KV.
+- **Acceptance criteria / status**: `done` (2026-12-25; E-038; commit
+  `d0847a6`). `__autoBranchPressureCheck` builds both modes with
+  allocKVPagesInt8 + variants.int8KV; after E compares 6 full logical pages ×
+  16 layers page bytes (and scales on int8) against control.
+  `__autoBranchOpfsPoolCheck` runs `poolSave` while attached to auto:1 and
+  `poolTryRestore` into a fresh autoBranch engine, continuation vs control,
+  tampered fingerprint refused, f16 + int8.
+- **Verification commands**: `npm run typecheck`,
+  `node --experimental-strip-types scripts/auto-branch-stress-test.mjs llama32`.
+- **Measured (llama32)**: stress gate **37 checks PASS, 0 GPU errors**;
+  pressure f16 + int8 both pageDiff 0 / scaleDiff 0 (6/6 pages × 16 layers);
+  OPFS f16 + int8 save 103/103, restore 103 (7 mapped / 7 referenced / 57
+  free), continuation reuses 103 with tokens = control and mapped 8 / 8
+  referenced / 56 free; tampered fingerprint refused.
+- **Mutations**: M18 `exportKV` refuses attached (`attachedFloor > 0`) → 14
+  FAILs (8 raw export/import + 3 OPFS f16 + 3 OPFS int8); restored green.
+- **Remaining uncertainty / UNRUN**: hybrid/GDN/MoE/MLA no-op paths
+  (inspection only), prompt/context scale beyond the 120-token pressure
+  prompts, tail-page byte comparison (full pages only), OPFS wrapper under
+  storage-quota/cross-tab pressure.

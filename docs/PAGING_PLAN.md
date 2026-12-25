@@ -953,11 +953,12 @@ only — no production code changed.
 > (57 checks); auto-branch-stress-test PASS (18 checks); decoy-test PASS;
 > capacity-test PASS (13 checks); share-entry-test PASS (16 checks).
 > *UNRUN:* hybrid/GDN/MoE/MLA autoBranch no-op paths (code inspection only),
-> byte-level KV diff vs control (token identity only; 4 generated tokens),
-> prompts beyond ~120 tokens / context scale, chat-page wiring (closed by
-> §3.13 below), OPFS `poolSave`/`poolTryRestore` fingerprint path end-to-end
-> (the underlying exportKV/importKV seam is gated), autoBranch under pressure
-> with int8 KV.
+> byte-level KV diff vs control (token identity only; 4 generated tokens)
+> (closed by §3.14 below), prompts beyond ~120 tokens / context scale,
+> chat-page wiring (closed by §3.13 below), OPFS `poolSave`/`poolTryRestore`
+> fingerprint path end-to-end (the underlying exportKV/importKV seam is gated)
+> (closed by §3.14 below), autoBranch under pressure with int8 KV (closed by
+> §3.14 below).
 
 **3.13 — chat/landing autoBranch wiring + warmup isolation.**
 Closes the §3.11/§3.12 UNRUN item "chat-page wiring (agent-host only)": only
@@ -993,6 +994,46 @@ would capture it as `auto:1`.
 > chat and landing-kev driven separately (same `bootChatEngine` path), prompt
 > scale beyond the 198-token e2e prompt, hybrid/MLA chat autoBranch is a no-op
 > by design.
+
+**3.14 — autoBranch verification closure: int8 KV under pressure, KV byte diff, OPFS pool wrapper.**
+Closes the remaining §3.12 UNRUN items: int8 KV with autoBranch under pool
+exhaustion, byte-level comparison of reused pages against the fresh-prefill
+control (token identity was the only bar), and `poolSave`/`poolTryRestore`
+through the OPFS fingerprint wrapper on an ATTACHED auto-branched state (the
+real agent-host configuration). Verification only — no production code changed.
+
+> **RESULT, 2026-12-25 — landed (E-038; ZTVM-037).** `model-smoke.html`:
+> `__autoBranchPressureCheck` accepts `opts.int8KV` (allocKVPagesInt8 +
+> variants.int8KV, no splitK) and after E reads back every FULL logical page
+> per attention layer (6 pages × 16 layers at 103 absorbed tokens) and diffs
+> page bytes against the control engine (plus scale-page bytes on int8); new
+> `__autoBranchOpfsPoolCheck` drives `kv-pool.ts` poolSave/poolTryRestore on an
+> autoBranch engine on f16 and int8: B captures auto:1 and attaches 64t,
+> `poolSave` runs while attached, a fresh autoBranch engine restores, a
+> 112-token continuation reuses 103 and matches the from-zero control, and a
+> chunked-fingerprint restore is refused. `scripts/auto-branch-stress-test.mjs`
+> now runs Part 1 twice (f16 + int8), Part 2 twice (ascending/descending raw
+> columns) and Part 3 twice (f16 + int8 OPFS) = **37 checks, 0 GPU errors**.
+> *Measured (llama32):* pressure f16 and int8 both match §3.12 counts
+> (registry `[auto:1:6pg/96t, auto:3:7pg/112t, auto:4:7pg/103t,
+> auto:5:7pg/103t]`, 16 referenced / 0 free / 0 pending, tokens = controls);
+> **bytes: 6/6 full pages × 16 layers, pageDiff 0, scaleDiff 0** in both modes.
+> OPFS f16 and int8 both: B 7 mapped / 10 referenced / 54 free; poolSave 103/103
+> tokens; fresh engine poolTryRestore 103 → 7 mapped / 7 referenced / 57 free;
+> continuation 112t reuses 103, tokens = control, autoBranch null, mapped 8 / 8
+> referenced / 56 free; tampered fingerprint refused ("no entry for this
+> fingerprint").
+> *Mutation (restored green):* M18 `if (attachedFloor > 0) return null` in
+> `exportKV` → stress gate fails **14 checks** (8 raw export/import + 3 OPFS
+> f16 + 3 OPFS int8); restored byte-identical and reran green.
+> *Verification:* `npm run typecheck` exit 0 (no `src/` change);
+> auto-branch-stress-test **37 checks PASS, 0 GPU errors**. Unit 1656/1656 and
+> build 0 from §3.13 remain valid because only `model-smoke.html` and the gate
+> script changed.
+> *UNRUN:* hybrid/GDN/MoE/MLA no-op paths (inspection only), prompt/context
+> scale beyond the 120-token pressure prompts, tail-page byte comparison (full
+> pages only; the tail page can hold stale bytes past the absorbed span), OPFS
+> wrapper under storage-quota/cross-tab pressure.
 
 ---
 

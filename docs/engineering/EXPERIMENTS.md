@@ -1650,6 +1650,54 @@ Red→green evidence for the audit-driven fixes:
   auto-branch engine, byte-level KV diff vs control, prompts beyond ~120t,
   chat-page wiring.
 
+## E-038 — PAGING_PLAN §3.14: autoBranch int8 pressure, KV byte diff, OPFS pool wrapper (2026-12-25)
+
+- **Scope**: close the remaining §3.12 UNRUN items — autoBranch under capacity
+  pressure with int8 KV, byte-level KV comparison against the fresh control
+  (token identity was the only bar), and `poolSave`/`poolTryRestore` through
+  the OPFS fingerprint wrapper (`kv-pool.ts`) on an attached auto-branched
+  state (the real agent-host config). Verification only; no production code
+  changed.
+- **Change**:
+  - `model-smoke.html` `__autoBranchPressureCheck`: `opts.int8KV` builds both
+    engines with `allocKVPagesInt8` + `variants.int8KV` (no splitK) and int8
+    cleanup; after E reads back every FULL logical page per attention layer
+    (6 pages × 16 layers at 103 absorbed tokens) via `copyBufferToBuffer` +
+    `mapAsync` and diffs page bytes against the control (int8 also compares
+    the `kvScalesPerPage` scale pages).
+  - New `model-smoke.html` `__autoBranchOpfsPoolCheck`: drives `kv-pool.ts`
+    `poolSave`/`poolTryRestore`/`poolClear` with autoBranch true on f16 and
+    int8 KV: A → B captures auto:1 and attaches 64t, `poolSave` while
+    attached, fresh autoBranch engine restore of `snapshot ids + 9 extra`
+    (112t), continuation vs from-zero control, and a chunked-fingerprint
+    restore refusal.
+  - `scripts/auto-branch-stress-test.mjs`: Part 1 runs f16 + int8 pressure
+    (8 checks each, including bytes), Part 2 unchanged (ascending + descending
+    raw export/import, 5 each), new Part 3 runs OPFS f16 + int8 (5 checks
+    each), GPU-errors check = **37 checks**.
+- **Measured (llama32, local weights + Chrome, Intel UHD)**:
+  - Pressure f16 and int8 both match §3.12: registry `[auto:1:6pg/96t,
+    auto:3:7pg/112t, auto:4:7pg/103t, auto:5:7pg/103t]`, 16 referenced / 0
+    free / 0 pending, tokens = controls; bytes 6/6 pages × 16 layers,
+    pageDiff 0, scaleDiff 0 in both modes.
+  - OPFS f16 and int8 both: B 7 mapped / 10 referenced / 54 free; poolSave
+    while attached returns 103/103 tokens; fresh autoBranch engine restores
+    103 → 7 mapped / 7 referenced / 57 free; continuation reuses 103, tokens =
+    control, autoBranch null, mapped 8 / 8 referenced / 56 free; tampered
+    fingerprint refused ("no entry for this fingerprint").
+  - Gate: 37 checks PASS, 0 GPU errors.
+- **Mutation (restored green)**: M18 `if (attachedFloor > 0) return null` in
+  `exportKV` → 14 FAILs (8 raw export/import, 3 OPFS f16, 3 OPFS int8);
+  restored byte-identical to HEAD (`git diff --exit-code` on engine-core) and
+  reran green.
+- **Verified**: `npm run typecheck` exit 0 (no `src/` change);
+  auto-branch-stress-test 37 checks PASS. Unit 1656/1656 and build 0 remain
+  valid from §3.13 (only model-smoke + gate script changed).
+- **UNRUN**: hybrid/GDN/MoE/MLA no-op paths (inspection only), prompts beyond
+  the 120-token pressure prompts / context scale, tail-page byte comparison
+  (full pages only; tail page can hold stale bytes past the absorbed span),
+  OPFS wrapper under storage-quota/cross-tab pressure.
+
 ## E-037 — PAGING_PLAN §3.13: chat/landing autoBranch wiring + warmup isolation (2026-12-25)
 
 - **Scope**: close the §3.11/§3.12 UNRUN item "chat-page wiring (agent-host
