@@ -1138,8 +1138,8 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
 - **Remaining uncertainty / UNRUN**: autoBranch under capacity pressure, int8
   KV, hybrid/GDN/MoE/MLA no-op paths (inspection only), agent-host poolSave on
   attached sequences + poolTryRestore into auto-branch engine, byte-level KV
-  diff, prompts beyond ~120t, chat-page wiring; `agent-server-test.mjs` has a
-  pre-existing model-name mismatch when given a spec param.
+  diff, prompts beyond ~120t, chat-page wiring (closed in ZTVM-036);
+  `agent-server-test.mjs` model-name mismatch fixed in `0545b66` (19 PASS).
 
 ## ZTVM-035 — PAGING_PLAN Phase 3.12: autoBranch under capacity pressure, int8 KV and export/import
 
@@ -1176,5 +1176,45 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
   quota error, Go fallback) approve with nits; all addressed.
 - **Remaining uncertainty / UNRUN**: hybrid/GDN/MoE/MLA no-op paths
   (inspection only), byte-level KV diff vs control, prompts beyond ~120t,
-  chat-page wiring, OPFS poolSave/poolTryRestore fingerprint end-to-end,
-  autoBranch under pressure with int8 KV.
+  chat-page wiring (closed in ZTVM-036), OPFS poolSave/poolTryRestore
+  fingerprint end-to-end, autoBranch under pressure with int8 KV.
+
+## ZTVM-036 — PAGING_PLAN Phase 3.13: chat/landing autoBranch wiring + warmup isolation
+
+- **Priority**: P1 (closes the §3.11/§3.12 UNRUN item "chat-page wiring
+  (agent-host only)": only agent-host passed `autoBranch`).
+- **Affected modules**: `src/zero-tvm/auto-branch.ts`,
+  `src/zero-tvm/chat-flow.ts`, `src/zero-tvm/agent-host.ts`,
+  `src/zero-tvm/engine-core.ts` (option comment),
+  `tests/unit/auto-branch.test.ts`, `tests/e2e/llama32.test.ts`, docs.
+- **Dependencies**: ZTVM-034/035; local llama32 weights + Chrome for the e2e.
+- **Expected benefit**: `zero-tvm.html`, the entrance's in-place chat and
+  `landing-kev` (all boot via `bootChatEngine`) retain a discarded reply branch
+  on Regenerate and re-attach it by reference; the throwaway warmup no longer
+  seeds a bogus `auto:1` branch.
+- **Acceptance criteria**: shared flag helper used by chat-flow + agent-host;
+  `bootChatEngine` passes `autoBranch`; warmup clears its absorbed record;
+  unit test for `?branch=0`; real-chat e2e proves default capture and opt-out.
+- **Verification commands**: `npm run typecheck`, `npm run test:unit`,
+  `npm run build`, `vitest run tests/e2e/llama32.test.ts` (with
+  `PUPPETEER_EXECUTABLE_PATH` + local weights),
+  `node --experimental-strip-types scripts/auto-branch-test.mjs llama32`,
+  `node --experimental-strip-types scripts/auto-branch-stress-test.mjs llama32`,
+  `node --experimental-strip-types scripts/agent-server-test.mjs llama32`.
+- **Status**: `done` (2026-12-25; E-037; commit `6cf9fe9`).
+  `autoBranchFlagFromSearch(search)` in `auto-branch.ts` defaults on and opts
+  out on `?branch=0`; `chat-flow.ts` passes it to `buildDecodeEngine` and calls
+  `engine.resetKVTracking()` after warmup; `agent-host.ts` uses the helper.
+  Unit flag test red before helper (`TypeError`), then 14/14. E2E red on old
+  chat-flow: Regenerate logged only `[engine] prefill: 198 tokens, reused
+  prefix 197` with no auto-branch; fixed e2e: default Regenerate logs
+  `[engine] auto-branch (retain-discarded)` capturing `auto:1`, first turn
+  logs none, `?branch=0` logs none, greedy reply identical in both tests.
+- **Measured (llama32)**: typecheck 0; unit 1656/1656 (71 files); build 0;
+  `tests/e2e/llama32.test.ts` 3/3 PASS (159.91 s); auto-branch-test 57 checks
+  PASS (0 GPU errors); auto-branch-stress-test 18 checks PASS (0 GPU errors);
+  agent-server-test 19 PASS (after `0545b66`).
+- **Remaining uncertainty / UNRUN**: non-llama32 chat e2e (no real weights
+  locally), landing in-place chat and landing-kev not individually driven
+  (same `bootChatEngine` path), prompt scale beyond the 198-token e2e prompt,
+  hybrid/MLA chat autoBranch is a no-op by design.

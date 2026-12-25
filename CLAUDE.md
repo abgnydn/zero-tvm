@@ -681,8 +681,9 @@ child unregister leaves an attached sequence valid (refs 1 unpooled) through
 a page-11 continuation whose logits equal the from-zero control (max|Δ| 0),
 and unregistering the last entry returns all 16 columns. §3.11 adds automatic
 branch retention and resident switching behind the opt-in
-`DecodeEngineOptions.autoBranch` (enabled in `agent-host`, `?branch=0` opts
-out; active only on whole-model pure-attention engines with `prefixReuse` and
+`DecodeEngineOptions.autoBranch` (enabled in `agent-host` and in the shared
+chat surfaces through `chat-flow.ts`'s `bootChatEngine`, `?branch=0` opts out;
+active only on whole-model pure-attention engines with `prefixReuse` and
 a page table): `generatePipelined` captures the current absorbed prefix when a
 divergence would overwrite ≥ one page or escape an attached floor, registers
 an `auto:<n>` entry (auto entries capped at 4, LRU-evicted), or detaches when
@@ -695,7 +696,13 @@ attach, attached-floor escape and stale auto-id pruning, and
 arm (headroom trims the currently attached entry's private tail, cap eviction
 frees the LRU branch's columns, tokens equal controls) plus exportKV while
 attached / importKV into a fresh auto-branch engine in ascending and
-descending column orders. Automatic attach in the chat page is not wired yet.
+descending column orders. §3.13 wires the chat surfaces: the shared
+`autoBranchFlagFromSearch` in `auto-branch.ts` (`?branch=0` opts out) feeds
+both `agent-host` and `chat-flow`, whose `bootChatEngine` passes `autoBranch`
+to `buildDecodeEngine` and clears the throwaway warmup record with
+`engine.resetKVTracking()`; `tests/e2e/llama32.test.ts` drives the real chat
+page (default captures `auto:1` on Regenerate with the greedy reply unchanged;
+`?branch=0` logs no auto-branch).
 
 ```bash
 node scripts/paging-test.mjs llama32     # writers honour the table; --expect-fail for pre-§2.2 behaviour

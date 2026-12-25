@@ -896,7 +896,7 @@ destroyed the discarded branch.
 > *UNRUN:* closed for pressure/int8/pool by §3.12 below; still open:
 > hybrid/GDN/MoE/MLA no-op paths verified by code inspection only, byte-level
 > KV diff vs control (token identity only), scale beyond ~120-token prompts,
-> chat page wiring (agent-host only).
+> chat page wiring (closed by §3.13 below).
 
 **3.12 — autoBranch under capacity pressure, int8 KV, and export/import (verification closure).**
 Closes the §3.11 UNRUN items: autoBranch under real pool exhaustion, int8 KV
@@ -954,9 +954,45 @@ only — no production code changed.
 > capacity-test PASS (13 checks); share-entry-test PASS (16 checks).
 > *UNRUN:* hybrid/GDN/MoE/MLA autoBranch no-op paths (code inspection only),
 > byte-level KV diff vs control (token identity only; 4 generated tokens),
-> prompts beyond ~120 tokens / context scale, chat-page wiring, OPFS
-> `poolSave`/`poolTryRestore` fingerprint path end-to-end (the underlying
-> exportKV/importKV seam is gated), autoBranch under pressure with int8 KV.
+> prompts beyond ~120 tokens / context scale, chat-page wiring (closed by
+> §3.13 below), OPFS `poolSave`/`poolTryRestore` fingerprint path end-to-end
+> (the underlying exportKV/importKV seam is gated), autoBranch under pressure
+> with int8 KV.
+
+**3.13 — chat/landing autoBranch wiring + warmup isolation.**
+Closes the §3.11/§3.12 UNRUN item "chat-page wiring (agent-host only)": only
+agent-host passed `autoBranch`, so `zero-tvm.html`, the entrance's in-place
+chat and `landing-kev` (all boot through `bootChatEngine` in `chat-flow.ts`)
+still overwrote discarded branches in place. Chat-flow's throwaway "Hi." warmup
+also left its absorbed record live; with autoBranch on, the first real turn
+would capture it as `auto:1`.
+
+> **RESULT, 2026-12-25 — landed (E-037; ZTVM-036).** Shared policy
+> `autoBranchFlagFromSearch(search)` in `src/zero-tvm/auto-branch.ts` (on by
+> default, `?branch=0` opts out) is now used by both `chat-flow.ts` and
+> `agent-host.ts`. `bootChatEngine` passes `autoBranch` to `buildDecodeEngine`
+> (the engine ignores it on hybrid/MLA/stage builds), and its warmup calls
+> `engine.resetKVTracking()` after the throwaway generation so the first real
+> turn neither reuses nor retains it. Unit test covers the flag truth table;
+> `tests/e2e/llama32.test.ts` adds two real-chat tests (persisted history reset
+> via `/new` first): with autoBranch default on, sending "Count from 1 to 30,
+> one number per line." then Regenerate logs `[engine] auto-branch
+> (retain-discarded)` and captures `auto:1`, keeps the greedy reply identical,
+> and logs no auto-branch on the first turn (warmup record cleared); `?branch=0`
+> produces no auto-branch log and still reproduces the reply.
+> *Red proofs (restored green):* the unit flag test failed before the helper
+> existed (`autoBranchFlagFromSearch is not a function`); removing the
+> chat-flow `autoBranch` option made the e2e fail with only `[engine] prefill:
+> 198 tokens, reused prefix 197` after regenerate — no auto-branch log.
+> *Verification:* typecheck 0; unit **1656/1656** (71 files); build 0;
+> `tests/e2e/llama32.test.ts` **3/3 PASS** (159.91 s; local llama32 weights +
+> Chrome); auto-branch-test 57 checks PASS (0 GPU errors); auto-branch-stress
+> 18 checks PASS (0 GPU errors); agent-server-test 19 PASS (after `0545b66`
+> fixed its hosted-id mismatch).
+> *UNRUN:* non-llama32 chat models (no real weights locally), landing in-place
+> chat and landing-kev driven separately (same `bootChatEngine` path), prompt
+> scale beyond the 198-token e2e prompt, hybrid/MLA chat autoBranch is a no-op
+> by design.
 
 ---
 

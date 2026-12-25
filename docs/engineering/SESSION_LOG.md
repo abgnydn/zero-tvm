@@ -1289,3 +1289,45 @@ exercise a distinct free fallback model (ZTVM-009).
   PASS and `npm run typecheck` exit 0. Commit `cc857d9`.
 - **UNRUN / notes**: no live calibration round rerun (plan fixture hygiene
   only); full unit suite rerun queued with the next slice.
+
+## 2026-12-25 — Session 1, phase 44: agent-server-test sends the hosted model id
+
+- **Owner**: continue autonomous loop; clear the pre-existing agent-server
+  e2e failure recorded in phase 41/42 (`agent-server-test.mjs llama32`).
+- **Change**: `scripts/agent-server-test.mjs` reads `health.hosting` after the
+  tab connects and uses that id as the request `model` for completion,
+  streaming, multipart, tool, second-turn, error and overflow checks; the CLI
+  arg remains the spec param for `agent-host.html` and the mismatch probe.
+- **Verification**: red baseline (pre-fix) `node --experimental-strip-types
+  scripts/agent-server-test.mjs llama32` -> exit 1, 10 FAIL (all completions
+  400 on `"llama32"` vs hosted `"llama-3-2-1b-instruct-4bit"`; overflow check
+  passed only because the same 400 arrived first). Post-fix same command ->
+  exit 0, 19 PASS / 0 FAIL / 0 SKIP: non-streaming "Paris" 47 in / 1 out 2.2s,
+  stream 26 frames with role/finish_reason, get_weather tool call + round trip,
+  overflow HTTP 400 "prompt is 200035 tokens, context is 32768". Typecheck 0.
+  Commit `0545b66`.
+- **UNRUN / notes**: llama32 local weights only; no server/engine code changed.
+
+## 2026-12-25 — Session 1, phase 45: PAGING_PLAN §3.13 chat/landing autoBranch wiring
+
+- **Owner**: continue autonomous loop; close §3.11/§3.12 UNRUN "chat-page wiring
+  (agent-host only)".
+- **Change**: new `autoBranchFlagFromSearch(search)` in
+  `src/zero-tvm/auto-branch.ts` (default on, `?branch=0` opts out) used by
+  `chat-flow.ts` and `agent-host.ts`; `bootChatEngine` passes `autoBranch` to
+  `buildDecodeEngine`; its warmup calls `engine.resetKVTracking()` after the
+  throwaway generation so first-turn does not reuse/capture "Hi."; engine-core
+  option comment updated; unit flag truth table; two real-chat e2e tests in
+  `tests/e2e/llama32.test.ts` (reset persisted history via `/new`).
+- **Verification**: unit flag test red before helper (`TypeError`), then 14/14;
+  e2e red with chat-flow option removed (only `[engine] prefill: 198 tokens,
+  reused prefix 197` after Regenerate, no auto-branch; 57.05s), green after:
+  default Regenerate logs `[engine] auto-branch (retain-discarded)` and captures
+  `auto:1`, first turn logs none, `?branch=0` logs none, greedy reply equal in
+  both; full `tests/e2e/llama32.test.ts` 3/3 PASS (159.91s); typecheck 0;
+  unit 1656/1656 (71 files); build 0; auto-branch-test 57 checks PASS,
+  auto-branch-stress-test 18 checks PASS, agent-server-test 19 PASS (all 0
+  failures). Commit `6cf9fe9`.
+- **UNRUN / notes**: non-llama32 chat e2e (no weights), landing in-place chat
+  and landing-kev not individually driven (same `bootChatEngine` path),
+  prompt scale beyond 198 tokens, hybrid/MLA chat autoBranch no-op by design.

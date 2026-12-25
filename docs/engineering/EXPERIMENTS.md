@@ -1650,6 +1650,49 @@ Red→green evidence for the audit-driven fixes:
   auto-branch engine, byte-level KV diff vs control, prompts beyond ~120t,
   chat-page wiring.
 
+## E-037 — PAGING_PLAN §3.13: chat/landing autoBranch wiring + warmup isolation (2026-12-25)
+
+- **Scope**: close the §3.11/§3.12 UNRUN item "chat-page wiring (agent-host
+  only)". Only `agent-host` passed `autoBranch`, so `zero-tvm.html` and the
+  landing's in-place chat (shared `bootChatEngine` in `chat-flow.ts`, also used
+  by `landing-kev`) still rewrote discarded branches in place. Chat-flow's
+  throwaway "Hi." warmup also kept its absorbed record live.
+- **Change**:
+  - `src/zero-tvm/auto-branch.ts`: shared `autoBranchFlagFromSearch(search)`
+    (`?branch=0` opts out; on by default), used by both `chat-flow.ts` and
+    `agent-host.ts`.
+  - `src/zero-tvm/chat-flow.ts`: `buildDecodeEngine(..., { autoBranch:
+    autoBranchFlagFromSearch(search) })`; warmup calls
+    `engine.resetKVTracking()` after its throwaway `generatePipelined` so the
+    first real turn neither reuses nor captures the "Hi." prompt.
+  - `src/zero-tvm/agent-host.ts`: use the shared flag helper (behavior
+    unchanged).
+  - `tests/unit/auto-branch.test.ts`: `autoBranchFlagFromSearch` truth table
+    (empty/model-only/?branch=1 true; ?branch=0 false).
+  - `tests/e2e/llama32.test.ts`: two new real-chat tests after `/new` resets
+    persisted history. Default: send "Count from 1 to 30, one number per
+    line.", wait for Regenerate, clear logs, Regenerate; asserts the
+    `[engine] auto-branch (retain-discarded)` log captures `auto:1`, the greedy
+    reply text is identical, and no auto-branch logged on the first turn.
+    Opt-out (`?branch=0`): same flow, asserts no auto-branch log at all and
+    identical reply.
+- **Red proofs (restored green)**:
+  - Unit: before the helper existed, the new test failed with `TypeError:
+    autoBranchFlagFromSearch is not a function`; after implementing, 14/14
+    pass.
+  - E2E: removing the `autoBranch` option from `chat-flow.ts` made the
+    regenerate test fail cleanly at 57.05 s: after regenerate the engine logged
+    only `[engine] prefill: 198 tokens, reused prefix 197` — no auto-branch log.
+- **Verified (llama32 local weights, Chrome + Intel UHD)**: typecheck 0; unit
+  1656/1656 (71 files); build 0; `tests/e2e/llama32.test.ts` 3/3 PASS
+  (159.91 s); auto-branch-test 57 checks PASS (0 GPU errors);
+  auto-branch-stress-test 18 checks PASS (0 GPU errors); agent-server-test 19
+  PASS (hosted-id fix `0545b66`).
+- **UNRUN**: non-llama32 chat models (no real weights locally), landing
+  in-place chat and landing-kev not separately e2e-driven (same `bootChatEngine`
+  path), prompt scale beyond the 198-token e2e prompt, hybrid/MLA chat
+  autoBranch is a no-op by design.
+
 ## E-036 — PAGING_PLAN §3.12: autoBranch under capacity pressure, int8 KV and export/import (2026-12-25)
 
 - **Scope**: close the three §3.11 UNRUN cases — autoBranch under real pool
