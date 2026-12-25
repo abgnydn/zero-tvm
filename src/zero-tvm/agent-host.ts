@@ -174,7 +174,15 @@ async function main(): Promise<void> {
         hasSubgroupsFeature: (device.features as ReadonlySet<string>).has('subgroups'),
         sgSizeOk,
       })
-      return await buildDecodeEngine(device, weights, allocKVFor(device, sp, flags), { spec: sp, variants: flags })
+      // PAGING_PLAN §3.11: automatic branch retention/switching — a retried
+      // or redirected agent turn keeps the overwritten prefix resident, and
+      // revisiting it attaches pages by reference instead of re-prefilling.
+      // Pure-attention engines only (the engine ignores it on hybrids/MLA/
+      // stages). ?branch=0 opts out; gate: scripts/auto-branch-test.mjs.
+      const autoBranch = new URL(location.href).searchParams.get('branch') !== '0'
+      return await buildDecodeEngine(device, weights, allocKVFor(device, sp, flags), {
+        spec: sp, variants: flags, autoBranch,
+      })
     },
   })
   if (!boot.ok) {

@@ -931,6 +931,175 @@ try{
     }
   }
 
+  // PAGING_PLAN §3.11 — automatic branch retention + resident switching
+  // (drives scripts/auto-branch-test.mjs). Small pool
+  // (specWithCtx(S, 1024) → 64 pages × 16 tokens); built twice, with
+  // chunkedPrefill off (`opts.chunked` false) and on (`opts.chunked` true):
+  //   A: prompt = P(64t) + suffixA(36t) = 100t, generate 4 → absorbed 103t /
+  //      7 pages; no registry yet (nothing to retain or attach).
+  //   B: prompt = P + suffixB (diverges at 64): auto-branch captures A as
+  //      auto:1, attaches 4 blocks/64t for B; tokens equal a fresh control;
+  //      registry auto:1 7pg/103t; A's 4 shared cols refs 2, private cols 1.
+  //   A2: prompt = A's 103 absorbed ids + 9 new = 112t: captures B as auto:2
+  //      (child sharing A's 4 prefix cols), attaches A 6 blocks/96t, tokens
+  //      equal control; 12 referenced / 52 free; sequence mapped 8 pages;
+  //      auto:2 shares 4 cols with auto:1 + 3 private.
+  //   C, D, E: three more divergent branches at 64; each captures the old
+  //      branch (auto:3/4/5) and attaches A 4 blocks; at auto:5 the 4-entry
+  //      cap evicts the LRU auto:2 (B); B's private columns leave the registry
+  //      and are either FREE or reallocated to the next sequence's private
+  //      pages (checked, not assumed free); tokens equal controls; registry
+  //      holds A/A2/C/D.
+  //   empty attach: detach() → engine empty; generating A2 again attaches
+  //      auto:3 6 blocks/96t with no capture (better-resident-prefix).
+  //   escape: prompt C now diverges at 64 below the 96-token attached floor
+  //      with the current state equal to auto:3's ids → no capture, detach +
+  //      attach auto:4 (C's own branch) 6 blocks/96t (escape-attached-floor),
+  //      tokens equal control, registry unchanged.
+  //   prune: external unregister of auto:5 (D) then an extension G (no branch)
+  //      and a divergent F: G is captured as auto:6 and the cap keeps four live
+  //      entries [auto:1, auto:3, auto:4, auto:6] — the stale auto:5 must not
+  //      force an extra live eviction.
+  window.__autoBranchCheck = async (prefixIds, suffixA, suffixB, suffixA2, suffixC, suffixD, suffixE, suffixF, suffixG, opts) => {
+    const o = opts || {}
+    const Ss = specWithCtx(S, o.ctx || 1024)
+    const V = { ...SCALAR_VARIANTS, subgroups: true, matmul: 'tiled', splitK: 8 }
+    const built = []
+    const build = async (autoBranch) => {
+      const kv = allocKVPages(dev, Ss)
+      const e = await buildDecodeEngine(dev, weights, kv, {
+        spec: Ss, variants: V, chunkedPrefill: o.chunked === true, autoBranch,
+      })
+      const b = { e, kv }
+      built.push(b)
+      return b
+    }
+    const poolSnap = (p) => ({
+      counts: { free: p.counts.free, cold: p.counts.cold, referenced: p.counts.referenced },
+      pending: p.pendingReleases,
+      mapped: p.mapped.map((m) => ({ page: m.page, column: m.column })),
+      refs: Array.from(p.refs),
+      pooled: Array.from(p.pooled),
+      state: Array.from(p.state),
+    })
+    const prefillSnap = (e) => {
+      const p = e.getLastPrefill()
+      if (!p) return null
+      return {
+        promptLen: p.promptLen, reused: p.reused, chunks: p.chunks,
+        lcp: p.lcp, absorbed: p.absorbed,
+        autoBranch: p.autoBranch ? { ...p.autoBranch } : null,
+      }
+    }
+    const registrySnap = (e) => e.readResidentRegistry()
+    try {
+      const arm = await build(true)
+      const ctrl = await build(false)
+      const e = arm.e
+      const ce = ctrl.e
+      const T = o.maxTokens || 4
+      const runArm = async (prompt) => {
+        const out = []
+        await e.generatePipelined(prompt, T, (id) => out.push(id), () => false)
+        return out
+      }
+      const runCtrl = async (prompt) => {
+        ce.resetKVTracking()
+        const out = []
+        await ce.generatePipelined(prompt, T, (id) => out.push(id), () => false)
+        return out
+      }
+
+      const prefix = [...prefixIds]
+      const promptA = [...prefix, ...suffixA]
+      const promptB = [...prefix, ...suffixB]
+      const promptC = [...prefix, ...suffixC]
+      const promptD = [...prefix, ...suffixD]
+      const promptE = [...prefix, ...suffixE]
+
+      const ctrlA = await runCtrl(promptA)
+      const genA = await runArm(promptA)
+      const afterA = { prefill: prefillSnap(e), pool: poolSnap(e.readPagePool()), registry: registrySnap(e) }
+
+      const ctrlB = await runCtrl(promptB)
+      const genB = await runArm(promptB)
+      const afterB = { prefill: prefillSnap(e), pool: poolSnap(e.readPagePool()), registry: registrySnap(e) }
+
+      // A's absorbed ids = promptA + first T-1 generated tokens.
+      const aIds = [...promptA, ...genA.slice(0, T - 1)]
+      const promptA2 = [...aIds, ...suffixA2]
+
+      const ctrlA2 = await runCtrl(promptA2)
+      const genA2 = await runArm(promptA2)
+      const afterA2 = { prefill: prefillSnap(e), pool: poolSnap(e.readPagePool()), registry: registrySnap(e) }
+
+      const ctrlC = await runCtrl(promptC)
+      const genC = await runArm(promptC)
+      const prefillC = prefillSnap(e)
+      const ctrlD = await runCtrl(promptD)
+      const genD = await runArm(promptD)
+      const prefillD = prefillSnap(e)
+      const ctrlE = await runCtrl(promptE)
+      const genE = await runArm(promptE)
+      const prefillE = prefillSnap(e)
+      const afterE = { pool: poolSnap(e.readPagePool()), registry: registrySnap(e) }
+
+      // Empty engine + populated registry: attach by reference, no capture.
+      await e.detach()
+      const afterEmptyDetach = { pool: poolSnap(e.readPagePool()), registry: registrySnap(e) }
+      const genA2b = await runArm(promptA2)
+      const afterEmptyAttach = {
+        prefill: prefillSnap(e), pool: poolSnap(e.readPagePool()), registry: registrySnap(e),
+      }
+
+      // Attached-floor escape with no capture: current state equals auto:3's
+      // ids, so the C prompt (diverging below the 96-token floor) detaches and
+      // re-attaches auto:4 (C's own branch) 6 blocks/96t instead of capturing
+      // a duplicate.
+      const genCb = await runArm(promptC)
+      const afterEscape = {
+        prefill: prefillSnap(e), pool: poolSnap(e.readPagePool()), registry: registrySnap(e),
+      }
+
+      // External unregister of an auto entry prunes its auto id: extend the
+      // attached C state by suffixG (pure extension, no branch), then follow
+      // with divergent F. G is captured as auto:6; the cap holds four live
+      // entries [auto:1, auto:3, auto:4, auto:6] with auto:5 (D) gone.
+      await e.unregisterResidentEntry('auto:5')
+      const afterUnregD = { pool: poolSnap(e.readPagePool()), registry: registrySnap(e) }
+      const cIds = [...promptC, ...genCb.slice(0, T - 1)]
+      const promptG = [...cIds, ...suffixG]
+      const ctrlG = await runCtrl(promptG)
+      const genG = await runArm(promptG)
+      const prefillG = prefillSnap(e)
+      const afterG = { pool: poolSnap(e.readPagePool()), registry: registrySnap(e) }
+      const promptF = [...prefix, ...suffixF]
+      const ctrlF = await runCtrl(promptF)
+      const genF = await runArm(promptF)
+      const prefillF = prefillSnap(e)
+      const afterF = { pool: poolSnap(e.readPagePool()), registry: registrySnap(e) }
+
+      return {
+        spec: { id: Ss.id, pageSize: Ss.pageSize, poolPages: Ss.poolPages, maxContext: Ss.maxContext },
+        promptLens: {
+          A: promptA.length, B: promptB.length, A2: promptA2.length,
+          C: promptC.length, D: promptD.length, E: promptE.length,
+          F: promptF.length, G: promptG.length,
+        },
+        genA, ctrlA, afterA, genB, ctrlB, afterB, genA2, ctrlA2, afterA2,
+        genC, ctrlC, prefillC, genD, ctrlD, prefillD, genE, ctrlE, prefillE, afterE,
+        afterEmptyDetach, genA2b, afterEmptyAttach, genCb, afterEscape,
+        afterUnregD, genG, ctrlG, prefillG, afterG, genF, ctrlF, prefillF, afterF,
+      }
+    } finally {
+      for (const { e: eng, kv } of built) {
+        eng.destroy()
+        if (Array.isArray(kv)) for (const b of kv) b.destroy()
+        else { for (const b of kv.pages) b.destroy(); for (const b of kv.scales) b.destroy() }
+      }
+    }
+  }
+
   // PAGING_PLAN §3.6 — THE DECOY (drives scripts/decoy-test.mjs). One engine,
   // shipped-shaped variants:
   //   1. prefill D (a 1000-token prefix), captureEntry + registerResidentEntry('D')

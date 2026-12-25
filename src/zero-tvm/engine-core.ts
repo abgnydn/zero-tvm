@@ -36,6 +36,11 @@ import {
   type ResidentPrefixMatch,
 } from './resident-prefix-index.js'
 import {
+  AUTO_BRANCH_MAX_ENTRIES,
+  pickAutoBranchVictim,
+  planAutoBranch,
+} from './auto-branch.js'
+import {
   browserTuneStore, deviceFingerprint, resolveTunedGemm, timeClosures, TUNE_MS,
 } from './gemm-tune.js'
 import { ExpertPool } from './expert-pool.js'
@@ -576,7 +581,7 @@ export interface DecodeEngine {
   /** TEST SEAM (§3.6) — registered resident entries' sizes and LRU ticks;
    *  null when no entry has been registered. */
   readResidentRegistry(): Array<{
-    id: string; tokens: number; pages: number; lastUsed: number; insertedAt: number
+    id: string; tokens: number; pages: number; lastUsed: number; insertedAt: number; columns: number[]
   }> | null
   /**
    * PAGING_PLAN §3.4 — release this sequence's page-column references and
@@ -688,7 +693,12 @@ export interface DecodeEngine {
     meanAbsDiff: number
   }>
   /** Stats from the most recent generatePipelined prefill (reuse + chunking). */
-  getLastPrefill(): { promptLen: number; reused: number; chunks: number } | null
+  getLastPrefill(): {
+    promptLen: number; reused: number; chunks: number
+    lcp: number; absorbed: number; gdnStatePos: number; hybrid: boolean; valid: boolean
+    /** Set when §3.11 auto-branch captured/switched on this prefill. */
+    autoBranch: { reason: string; captured: string | null; attached: string | null } | null
+  } | null
   /** What ended the last turn — the id, how many tokens preceded it, and
    *  whether it was a stop id or an out-of-vocab readback (an engine fault). */
   getLastStop(): { id: number; generated: number; stop: boolean; inVocab: boolean } | null
@@ -805,6 +815,20 @@ export interface DecodeEngineOptions {
    * from zero.
    */
   prefixReuse?: boolean
+  /**
+   * PAGING_PLAN §3.11 — automatic branch retention and resident switching in
+   * generatePipelined (default false; agent-host enables it, `?branch=0` opts
+   * out). Only active on whole-model pure-attention engines with `prefixReuse`
+   * on and a page table: hybrids, MLA and pipeline stages ignore it because
+   * resident entries refuse them. On a prompt that would overwrite at least a
+   * page of the absorbed prefix (or escape an attached floor), the engine
+   * captures the current prefix into the resident registry and re-attaches the
+   * longest proven page-aligned prefix from the index; revisiting an earlier
+   * branch attaches its pages by reference instead of re-prefilling. Auto
+   * entries are bounded (AUTO_BRANCH_MAX_ENTRIES) and evicted least-recently-
+   * used; caller-registered entries are never evicted by this policy.
+   */
+  autoBranch?: boolean
   /**
    * Chunked GDN prefill (hybrid specs; default true; ?chunk=0 disables).
    * Requires the subgroups pipelines (int4_matmul_batched_dyn). Prompt
@@ -1025,6 +1049,9 @@ export async function buildDecodeEngine(
    * sink (DeferredReleases), never synchronously.
    */
   let residentRegistry: ResidentEntryPool | null = null
+  /** §3.11 auto-captured entry ids (bounded; manual entries never tracked). */
+  const autoBranchIds = new Set<string>()
+  let autoBranchSeq = 0
   /**
    * Single choke point for every GPU submit in this engine so DeferredReleases
    * can count the submits whose in-flight work may still read a released
@@ -2013,6 +2040,9 @@ export async function buildDecodeEngine(
   // submitted after a stop token. A readback failure (device loss) marks the
   // record invalid, which disables reuse until resetKVTracking().
   const prefixReuse = opts.prefixReuse ?? true
+  // PAGING_PLAN §3.11 — opt-in automatic branch retention/switching. Inactive
+  // (no-op, never throws) on hybrids, MLA, stages and when reuse is off.
+  const autoBranchEnabled = opts.autoBranch === true && prefixReuse && !hybrid && !partial && !S.mla
   const absorbed = new AbsorbedRecord(prefixReuse, hybrid, () => gdnStatePos)
   /** What ended the last turn. `stop` false with `inVocab` false means the
    *  readback produced no valid token — an engine fault, not a decision. */
@@ -2025,6 +2055,8 @@ export async function buildDecodeEngine(
      *  everything is the single most expensive thing this engine can do, so
      *  it says why rather than leaving it to be inferred from a stopwatch. */
     lcp: number; absorbed: number; gdnStatePos: number; hybrid: boolean; valid: boolean
+    /** §3.11: set when auto-branch captured/switched this turn. */
+    autoBranch: { reason: string; captured: string | null; attached: string | null } | null
   } | null = null
 
   // Logit readback buffer — used by forwardLogits() for the validation harness only.
@@ -4516,7 +4548,7 @@ export async function buildDecodeEngine(
   /** PAGING_PLAN §3.6 — chain-hash lookup over registered entries: longest
    *  page-aligned prefix proven by the manifest walk + exact ids; never served
    *  past the first divergence. */
-  function lookupResidentPrefix(promptIds: number[]): ResidentPrefixMatch {
+  function lookupResidentPrefix(promptIds: readonly number[]): ResidentPrefixMatch {
     if (!residentRegistry) {
       return { entryId: null, blocks: 0, tokens: 0, columns: [], ids: [], hashes: [], reason: 'unknown-block' }
     }
@@ -4553,14 +4585,14 @@ export async function buildDecodeEngine(
 
   /** TEST SEAM (§3.6) — registered resident entries' sizes and LRU ticks. */
   function readResidentRegistry(): Array<{
-    id: string; tokens: number; pages: number; lastUsed: number; insertedAt: number
+    id: string; tokens: number; pages: number; lastUsed: number; insertedAt: number; columns: number[]
   }> | null {
     if (!residentRegistry) return null
     return residentRegistry.ids().map((id) => {
       const rec = residentRegistry!.get(id)!
       return {
         id, tokens: rec.ids.length, pages: rec.columns.length,
-        lastUsed: rec.lastUsed, insertedAt: rec.insertedAt,
+        lastUsed: rec.lastUsed, insertedAt: rec.insertedAt, columns: [...rec.columns],
       }
     })
   }
@@ -4583,7 +4615,40 @@ export async function buildDecodeEngine(
     }
     if (!residentRegistry) throw new Error(`unregisterResidentEntry: unknown entry "${id}"`)
     residentRegistry.unregister(id)
+    // An externally removed auto entry must stop counting toward the cap and
+    // must never be evicted by a later policy pass under the same id.
+    autoBranchIds.delete(id)
     if (deferred && deferred.pendingCount > 0) await awaitGpuCompletion()
+  }
+
+  /**
+   * PAGING_PLAN §3.11 — auto-branch bookkeeping: fresh ids never collide with
+   * caller-registered entries, and registration beyond AUTO_BRANCH_MAX_ENTRIES
+   * unregisters the least-recently-used auto entry (never a manual one) and
+   * awaits its deferred frees so resident memory stays bounded.
+   */
+  function nextAutoBranchId(): string {
+    for (;;) {
+      const id = `auto:${++autoBranchSeq}`
+      if (!residentRegistry?.get(id)) return id
+    }
+  }
+
+  async function evictAutoBranchOverCap(): Promise<void> {
+    // Prune ids the registry no longer holds (an external unregister already
+    // deletes its id, but a manual unregister through another seam must not
+    // leave a stale auto id shrinking the live budget or evicting a caller's
+    // entry that reused the string).
+    for (const id of [...autoBranchIds]) if (!residentRegistry?.get(id)) autoBranchIds.delete(id)
+    while (autoBranchIds.size > AUTO_BRANCH_MAX_ENTRIES) {
+      const victim = pickAutoBranchVictim(
+        autoBranchIds,
+        (id) => residentRegistry?.get(id)?.lastUsed,
+      )
+      if (!victim) break
+      autoBranchIds.delete(victim.id)
+      await unregisterResidentEntry(victim.id)
+    }
   }
 
   // ============================================================
@@ -5624,6 +5689,62 @@ export async function buildDecodeEngine(
         startPos = rewoundTo
       }
     }
+    // PAGING_PLAN §3.11 — automatic branch retention and resident switching.
+    // Runs BEFORE any prefill write, on the pre-state snapshots above. Inactive
+    // on hybrids/MLA/stages/prefixReuse-off (autoBranchEnabled).
+    let autoBranchInfo: { reason: string; captured: string | null; attached: string | null } | null = null
+    if (autoBranchEnabled && pageTable && columnPool) {
+      const promptMatch = lookupResidentPrefix(promptIds)
+      let alreadyRepresented = false
+      if (preValid && preAbsorbed > 0) {
+        const fullBlocks = Math.floor(preAbsorbed / S.pageSize)
+        if (fullBlocks > 0 && pageTable.pageCount === Math.ceil(preAbsorbed / S.pageSize)) {
+          alreadyRepresented = lookupResidentPrefix(absorbed.ids).blocks >= fullBlocks
+        }
+      }
+      const plan = planAutoBranch({
+        pageSize: S.pageSize,
+        absorbedValid: preValid,
+        absorbedLength: preAbsorbed,
+        lcp: preLcp,
+        promptLen: promptIds.length,
+        mappedPages: pageTable.pageCount,
+        attachedFloor,
+        inPlaceStart: startPos,
+        promptMatchBlocks: promptMatch.blocks,
+        alreadyRepresented,
+      })
+      if (plan.switch) {
+        let captured: string | null = null
+        let attached: string | null = null
+        if (plan.capture) {
+          // §3.8 capture works while attached too (the old branch becomes a
+          // child entry sharing its parent's prefix columns).
+          const entry = captureEntry()
+          const id = nextAutoBranchId()
+          registerResidentEntry(id, entry)
+          autoBranchIds.add(id)
+          captured = id
+          await evictAutoBranchOverCap()
+        } else if (preAbsorbed > 0 || pageTable.pageCount > 0 || attachedFloor > 0) {
+          // Not retaining this branch (ineligible, already represented, or the
+          // resident revisit outvalues it): release the current mapping so the
+          // index can attach — detach() routes frees through DeferredReleases.
+          await detach()
+        }
+        // Always re-look up after capture/detach: the capture itself may have
+        // just added the entry that proves a prefix for this prompt (the
+        // pre-capture plan.attachTokens was 0 on the first divergence).
+        const att = attachResidentPrefix(promptIds)
+        if (att && att.blocks > 0) {
+          startPos = att.tokens
+          attached = att.entryId
+        } else {
+          startPos = 0
+        }
+        autoBranchInfo = { reason: plan.reason, captured, attached }
+      }
+    }
     const last = promptIds.length - 1
     // Normalised once. Out of range, already reused past, or a spec with no GDN
     // state to snapshot -> 0, which both paths read as "no rewind point".
@@ -5728,6 +5849,15 @@ export async function buildDecodeEngine(
     lastPrefill = {
       promptLen: promptIds.length, reused: startPos, chunks,
       lcp: preLcp, absorbed: preAbsorbed, gdnStatePos: preGdnPos, hybrid, valid: preValid,
+      autoBranch: autoBranchInfo,
+    }
+    if (autoBranchInfo) {
+      console.log(
+        `[engine] auto-branch (${autoBranchInfo.reason})` +
+        (autoBranchInfo.captured ? `: captured ${autoBranchInfo.captured}` : '') +
+        (autoBranchInfo.attached ? `, attached ${autoBranchInfo.attached}` : '') +
+        ` — prefill reuses ${startPos} tokens`,
+      )
     }
     if (startPos > 0 || chunks > 0) {
       console.log(
