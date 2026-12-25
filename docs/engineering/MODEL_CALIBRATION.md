@@ -161,3 +161,13 @@ $0** — orchestrator 6/6 (27.6s), architect 3/3 (91.4s), gpu-engineer 5/5
 zero-cost, so it is a solid free fallback across roles when Go allowance is
 worth conserving. The savant candidate was added but not yet run across all
 roles (it passed architect primary E-014 and reviewer fallback probe E-015).
+
+**2026-12-25 update:** `opencode/subq-savant-1.4-free` was removed from the CLI
+catalog (models.dev: deprecated), so `plan.json` was synced to the current
+roster: snapshotDate 2026-12-25, architect primary is now
+`opencode/deepseek-v4.1-flash-free#max`, and every `free-savant-max` candidate
+was replaced by that role's documented free fallback (`muse-ember-1.1-free#max`,
+`deepseek-v4.1-flash-free#high`/`#max`, `flint-v1.1-free`). A new unit test pins
+each role's first plan candidate to the `model:` line in
+`.opencode/agents/<role>.md`, so the fixture cannot silently drift from the
+router again; the remaining historical notes above are kept as round records.

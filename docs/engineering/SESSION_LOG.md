@@ -1268,3 +1268,24 @@ exercise a distinct free fallback model (ZTVM-009).
   byte-level KV diff vs control, prompts beyond ~120t/context scale,
   chat-page wiring, OPFS poolSave/poolTryRestore fingerprint end-to-end,
   autoBranch under pressure with int8 KV.
+
+## 2026-12-25 — Session 1, phase 43: sync calibration plan fixture with current model routing
+
+- **Owner**: continue autonomous loop while Colab MCP is paused; clear the
+  stale-fixture item left by the 2026-12-25 daily routing review.
+- **Change**: `tests/fixtures/model-calibration/plan.json` snapshotDate moved
+  to 2026-12-25; architect primary synced from removed
+  `opencode/subq-savant-1.4-free#max` to
+  `opencode/deepseek-v4.1-flash-free#max`; the six stale `free-savant-max`
+  candidates replaced with the roles' documented free fallbacks
+  (`muse-ember-1.1-free#max`, `deepseek-v4.1-flash-free#high`/`#max`,
+  `flint-v1.1-free`). New test in `tests/unit/model-calibration.test.ts`
+  asserts every role's first plan candidate equals the `model:` pin in
+  `.opencode/agents/<role>.md`. `agent-server-test.mjs` model-selection fix is
+  the next slice.
+- **Verification**: new test failed on the old fixture (architect expected
+  `opencode/deepseek-v4.1-flash-free#max`, received
+  `opencode/subq-savant-1.4-free#max`); after the fix targeted vitest 17/17
+  PASS and `npm run typecheck` exit 0. Commit `cc857d9`.
+- **UNRUN / notes**: no live calibration round rerun (plan fixture hygiene
+  only); full unit suite rerun queued with the next slice.

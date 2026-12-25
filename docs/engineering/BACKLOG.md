@@ -454,7 +454,12 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
   displaced by one-task evidence; uniform `deepseek-v4.1-flash` Go fallbacks
   with per-role efforts passed 7/7 roles but carry ~2.1x (off-peak) to ~4.2x
   (peak) price versus hy4/muse and await an owner tradeoff decision
-  (`MODEL_ROUTING_LOG.md`).
+  (`MODEL_ROUTING_LOG.md`). 2026-12-25 daily-review follow-up: `plan.json`
+  snapshotDate moved to 2026-12-25, architect primary synced to
+  `opencode/deepseek-v4.1-flash-free#max`, and all stale `free-savant-max`
+  candidates replaced by current free fallbacks; new unit test asserts every
+  role's plan primary equals its `.opencode/agents/<role>.md` model pin
+  (`cc857d9`).
 - **Remaining uncertainty**: Statistical power with small samples (n=1 per
   role/candidate; repeat rounds needed); free-vs-Go quality comparison still
   open for quota-blocked free models; savant cross-role run not yet done;
