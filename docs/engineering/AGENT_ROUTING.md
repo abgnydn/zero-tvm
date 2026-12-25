@@ -9,7 +9,8 @@ model-level policy action, so zero-cost inside the repo rests on agent config
 pins plus protocol (audited in `DECISIONS.md` ADR-0002). The project policy
 denying `opencode-go` was removed 2026-12-22 at the workspace owner's request
 (ADR-0011) because the workspace has OpenCode Go active and the free usage limit
-blocked continuation; `/models` now lists `opencode-go` (32 chat models).
+blocked continuation; `/models` now lists `opencode-go` (34 chat entries =
+32 active + 2 beta on 2026-12-25; 32 active on 2026-12-22).
 Routing is **free-first, then OpenCode Go** for specialist agents: their
 primaries stay `opencode/*-free`, free fallbacks are tried while the workspace
 free quota allows, and the role's `opencode-go/*` fallback is used when free
@@ -28,7 +29,7 @@ lives in `.opencode/agents/`.
 | Agent | Mode | Primary model | Variant (reasoning) | Role |
 | --- | --- | --- | --- | --- |
 | `orchestrator` | primary | `opencode-go/deepseek-v4.1-flash` | `#max` | Plans, routes, verifies, commits, reports |
-| `architect` | subagent (read-only) | `opencode/subq-savant-1.4-free` | `#max` | Structure/invariant audits, design notes |
+| `architect` | subagent (read-only) | `opencode/deepseek-v4.1-flash-free` | `#max` | Structure/invariant audits, design notes |
 | `gpu-engineer` | subagent | `opencode/deepseek-v4.1-flash-free` | `#max` | WGSL/WebGPU/numerics/performance |
 | `software-engineer` | subagent | `opencode/mimo-v2.6-flash-free` | model default (no variants exposed) | TypeScript surfaces, engine support |
 | `reviewer` | subagent (strictly read-only) | `opencode/hy4-flash-free` | `#high` | Adversarial review of diffs/claims/tests |
@@ -65,7 +66,7 @@ paid is automatic-update evidence.
 | orchestrator (premium candidate) | `opencode-go/deepseek-v4-pro#max` | 0.66 / 1.98 | 1M / 384k | 2.2x / 1.65x current price |
 | orchestrator (premium candidate) | `opencode-go/qwen4-max#xhigh` | 1.50 / 4.50 | 1M / 262k | 5x / 3.75x current price |
 | orchestrator (premium candidate) | `opencode-go/glm-5.4#max` | 1.40 / 4.40 | 1M / 131k | 4.7x / 3.7x current price |
-| architect | `opencode/subq-savant-1.4-free#max` (Go fallback `opencode-go/deepseek-v4.1-flash#max`) | 0 / 0 (0.15 / 0.60) | 4.19M / 4.19M | Free primary |
+| architect | `opencode/deepseek-v4.1-flash-free#max` (Go fallback `opencode-go/deepseek-v4.1-flash#max`) | 0 / 0 (0.15 / 0.60) | 200k / 32k | Free primary; promoted from free fallback 1 on 2026-12-25 after `opencode/subq-savant-1.4-free` was removed from the catalog (models.dev: deprecated) |
 | gpu-engineer | `opencode/deepseek-v4.1-flash-free#max` (Go fallback `opencode-go/deepseek-v4.1-flash#max`) | 0 / 0 (0.15 / 0.60) | 200k / 32k | Free primary |
 | software-engineer | `opencode/mimo-v2.6-flash-free` (Go fallback `opencode-go/mimo-v2.6-flash`) | 0 / 0 (0.14 / 0.28) | 200k / 32k (1.05M / 131k) | Cheap Go fallback |
 | reviewer | `opencode/hy4-flash-free#high` (Go fallback `opencode-go/hy4-flash#high`) | 0 / 0 (0.07 / 0.281) | 1.05M / 65k | Cheapest Go fallback; read-only; Go allowance $100 |
@@ -91,6 +92,22 @@ and `nemotron-3.5-lightning-free` ran and passed; `hy4-flash-free`,
 field exists for `deepseek-v4.1-flash` in the Go catalog; its list price
 remains above `hy4-flash`/`muse-ember-1.1`. See `EXPERIMENTS.md` E-014.
 
+**Catalog delta observed 2026-12-25 (`GET /api/model` 02:00 UTC + models.dev +
+official Go endpoint):** `opencode/subq-savant-1.4-free` and
+`opencode-go/subq-savant-1.4-free` are gone from the CLI catalog (models.dev
+marks both `deprecated`; the Go endpoint omits them). New beta Go entries
+`opencode-go/subq-savant-1.4` and `opencode-go/subq-savant-1.5` cost
+**$0.10 / $0.50** (cache read 0.01, 4.19M context, no peak multiplier, Go
+allowance $30) — NOT free; recorded as candidates only (no role-relevant
+evidence, and above the cheaper `hy4-flash`/`muse-ember-1.1` fallbacks). The
+zero-cost Go models are now `beam-contributor` and `iceman-contributor-free`
+(both `training: true`); the `opencode` free set is the 9 models below. All
+other roster prices, Go allowances and ×2 peak multipliers are unchanged from
+the 2026-12-22 snapshot. Architect's free primary moved from the removed
+`subq-savant-1.4-free#max` to `deepseek-v4.1-flash-free#max` (previously its
+free fallback 1; keeps the `#max` effort; tiny read-only probe PASS
+2026-12-25). See `MODEL_ROUTING_LOG.md` 2026-12-25.
+
 **Do not confuse Go prices with the Console API (pay-as-you-go / Zen)
 catalog.** The Console API Models page (`/console/<wrk>/api/models`, provider
 `opencode`) lists pay-as-you-go per-token models billed to API credits. Live
@@ -112,17 +129,20 @@ Free fallbacks (orchestrator/architect `opencode/muse-ember-1.1-free#max`,
 to a cheaper or heavier candidate requires an explicit decision (ADR-0017,
 ADR-0018).
 
-## Verified free catalog (observed 2026-12-22)
+## Verified free catalog (observed 2026-12-22; updated 2026-12-25)
 
 From `GET /api/model?location[directory]=<repo>&types=chat` with project
 config active at setup time (before ADR-0011; only provider `opencode` was
-visible then — after the deny was lifted `opencode-go` adds 32 models):
+visible then — after the deny was lifted `opencode-go` adds the paid Go set).
+On 2026-12-25 `opencode/subq-savant-1.4-free` was removed from the CLI catalog
+(models.dev: `deprecated`); the remaining 9 free models below were re-verified
+active with the listed variants (`opencode-go` free: `beam-contributor`,
+`iceman-contributor-free`):
 
 | Model | Variants |
 | --- | --- |
 | `opencode/deepseek-v4.1-flash-free` | `low`, `high`, `max` |
 | `opencode/muse-ember-1.1-free` | `minimal`, `low`, `medium`, `high`, `xhigh`, `max` |
-| `opencode/subq-savant-1.4-free` | `low`, `high`, `max` |
 | `opencode/flint-v1.1-free` | none |
 | `opencode/hy4-flash-free` | `none`, `high` |
 | `opencode/iceman-free` | none |
@@ -158,26 +178,34 @@ lowest-cost model that meets the role's suitability bar.
 
 | Role failure | Free fallback 1 (quota permitting) | Free fallback 2 (quota permitting) | OpenCode Go fallback (free quota exhausted/unavailable/unsuitable) |
 | --- | --- | --- | --- |
-| orchestrator | pinned primary `opencode-go/deepseek-v4.1-flash#max`; alternate `opencode-go/deepseek-v4.1-flash-fast#max` | free fallback while quota permits: `opencode/deepseek-v4.1-flash-free#high` -> `opencode/muse-ember-1.1-free#max` -> `opencode/subq-savant-1.4-free#max` | (primary is Go standard max) |
-| architect | `opencode/deepseek-v4.1-flash-free#max` (as architect) | `opencode/muse-ember-1.1-free#max` | `opencode-go/deepseek-v4.1-flash#max` (alternate: `opencode-go/deepseek-v4-pro#max`) |
-| gpu-engineer | `opencode/muse-ember-1.1-free#max` | `opencode/subq-savant-1.4-free#max` | `opencode-go/deepseek-v4.1-flash#max` (alternate: `opencode-go/deepseek-v4-pro#max`) |
+| orchestrator | pinned primary `opencode-go/deepseek-v4.1-flash#max`; alternate `opencode-go/deepseek-v4.1-flash-fast#max` | free fallback while quota permits: `opencode/deepseek-v4.1-flash-free#high` -> `opencode/muse-ember-1.1-free#max` -> `opencode/nemotron-3.5-lightning-free` | (primary is Go standard max) |
+| architect | `opencode/muse-ember-1.1-free#max` | `opencode/nemotron-3.5-lightning-free` (no variants exposed; model default) | `opencode-go/deepseek-v4.1-flash#max` (alternate: `opencode-go/deepseek-v4-pro#max`) |
+| gpu-engineer | `opencode/muse-ember-1.1-free#max` | `opencode/nemotron-3.5-lightning-free` | `opencode-go/deepseek-v4.1-flash#max` (alternate: `opencode-go/deepseek-v4-pro#max`) |
 | software-engineer | `opencode/deepseek-v4.1-flash-free#high` | `opencode/muse-ember-1.1-free#high` | `opencode-go/mimo-v2.6-flash` (alternate: `opencode-go/deepseek-v4.1-flash#high`) |
-| reviewer | `opencode/deepseek-v4.1-flash-free#max` (read-only role unchanged) | `opencode/muse-ember-1.1-free#max` -> `opencode/subq-savant-1.4-free#max` | `opencode-go/hy4-flash#high` (alternate: `opencode-go/deepseek-v4.1-flash#max`) |
+| reviewer | `opencode/deepseek-v4.1-flash-free#max` (read-only role unchanged) | `opencode/muse-ember-1.1-free#max` -> `opencode/nemotron-3.5-lightning-free` | `opencode-go/hy4-flash#high` (alternate: `opencode-go/deepseek-v4.1-flash#max`) |
 | qa-engineer | `opencode/flint-v1.1-free` | `opencode/deepseek-v4.1-flash-free#high` | `opencode-go/deepseek-v4.1-flash#high` (alternate: `opencode-go/mimo-v2.6-flash`) |
 | researcher | `opencode/nemotron-3.5-super-vl-free#medium` | `opencode/flint-v1.1-free` | `opencode-go/deepseek-v4.1-flash#low` (alternate: `opencode-go/qwen3.8-flash#low`) |
 
-**Known-working free models observed 2026-12-22 (zero cost, model-specific):**
+**Known-working free models (zero cost, model-specific):** on 2026-12-22
 `opencode/subq-savant-1.4-free#max` passed the architect calibration task
 (E-014) and completed the reviewer read-only git probe as a free fallback after
 `hy4-flash-free#high` and `muse-ember-1.1-free#max` returned
-`provider.go-active` (E-015); `opencode/nemotron-3.5-lightning-free` passed
-the qa-engineer calibration task (E-014) and, in the free-only cross-role run
-(E-017), passed **all seven roles'** calibration tasks at $0 (21–108s each;
-slower than Go but zero-cost). Other free candidates
-(`hy4-flash-free`, `deepseek-v4.1-flash-free`, `nemotron-3.5-super-vl-free`,
-`mimo-v2.6-flash-free`) returned `provider.go-active`. When a role's primary
-free model is quota-blocked, try these known-working free models (if suitable)
-before spending Go fallback; availability can be per-model and time-dependent.
+`provider.go-active` (E-015). That model was removed from the CLI catalog on
+2026-12-25 (models.dev: `deprecated`), so it is no longer selectable;
+historical rows naming it are kept as history.
+`opencode/nemotron-3.5-lightning-free` passed the qa-engineer calibration task
+(E-014) and, in the free-only cross-role run (E-017), passed **all seven
+roles'** calibration tasks at $0 (21–108s each; slower than Go but zero-cost);
+it fills the freed fallback slots. `opencode/hy4-flash-free#high` completed
+read-only reviewer runs on 2026-12-23 (§3.4–§3.7 reviews, E-027–E-030; it hit
+the quota error again on 2026-12-24, E-034) and
+`opencode/deepseek-v4.1-flash-free#max` completed a tiny read-only architect
+lookup probe on 2026-12-25 (promoted to architect primary). Other free
+candidates (`hy4-flash-free`, `deepseek-v4.1-flash-free`,
+`nemotron-3.5-super-vl-free`, `mimo-v2.6-flash-free`) returned
+`provider.go-active` in E-014. When a role's primary free model is
+quota-blocked, try these known-working free models (if suitable) before
+spending Go fallback; availability can be per-model and time-dependent.
 
 How to apply when the free limit is hit: a subagent whose pinned free model
 fails with the free-usage-limit error (observed as "OpenCode Go is active.
@@ -209,3 +237,4 @@ trusted. Record: date, agent, actual model+variant, task, result, notes.
 | 2026-12-22 | all 7 roles (calibration round 1) | free + Go candidates per `tests/fixtures/model-calibration/plan.json` | fixed per-role tasks in `EXPERIMENTS.md` E-014 | 22/28 runs PASS (2 free: `subq-savant-1.4-free#max` architect, `nemotron-3.5-lightning-free` qa-engineer; 20/21 Go); 5 free `provider.go-active` quota errors; `claude-haiku-5-5#max` timed out on orchestrator at 300s; harness `node.exe --test` regex fixed in `733bd0d` and candidate re-ran PASS |
 | 2026-12-22 | reviewer (free fallback chain) | primary `opencode/hy4-flash-free#high` quota error; fallback `opencode/muse-ember-1.1-free#max` quota error; fallback `opencode/subq-savant-1.4-free#max` PASS | live read-only git permission probe under cmd with full unquoted bundled git.exe paths (E-015) | PASS — `git show/log/status/diff` ALLOWED (exit 0), `git log --output=…` and `git branch -D …` DENIED, no probe file created; same child session `ses_d6364a009ffeiuTU1nW5RwUIPu`; $0 spend |
 | 2026-12-22 | all 7 roles (free-only cross-role) | `opencode/nemotron-3.5-lightning-free` | fixed per-role calibration tasks (E-017) | PASS 7/7 roles at $0 — orchestrator 6/6 (27.6s), architect 3/3 (91.4s), gpu-engineer 5/5 (58.2s), software-engineer 5/5 (108.2s), reviewer 4/4 (70.7s), qa-engineer 4/4 (46.0s), researcher 6/6 (21.0s); slower than Go models but zero-cost |
+| 2026-12-25 | architect (daily-review replacement probe) | `opencode/deepseek-v4.1-flash-free#max` | tiny read-only lookup: orchestrator pin + variant, ZTVM-015 backlog ID, reviewer Go fallback (AGENT_ROUTING.md / BACKLOG.md) | PASS — answered all three exactly (`opencode-go/deepseek-v4.1-flash#max`, `ZTVM-015`, `opencode-go/hy4-flash#high`), $0; confirms free quota available for this model; promoted to architect primary after `opencode/subq-savant-1.4-free#max` was removed from the catalog |

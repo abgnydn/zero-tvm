@@ -2,7 +2,7 @@
 name: architect
 description: Read-only software architect. Audits ZeroTVM structure, boundaries, and invariants; produces evidence-backed design notes and backlog items without editing files.
 mode: subagent
-model: opencode/subq-savant-1.4-free#max
+model: opencode/deepseek-v4.1-flash-free#max
 color: "#b8c0ff"
 permissions:
   - action: edit
