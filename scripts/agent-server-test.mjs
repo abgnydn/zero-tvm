@@ -56,6 +56,9 @@ try {
   await until(async () => (await (await fetch(`${BASE}/health`)).json()).tabConnected,
     8 * 60_000, 'the tab to connect')
   const health = await (await fetch(`${BASE}/health`)).json()
+  // `MODEL` is the spec param (?model=llama32); the OpenAI front door only
+  // accepts the hosted id the tab announces (e.g. llama-3-2-1b-instruct-4bit).
+  const servedModel = typeof health.hosting === 'string' && health.hosting ? health.hosting : MODEL
   check('tab connected', health.tabConnected === true, `hosting ${health.hosting}`)
 
   // 1. /v1/models — both clients read this at startup.
@@ -87,7 +90,7 @@ try {
   const r1 = await (await fetch(`${BASE}/v1/chat/completions`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
-      model: MODEL, max_tokens: 24,
+      model: servedModel, max_tokens: 24,
       messages: [{ role: 'user', content: 'What is the capital of France? Answer in one word.' }],
     }),
   })).json()
@@ -104,7 +107,7 @@ try {
   const res = await fetch(`${BASE}/v1/chat/completions`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
-      model: MODEL, stream: true, max_tokens: 24,
+      model: servedModel, stream: true, max_tokens: 24,
       messages: [{ role: 'user', content: 'Count: one two three' }],
     }),
   })
@@ -140,7 +143,7 @@ try {
   const r4 = await (await fetch(`${BASE}/v1/chat/completions`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
-      model: MODEL, max_tokens: 16,
+      model: servedModel, max_tokens: 16,
       messages: [{ role: 'user', content: [{ type: 'text', text: 'Say OK.' }] }],
     }),
   })).json()
@@ -152,7 +155,7 @@ try {
   const r5 = await (await fetch(`${BASE}/v1/chat/completions`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
-      model: MODEL, max_tokens: 96,
+      model: servedModel, max_tokens: 96,
       messages: [{ role: 'user', content: 'What is the weather in Paris? Use the tool.' }],
       tools: [{
         type: 'function',
@@ -179,7 +182,7 @@ try {
     check('finish_reason tool_calls', r5.choices[0].finish_reason === 'tool_calls',
       r5.choices[0].finish_reason)
   } else {
-    console.log(`SKIP  tool call                       ${MODEL} did not call a tool`
+    console.log(`SKIP  tool call                       ${servedModel} did not call a tool`
       + ` (plumbing verified: request accepted, ${JSON.stringify((r5.choices?.[0]?.message?.content ?? '').slice(0, 50))})`)
   }
 
@@ -192,7 +195,7 @@ try {
     const r6 = await (await fetch(`${BASE}/v1/chat/completions`, {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
-        model: MODEL, max_tokens: 64,
+        model: servedModel, max_tokens: 64,
         messages: [
           { role: 'user', content: 'What is the weather in Paris? Use the tool.' },
           { role: 'assistant', content: null, tool_calls: calls },
@@ -207,7 +210,7 @@ try {
   // 7. Errors stay OpenAI-shaped.
   const bad = await (await fetch(`${BASE}/v1/chat/completions`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ model: MODEL, messages: [] }),
+    body: JSON.stringify({ model: servedModel, messages: [] }),
   })).json()
   check('error envelope', typeof bad.error?.message === 'string' && !!bad.error?.type,
     bad.error?.message?.slice(0, 50))
@@ -218,7 +221,7 @@ try {
   const over = await fetch(`${BASE}/v1/chat/completions`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
-      model: MODEL, max_tokens: 8,
+      model: servedModel, max_tokens: 8,
       messages: [{ role: 'user', content: 'x '.repeat(200_000) }],
     }),
   })
