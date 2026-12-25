@@ -1204,3 +1204,39 @@ exercise a distinct free fallback model (ZTVM-009).
 - **UNRUN / notes**: hybrid/GDN blob attach, MoE/other checkpoints, MLA,
   chunked prefill under pressure, LRU tie-break at GPU gate, automatic
   chat/agent integration.
+
+## 2026-12-25 — Session 1, phase 41: PAGING_PLAN Phase 3.11 automatic branch retention + resident switching
+
+- **Owner**: continue inference-first; close the automatic attach gap —
+  `generatePipelined` now uses the resident pool automatically behind
+  `autoBranch` (enabled in `agent-host`, `?branch=0` opts out; default off).
+- **Change**: new pure planner `src/zero-tvm/auto-branch.ts` (capture on
+  ≥1-page discarded suffix or attached-floor escape, switch on capture /
+  floor escape / longer resident prefix, 4-entry auto cap + LRU victim);
+  engine wiring before prefill (capture→register→cap-evict or detach, then
+  re-attempt `attachResidentPrefix`, set `lastPrefill.autoBranch`, widened
+  `getLastPrefill` interface, `readResidentRegistry` columns, auto-id prune on
+  unregister + stale prune); `agent-host` option; `__autoBranchCheck` +
+  `scripts/auto-branch-test.mjs`; +13 unit planner tests.
+- **Verification**: typecheck 0; unit 1654/1654 (71 files); build 0;
+  auto-branch-test llama32 PASS (29 checks across per-token and chunked arms,
+  0 GPU errors; chunked arm saw chunks 2). Mutations: M15 planner retain=false
+  → unit red + gate 18 FAILs; M16 skip cap eviction → gate 4 FAILs; M17 drop
+  stale auto-id prune → gate 2 FAILs; all restored green. Regression:
+  paging-test PASS, attach-test PASS (f16+int8KV), decoy-test PASS,
+  capacity-test PASS (13 checks), share-entry-test PASS (16 checks),
+  chain-pressure-test PASS (23 checks), chunk-prefill-test PASS,
+  kv-export-test `--reverse` PASS. agent-host generation checked directly via
+  agent-server with the hosted model id: HTTP 200 "Paris", reused prefix 30.
+  `agent-server-test.mjs llama32` exits 1 (10 FAILs: it sends HTTP model
+  `llama32` vs hosted `llama-3-2-1b-instruct-4bit`; pre-existing).
+  Reviewer: free primary `opencode/hy4-flash-free#high` quota error; same
+  session `opencode-go/hy4-flash#high` approve with nits, all addressed
+  (auto-id pruning + gate step, interface type widened, DECLINED log restored,
+  unused `minDiscardTokens` dropped, smoke comments aligned). Recorded E-035,
+  ZTVM-034, PAGING_PLAN §3.11 RESULT.
+- **UNRUN / notes**: autoBranch under capacity pressure, int8 KV with
+  autoBranch, hybrid/GDN/MoE/MLA no-op paths (inspection only), agent-host
+  poolSave/exportKV on attached sequences and poolTryRestore into an
+  auto-branch engine, byte-level KV diff vs control, prompts beyond ~120t,
+  chat-page wiring.

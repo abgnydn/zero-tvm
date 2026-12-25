@@ -1095,3 +1095,43 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
 - **Remaining uncertainty / UNRUN**: hybrid/GDN blob attach, MoE/other
   checkpoints, MLA, chunked prefill under pressure, LRU tie-break at GPU gate,
   automatic chat/agent integration.
+
+## ZTVM-034 — PAGING_PLAN Phase 3.11: automatic branch retention + resident switching (`autoBranch`)
+
+- **Priority**: P1 (the Phase 3 branching win: agent retries/redirections
+  previously rewrote and destroyed the discarded branch).
+- **Affected modules**: new `src/zero-tvm/auto-branch.ts`,
+  `src/zero-tvm/engine-core.ts`, `src/zero-tvm/agent-host.ts`,
+  `model-smoke.html` (`__autoBranchCheck`), new `scripts/auto-branch-test.mjs`,
+  new `tests/unit/auto-branch.test.ts`, docs.
+- **Status**: `done` (2026-12-25; E-035). `planAutoBranch` +
+  `pickAutoBranchVictim` + `AUTO_BRANCH_MAX_ENTRIES = 4`. `autoBranch` option
+  active only for whole-model pure-attention engines with `prefixReuse` and a
+  page table. `generatePipelined` captures the current absorbed prefix when a
+  divergence would overwrite ≥ one page (clean whole-prefix map, not already
+  represented) or when escaping an attached floor; registers `auto:<n>`,
+  evicts LRU auto entries beyond 4; or detaches when not capturing; then
+  re-attempts `attachResidentPrefix` and starts prefill at the attached
+  boundary. Also switches without capture when a resident entry proves a
+  longer page-aligned prefix than in-place reuse. `unregisterResidentEntry`
+  deletes the auto id; cap pass prunes stale ids; `lastPrefill.autoBranch`
+  records `{reason, captured, attached}`; `getLastPrefill()` interface widened;
+  `readResidentRegistry()` rows include `columns`. `agent-host` enables it
+  (`?branch=0` opts out). Gate: 29 checks across per-token and chunked arms.
+- **Verification commands**: `npm run typecheck`, `npm run test:unit`,
+  `npm run build`,
+  `node --experimental-strip-types scripts/auto-branch-test.mjs llama32`,
+  `scripts/{paging,attach,decoy,capacity,share-entry,chain-pressure}-test.mjs llama32`,
+  `node scripts/chunk-prefill-test.mjs llama32`,
+  `node --experimental-strip-types scripts/kv-export-test.mjs llama32 --reverse`.
+- **Measured (llama32)**: 29 checks PASS, 0 GPU errors; see E-035.
+- **Mutations**: M15 planner retain=false → unit red + gate 18 FAILs; M16 skip
+  cap eviction → gate 4 FAILs; M17 drop stale auto-id prune → gate 2 FAILs;
+  restored green.
+- **Review**: independent reviewer `opencode-go/hy4-flash#high` (free primary
+  quota error, Go fallback) approve with nits; all addressed.
+- **Remaining uncertainty / UNRUN**: autoBranch under capacity pressure, int8
+  KV, hybrid/GDN/MoE/MLA no-op paths (inspection only), agent-host poolSave on
+  attached sequences + poolTryRestore into auto-branch engine, byte-level KV
+  diff, prompts beyond ~120t, chat-page wiring; `agent-server-test.mjs` has a
+  pre-existing model-name mismatch when given a spec param.

@@ -1569,3 +1569,83 @@ Red→green evidence for the audit-driven fixes:
 - **UNRUN**: hybrid/GDN blob attach, MoE/other checkpoints, MLA, chunked
   prefill under pressure, LRU tie-break at GPU gate, automatic chat/agent
   integration.
+
+## E-035 — PAGING_PLAN §3.11: automatic branch retention + resident switching (2026-12-25)
+
+- **Scope**: close the "automatic attach in the chat/generation loop" gap —
+  `generatePipelined` now retains a branch that a divergent prompt would
+  overwrite, revisits earlier branches by attaching resident pages, evicts
+  auto entries by LRU at a bound, and escapes an attached floor without
+  rewriting shared pages, behind opt-in `autoBranch` (enabled in
+  `agent-host`; `?branch=0` opts out; default false for other engines).
+- **Change**:
+  - NEW `src/zero-tvm/auto-branch.ts`: pure `planAutoBranch` (capture when a
+    divergence discards ≥ one page with `mappedPages === ceil(absorbed/pageSize)`
+    and full blocks ≥ 1 and not already represented; or on attached-floor
+    escape; switch when capture, floor escape, or resident `attachTokens` >
+    `inPlaceStart`; clamps attach to leave one token), `pickAutoBranchVictim`
+    (lowest lastUsed then id), `AUTO_BRANCH_MAX_ENTRIES = 4`. The unused
+    `minDiscardTokens` input was dropped after review.
+  - `src/zero-tvm/engine-core.ts`: `DecodeEngineOptions.autoBranch`; effective
+    only when `prefixReuse && !hybrid && !partial && !S.mla`. `generatePipelined`
+    runs the planner after the pre-state snapshots and hybrid rewind, before
+    `last`/`rewindPoint`/`ensurePoolHeadroom`: capture → `auto:<n>` →
+    register → add to `autoBranchIds` → `evictAutoBranchOverCap()`; or
+    `detach()` when not capturing; then always re-attempts
+    `attachResidentPrefix(promptIds)` (the capture itself may be what proves
+    the prefix). Logs `[engine] auto-branch (...)`, sets
+    `lastPrefill.autoBranch`; suppresses the old DECLINED log only when the
+    switch yielded reuse; `unregisterResidentEntry` deletes the auto id;
+    cap pass prunes stale auto ids; `getLastPrefill()` interface widened;
+    `readResidentRegistry()` rows expose `columns`.
+  - `src/zero-tvm/agent-host.ts`: `autoBranch: new URL(location.href)
+    .searchParams.get('branch') !== '0'`.
+  - `model-smoke.html` `__autoBranchCheck` + NEW `scripts/auto-branch-test.mjs`
+    (two arms: per-token and chunked, 29 checks total).
+  - `tests/unit/auto-branch.test.ts`: 13 planner/victim tests.
+- **Measured (llama32, `specWithCtx(S, 1024)` → 64 pages × 16 tokens, P 64t +
+  36t suffixes, T=4; both arms identical)**: A 100t → absorbed 103t/7pg, no
+  registry; chunks 0 (per-token) / 2 (chunked, asserting `chunks > 0`). B
+  diverges at 64 → captures auto:1 (7pg/103t), attaches 4 blocks/64t, reused
+  64, tokens = control; refs shared [2,2,2,2] pooled + private [1,1,1];
+  10 referenced / 54 free / 7 mapped. A2 (112t) → captures auto:2 (7pg/103t
+  child sharing 4 cols + 3 private), attaches auto:1 6 blocks/96t, reused
+  96, tokens = control; refs [3,3,3,3,2,2,1]; 12 referenced / 52 free;
+  mapped 8. C/D/E → capture auto:3/4/5 and attach 64t, tokens = controls; E
+  cap evicts LRU auto:2 (B) → registry [auto:1,auto:3,auto:4,auto:5]; B's 3
+  private cols leave the registry and are reused for E's private pages
+  (mapped refs 1 unpooled); referenced = union 18; pending 0. Detach (empty
+  engine) → 15 entry cols referenced. A2 from empty → attaches auto:3 6
+  blocks/96t (better-resident-prefix, captured null), tokens = control,
+  mapped 8. Escape prompt C at floor 96 with state == auto:3 ids → capture
+  null, detach + attach auto:4 6 blocks/96t (escape-attached-floor), tokens
+  = control, registry unchanged. External unregister auto:5 (D) → registry
+  [auto:1,auto:3,auto:4]; G extension (16t, no branch) reused 103, mapped 8,
+  tokens = control; divergent F captures G as auto:6 → ids
+  [auto:1,auto:3,auto:4,auto:6], tokens = control. 0 GPU errors.
+- **Mutations (restored green)**: M15 planner `retain=false` → unit red, gate
+  18 FAILs (9/arm); M16 skip `await evictAutoBranchOverCap()` → gate 4 FAILs
+  (registry 5 entries incl. auto:2; detach referenced 18 vs 15); M17 drop
+  stale auto-id pruning → gate 2 FAILs (F evicts A and extra live entries).
+- **Review**: independent reviewer (`opencode/hy4-flash-free#high` quota error;
+  same session re-dispatched `opencode-go/hy4-flash#high`) approve with nits;
+  all addressed — auto-id pruning on external unregister plus a gate step for
+  it, `getLastPrefill()` interface widened, DECLINED log restored when a
+  switch yields no reuse, unused `minDiscardTokens` dropped, smoke comments
+  aligned. Reviewer could not run tests; noted verification gaps recorded as
+  UNRUN below.
+- **Verified**: typecheck 0; unit 1654/1654 (71 files); build 0;
+  auto-branch-test PASS (29 checks, both arms); paging-test PASS; attach-test
+  PASS (f16 + int8KV); decoy-test PASS; capacity-test PASS (13 checks);
+  share-entry-test PASS (16 checks); chain-pressure-test PASS (23 checks);
+  chunk-prefill-test PASS; kv-export-test `--reverse` PASS. agent-host path
+  checked directly via agent-server with the hosted model id: HTTP 200,
+  content "Paris", `[engine] prefill: 47 tokens, reused prefix 30`.
+  `agent-server-test.mjs llama32` exits 1 (10 FAILs) because the script sends
+  HTTP model `"llama32"` while the tab hosts `llama-3-2-1b-instruct-4bit` and
+  the server rejects mismatched names — pre-existing, untouched files.
+- **UNRUN**: autoBranch under capacity pressure, int8 KV with autoBranch,
+  hybrid/GDN/MoE/MLA no-op paths (code-inspection only), agent-host
+  poolSave/exportKV on attached sequences and poolTryRestore into an
+  auto-branch engine, byte-level KV diff vs control, prompts beyond ~120t,
+  chat-page wiring.

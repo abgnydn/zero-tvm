@@ -679,8 +679,19 @@ private tail (E2 7→6) before X (6→5) with shared prefix refs/bytes intact,
 parent unregister keeps shared refs pooled and the child re-attachable,
 child unregister leaves an attached sequence valid (refs 1 unpooled) through
 a page-11 continuation whose logits equal the from-zero control (max|Δ| 0),
-and unregistering the last entry returns all 16 columns. Automatic attach in
-the chat loop is not wired yet.
+and unregistering the last entry returns all 16 columns. §3.11 adds automatic
+branch retention and resident switching behind the opt-in
+`DecodeEngineOptions.autoBranch` (enabled in `agent-host`, `?branch=0` opts
+out; active only on whole-model pure-attention engines with `prefixReuse` and
+a page table): `generatePipelined` captures the current absorbed prefix when a
+divergence would overwrite ≥ one page or escape an attached floor, registers
+an `auto:<n>` entry (auto entries capped at 4, LRU-evicted), or detaches when
+it cannot capture, then re-attaches the longest resident page-aligned prefix
+for the prompt (also when it beats in-place reuse); `scripts/auto-branch-test.mjs`
+(`__autoBranchCheck`, per-token + chunked arms) proves retained branches,
+bit-identical tokens, cap eviction, empty-engine attach, attached-floor
+escape and stale auto-id pruning. Automatic attach in the chat page is not
+wired yet.
 
 ```bash
 node scripts/paging-test.mjs llama32     # writers honour the table; --expect-fail for pre-§2.2 behaviour
@@ -689,6 +700,7 @@ node scripts/decoy-test.mjs llama32      # §3.6 decoy: 1 token changed at 900/1
 node scripts/capacity-test.mjs llama32   # §3.7 engine eviction under small-pool capacity pressure
 node scripts/share-entry-test.mjs llama32 # §3.8 capture while attached → shared-prefix child entry
 node scripts/chain-pressure-test.mjs llama32 # §3.10 shared-prefix chain + unregister under capacity pressure
+node scripts/auto-branch-test.mjs llama32 # §3.11 automatic branch retention + resident switching
 node scripts/paging-measure.mjs --full   # the four transfer rates
 node scripts/prefix-stability-test.mjs --list
 ```
