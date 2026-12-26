@@ -26,15 +26,25 @@ describe('index static entry (no-JS/crawler fallback)', () => {
     expect(html).not.toMatch(/id="static-entry"[^>]*\bhidden\b/)
   })
 
-  it('contains a crawlable link for every non-pending shipped model (registry is source)', () => {
+  it('contains a crawlable link for every public chat model (registry is source)', () => {
     const block = staticEntryBlock(html)
-    const expected = SHIPPED_MODELS.filter(({ spec }) => !modelBranding(spec).pending)
+    // Same public-surface rule as landing.ts/model-switcher: no pending,
+    // no localWeightsOnly (weights not publicly hosted), no embedding-only.
+    const expected = SHIPPED_MODELS.filter(({ spec }) => {
+      const b = modelBranding(spec)
+      return !b.pending && !spec.localWeightsOnly && !(spec.embeddingOnly && !spec.decisionOnly)
+    })
     expect(expected.length).toBeGreaterThan(0)
     for (const { param, spec } of expected) {
       const b = modelBranding(spec)
       expect(block, `missing link for ${param} (${b.name})`).toContain(`href="zero-tvm.html?model=${param}"`)
       expect(block, `missing name for ${param}`).toContain(b.name)
       expect(block, `missing params for ${param}`).toContain(b.params)
+    }
+    // The catalog must not advertise local-only or embedding-only entries as public links.
+    const excluded = SHIPPED_MODELS.filter(({ spec }) => spec.localWeightsOnly || (spec.embeddingOnly && !spec.decisionOnly))
+    for (const { param } of excluded) {
+      expect(block, `local-only/non-chat model must not be linked: ${param}`).not.toContain(`href="zero-tvm.html?model=${param}"`)
     }
   })
 
