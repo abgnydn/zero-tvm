@@ -30,6 +30,7 @@ import { parseVariantFlags, ENGINE_GPU_FEATURES, type VariantFlags } from './var
 import { autoBranchFlagFromSearch } from './auto-branch.js'
 import { poolSave, poolTryRestore, poolConfigFor, type PoolConfig } from './kv-pool.js'
 import { specFromSearch, buildChatPromptFor, modelBranding } from './model-select.js'
+import { HostJobQueue, postTerminal } from './agent-host-queue.js'
 import {
   withTools, parseToolCalls, renderAssistantCalls, foldToolResults, toolDialectFor,
   type ToolDef, type ToolChatMessage,
@@ -220,7 +221,7 @@ async function main(): Promise<void> {
     if (saveTimer !== null) clearTimeout(saveTimer)
     saveTimer = self.setTimeout(() => {
       saveTimer = null
-      if (busy) return          // a job started; it will reschedule when done
+      if (jobQueue.busy) return          // a job started; it will reschedule when done
       saving = (async () => {
         try {
           const sv = await poolSave(engine, poolCfg())
@@ -255,24 +256,18 @@ class Emitter {
 }
 
 async function post(body: unknown): Promise<boolean> {
-  try {
-    const r = await fetch(`${SERVER}/agent/emit`, {
+  return postTerminal(
+    (b) => fetch(`${SERVER}/agent/emit`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-    })
-    return r.ok
-  } catch (e) {
-    logLine(`emit failed: ${(e as Error).message}`)
-    return false
-  }
+      body: JSON.stringify(b),
+    }),
+    body,
+    (e) => logLine(`emit failed: ${(e as Error).message}`),
+  )
 }
 
-let busy = false
-let activeJobId: string | null = null
-const localQueue: Job[] = []
-const recentDone = new Set<string>()
-const RECENT_DONE_MAX = 64
+const jobQueue = new HostJobQueue<Job>(64)
 
 async function run(job: Job): Promise<void> {
   // ONE AT A TIME. There is a single engine with a single KV cache; two
@@ -283,10 +278,9 @@ async function run(job: Job): Promise<void> {
   // job as "busy". Reconnect can replay an active/queued job: dedupe by id.
   // A replayed frame can also arrive AFTER completion (done POST in flight);
   // remember recent ids to avoid duplicate generation (best-effort, bounded).
-  if (activeJobId === job.id || localQueue.some((j) => j.id === job.id) || recentDone.has(job.id)) return
-  if (busy) { localQueue.push(job); return }
-  busy = true
-  activeJobId = job.id
+  // Queue/dedupe logic lives in agent-host-queue.ts (source-backed tests).
+  const decision = jobQueue.accept(job)
+  if (decision === 'drop' || decision === 'queued') return
   if (saveTimer !== null) { clearTimeout(saveTimer); saveTimer = null }
   const t0 = performance.now()
   const emit = new Emitter(job.id)
@@ -392,13 +386,7 @@ async function run(job: Job): Promise<void> {
     // Only remember after a delivered terminal: a lost POST means the server
     // may re-dispatch the same job and the host should retry (genuine retry),
     // not drop it as a duplicate.
-    if (terminalDelivered) {
-      recentDone.add(job.id)
-      if (recentDone.size > RECENT_DONE_MAX) recentDone.delete(recentDone.values().next().value!)
-    }
-    busy = false
-    activeJobId = null
-    const next = localQueue.shift()
+    const next = jobQueue.finish(job.id, terminalDelivered)
     if (next) void run(next)
     else scheduleSave()
   }
