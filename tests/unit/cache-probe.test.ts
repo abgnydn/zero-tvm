@@ -10,7 +10,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { isModelCached } from '../../src/zero-tvm/cache-probe.ts'
 import { planModel, planKey } from '../../src/zero-tvm/weight-loader-mlx.ts'
-import { LLAMA_3_2_1B_INSTRUCT_4BIT } from '../../src/compiler/model-spec.ts'
+import { opfsKey } from '../../src/zero-tvm/weight-loader.ts'
+import { LLAMA_3_2_1B_INSTRUCT_4BIT, PHI3 } from '../../src/compiler/model-spec.ts'
 
 function fakeOpfs(entries: Array<string | { name: string; size: number }>) {
   const map = new Map(entries.map((e) => typeof e === 'string' ? [e, 1] : [e.name, e.size]))
@@ -52,6 +53,42 @@ describe('isModelCached (MLX)', () => {
 
   it('returns true only when every plan is cached', async () => {
     vi.stubGlobal('navigator', fakeOpfs(keys))
+    expect(await isModelCached(spec)).toBe(true)
+  })
+})
+
+describe('isModelCached (MLC)', () => {
+  const spec = PHI3
+  const manifestName = spec.manifestName ?? 'ndarray-cache.json'
+  const shards = ['params_shard_1.bin', 'params_shard_2.bin']
+  const manifest = JSON.stringify({ records: shards.map((dataPath) => ({ dataPath })) })
+  const baseEntries = [
+    { name: manifestName, size: manifest.length, text: manifest },
+    ...shards.map((s) => ({ name: opfsKey(s), size: 100 })),
+  ]
+
+  function fakeMlcOpfs(entries: Array<{ name: string; size: number; text?: string }>) {
+    const map = new Map(entries.map((e) => [e.name, e]))
+    const dir = {
+      async getFileHandle(name: string) {
+        const e = map.get(name)
+        if (!e) throw new Error('missing ' + name)
+        return { async getFile() { return { size: e.size, async text() { return e.text ?? '{}' }, async arrayBuffer() { return new ArrayBuffer(e.size) } } } }
+      },
+    }
+    return { storage: { async getDirectory() { return { async getDirectoryHandle() { return dir } } } } }
+  }
+
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  it('returns false when a shard exists but is 0-byte (torn write)', async () => {
+    const entries = baseEntries.map((e) => e.name === opfsKey(shards[0]) ? { ...e, size: 0 } : e)
+    vi.stubGlobal('navigator', fakeMlcOpfs(entries))
+    expect(await isModelCached(spec)).toBe(false)
+  })
+
+  it('returns true when manifest and all shards are present', async () => {
+    vi.stubGlobal('navigator', fakeMlcOpfs(baseEntries))
     expect(await isModelCached(spec)).toBe(true)
   })
 })

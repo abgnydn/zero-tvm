@@ -94,10 +94,15 @@ export async function isModelCached(
       // Every shard the manifest names must be on disk, not just the last:
       // shards are fetched with bounded PARALLELISM, so completion order is
       // not manifest order and "the last one exists" proves nothing here.
+      // A 0-byte file is a torn write (the loader can leave an empty entry on
+      // interrupted download) and is not a usable shard.
       const shards = [...new Set((manifest.records ?? [])
         .map((r) => r.dataPath).filter((p): p is string => !!p))]
       if (shards.length === 0) return false
-      for (const p of shards) await dir.getFileHandle(opfsKey(p))
+      for (const p of shards) {
+        const sh = await dir.getFileHandle(opfsKey(p))
+        if ((await sh.getFile()).size === 0) return false
+      }
     }
     return true
   } catch {
