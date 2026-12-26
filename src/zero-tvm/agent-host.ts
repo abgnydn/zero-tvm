@@ -269,6 +269,8 @@ async function post(body: unknown): Promise<void> {
 let busy = false
 let activeJobId: string | null = null
 const localQueue: Job[] = []
+const recentDone = new Set<string>()
+const RECENT_DONE_MAX = 64
 
 async function run(job: Job): Promise<void> {
   // ONE AT A TIME. There is a single engine with a single KV cache; two
@@ -277,7 +279,9 @@ async function run(job: Job): Promise<void> {
   // arrive while this tab is still awaiting the previous done POST (busy not
   // cleared yet) — queue locally instead of rejecting a legitimately serialized
   // job as "busy". Reconnect can replay an active/queued job: dedupe by id.
-  if (activeJobId === job.id || localQueue.some((j) => j.id === job.id)) return
+  // A replayed frame can also arrive AFTER completion (done POST in flight);
+  // remember recent ids to avoid duplicate generation (best-effort, bounded).
+  if (activeJobId === job.id || localQueue.some((j) => j.id === job.id) || recentDone.has(job.id)) return
   if (busy) { localQueue.push(job); return }
   busy = true
   activeJobId = job.id
@@ -382,6 +386,8 @@ async function run(job: Job): Promise<void> {
     logLine(`${job.id.slice(0, 8)}  ERROR ${(e as Error).message}`)
     await post({ type: 'error', id: job.id, message: (e as Error).message })
   } finally {
+    recentDone.add(job.id)
+    if (recentDone.size > RECENT_DONE_MAX) recentDone.delete(recentDone.values().next().value!)
     busy = false
     activeJobId = null
     const next = localQueue.shift()
