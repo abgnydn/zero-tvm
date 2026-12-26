@@ -234,7 +234,7 @@ async function main(): Promise<void> {
   setStatus(`ready — ${spec.maxContext.toLocaleString()} token context, ${dialect}`, 'ok')
   logLine(`engine up: ${spec.id}, dialect ${dialect}`)
 
-const send = (body: string, signal: AbortSignal) => fetch(`${SERVER}/agent/emit`, {
+const send = (body: string, signal?: AbortSignal) => fetch(`${SERVER}/agent/emit`, {
   method: 'POST',
   headers: { 'content-type': 'application/json' },
   body,

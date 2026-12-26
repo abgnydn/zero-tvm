@@ -3,8 +3,8 @@
 ## Agent-host terminal delivery follow-up
 
 - PR #22 merge `cb58e0dc5aec026eb8aedd75f101a13d2111bb94` matched
-  `https://zerotvm.com/release-revision.txt`. The owner independently
-  confirmed PR/main CI and both deployments.
+  `https://zerotvm.com/release-revision.txt`. Dot independently checked
+  PR/main CI and both deployments.
 - A terminal POST withheld before receipt leaves a live SSE host connected
   with the first request active and the next queued. A single-attempt
   emitter failed the local Node regression against the server at `cb58e0d`.
@@ -16,6 +16,11 @@
 - Verification command: `node --experimental-strip-types --test
   tests/agent-terminal-delivery.test.mjs` (also in CI). Real server and host
   queue/emitter; fake generation and injected transport faults, no GPU.
+- Independent review of PR #23 at `b4afd2f` found that the new terminal
+  deadline also applied to deltas, dropping a simulated 3.2 s send.
+  Restricted the deadline to terminals. The real-server fixture now
+  asserts one delta send with no deadline, including when its response
+  is lost.
 
 ## 2026-12-22 — Session 1: environment, isolation, baseline, project setup
 

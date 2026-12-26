@@ -1,5 +1,5 @@
 type EmitMessage = { type: 'delta' | 'done' | 'error' }
-type Send = (serialized: string, signal: AbortSignal) => Promise<{ ok: boolean; status: number }>
+type Send = (serialized: string, signal?: AbortSignal) => Promise<{ ok: boolean; status: number }>
 
 /** Batched so a 60-token/s stream is ~15 POSTs/s rather than 60. */
 export class Emitter {
@@ -37,13 +37,15 @@ export class Emitter {
 }
 
 // The server treats a repeat terminal for a settled id as a successful no-op.
-// Deltas are not idempotent: an unread response may already have appended text.
+// Keep deltas single-attempt and retain their existing fetch deadline behavior:
+// an unread response may already have appended text, and a new deadline could
+// silently drop a slow delta before the terminal reports success.
 async function postTerminal(send: Send, body: string, terminal: boolean, log: (message: string) => void): Promise<boolean> {
   const backoff = terminal ? [0, 100, 300] : [0]
   for (const ms of backoff) {
     if (ms) await new Promise<void>((resolve) => setTimeout(resolve, ms))
     try {
-      const response = await send(body, AbortSignal.timeout(3000))
+      const response = await send(body, terminal ? AbortSignal.timeout(3000) : undefined)
       if (response.ok) return true
       log(`emit failed: HTTP ${response.status}`)
       if (response.status !== 408 && response.status !== 429 && response.status < 500) return false

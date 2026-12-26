@@ -67,6 +67,7 @@ test('terminal delivery against the real Node server', { timeout: 25000 }, async
       const client = new AbortController()
       const q = new HostJobQueue()
       const attempts = []
+      const deltaSignals = []
       const acks = []
       const logs = []
       const streaming = ['lost response', 'cancelled client', 'permanent rejection'].includes(mode)
@@ -87,6 +88,7 @@ test('terminal delivery against the real Node server', { timeout: 25000 }, async
           const { type } = JSON.parse(body)
           attempts.push(body)
           if (type === 'delta') {
+            deltaSignals.push(signal)
             const response = await deliver(body, signal)
             if (mode === 'lost response') {
               await response.json()
@@ -124,6 +126,7 @@ test('terminal delivery against the real Node server', { timeout: 25000 }, async
         }, (message) => logs.push(message))
         emit.push('one delta')
         await emit.flush()
+        assert.deepEqual(deltaSignals, [undefined], 'delta uses one send with no terminal deadline')
         if (mode === 'cancelled client') {
           const body = (await a).text()
           client.abort()
