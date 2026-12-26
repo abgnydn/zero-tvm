@@ -324,7 +324,12 @@ const server = createServer(async (req, res) => {
         closed = true
         job.closed = true
         const i = queue.indexOf(job)
-        if (i >= 0) queue.splice(i, 1)
+        if (i >= 0) {
+          queue.splice(i, 1)
+          // queued (never dispatched): reject so the handler exits; no slot held.
+          job.onError?.(new Error('client disconnected'))
+        }
+        // active: let the host's late terminal free the slot and settle.
       })
       try {
         const done = await new Promise((resolve, reject) => {
@@ -349,6 +354,7 @@ const server = createServer(async (req, res) => {
         })
       } catch (e) {
         pending.delete(id)
+        if (closed) return
         // 4xx for the same reason: these are context overflow, a busy tab, or a
         // dead tab — none of them get better by retrying.
         fail(res, 400, e.message)

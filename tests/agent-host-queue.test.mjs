@@ -233,5 +233,46 @@ const health = async (BASE) => (await fetch(`${BASE}/health`)).json()
   } finally { srv.kill() }
 }
 
+
+// 5) Non-streaming active disconnect + late error terminal: server must not crash, slot freed.
+{
+  const { srv, BASE } = startServer(8890)
+  try {
+    await until(async () => (await fetch(`${BASE}/health`)).ok, 15000, 'agent-server')
+    const seen = []
+    let buf = ''; let req = null
+    req = http.get(`${BASE}/agent/jobs?model=queue-test`, (res) => {
+      res.on('data', (c) => { buf += c.toString(); let i; while ((i = buf.indexOf('\n\n')) >= 0) { const frame = buf.slice(0,i); buf = buf.slice(i+2); for (const line of frame.split('\n')) { if (!line.startsWith('data: ')) continue; let job; try { job = JSON.parse(line.slice(6)) } catch { continue } if (!job?.id) continue; seen.push(job.id); /* do nothing: simulate host still working, then we'll emit late terminal */ } } })
+    })
+    await sleep(300)
+    const ac = new AbortController()
+    const p1 = post(BASE, '/v1/chat/completions', { messages: [{ role: 'user', content: 'one' }] }, { signal: ac.signal }).catch(e => ({ aborted: e.name || String(e) }))
+    await until(async () => seen.length >= 1, 3000, 'A dispatched')
+    // Disconnect client mid-run (non-streaming active).
+    ac.abort()
+    await sleep(200)
+    // Host emits late error terminal after client disconnect.
+    await emit(BASE, { id: seen[0], type: 'error', message: 'late boom' })
+    await sleep(300)
+    const hAfter = await health(BASE)
+    // Server must survive and free slot; next request should work.
+    const host2seen = []
+    // connect a fresh host handler for B
+    let buf2=''; let req2=null; let busy=false; let activeId=null; const localQueue=[]
+    const run = (job) => { if (activeId===job.id || localQueue.some(j=>j.id===job.id)) return; if (busy){localQueue.push(job);return;} busy=true; activeId=job.id; void (async()=>{ try { await sleep(20); await emit(BASE,{id:job.id,type:'done',text:'after-late-error',finishReason:'stop',usage:{prompt_tokens:1,completion_tokens:1,total_tokens:2}}) } finally { busy=false; activeId=null; const next=localQueue.shift(); if(next) run(next) } })() }
+    req2 = http.get(`${BASE}/agent/jobs?model=queue-test`, (res)=>{ res.on('data',(c)=>{ buf2+=c.toString(); let i; while((i=buf2.indexOf('\n\n'))>=0){ const frame=buf2.slice(0,i); buf2=buf2.slice(i+2); for(const line of frame.split('\n')){ if(!line.startsWith('data: ')) continue; let job; try{job=JSON.parse(line.slice(6))}catch{continue} if(!job?.id) continue; host2seen.push(job.id); run(job) } } }) })
+    await sleep(200)
+    const p2 = completion(BASE, 'two')
+    const r2 = await p2
+    await sleep(300)
+    const h = await health(BASE)
+    check('late error after non-streaming disconnect: slot freed', hAfter.queued === 0 && hAfter.pending === 0 && hAfter.active === null, JSON.stringify(hAfter))
+    check('late error after non-streaming disconnect: server survives, next request ok', r2.status === 200 && r2.body?.choices?.[0]?.message?.content === 'after-late-error', `status=${r2.status} body=${JSON.stringify(r2.body?.choices?.[0]?.message?.content)}`)
+    check('late error after non-streaming disconnect: queue drains', h.queued === 0 && h.pending === 0 && h.active === null, JSON.stringify(h))
+    try { req?.destroy() } catch {}
+    try { req2?.destroy() } catch {}
+  } finally { srv.kill() }
+}
+
 console.log(failed ? `\n${failed} FAILURES` : '\nall checks passed')
 process.exit(failed ? 1 : 0)
