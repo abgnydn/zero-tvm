@@ -118,7 +118,7 @@ const MUTATIONS = [
     expect: 'kv-alloc-matches-flags.test.ts',
     defect: 'the engine ignoring the ?kv8 variant flag and defaulting to f16',
     shipped: 'the agent host, both room paths and validate ran f16 while their flags said int8',
-    file: 'src/zero-tvm/engine-core.ts',
+    file: 'src/zero-tvm/kv-layout.ts',
     find: '  return variants.int8KV ?? false',
     replace: '  return false',
   },
