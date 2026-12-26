@@ -254,21 +254,25 @@ class Emitter {
   }
 }
 
-async function post(body: unknown): Promise<void> {
+async function post(body: unknown): Promise<boolean> {
   try {
-    await fetch(`${SERVER}/agent/emit`, {
+    const r = await fetch(`${SERVER}/agent/emit`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),
     })
+    return r.ok
   } catch (e) {
     logLine(`emit failed: ${(e as Error).message}`)
+    return false
   }
 }
 
 let busy = false
 let activeJobId: string | null = null
 const localQueue: Job[] = []
+const recentDone = new Set<string>()
+const RECENT_DONE_MAX = 64
 
 async function run(job: Job): Promise<void> {
   // ONE AT A TIME. There is a single engine with a single KV cache; two
@@ -277,13 +281,16 @@ async function run(job: Job): Promise<void> {
   // arrive while this tab is still awaiting the previous done POST (busy not
   // cleared yet) — queue locally instead of rejecting a legitimately serialized
   // job as "busy". Reconnect can replay an active/queued job: dedupe by id.
-  if (activeJobId === job.id || localQueue.some((j) => j.id === job.id)) return
+  // A replayed frame can also arrive AFTER completion (done POST in flight);
+  // remember recent ids to avoid duplicate generation (best-effort, bounded).
+  if (activeJobId === job.id || localQueue.some((j) => j.id === job.id) || recentDone.has(job.id)) return
   if (busy) { localQueue.push(job); return }
   busy = true
   activeJobId = job.id
   if (saveTimer !== null) { clearTimeout(saveTimer); saveTimer = null }
   const t0 = performance.now()
   const emit = new Emitter(job.id)
+  let terminalDelivered = false
   try {
     if (saving) await saving          // never generate over a readback
     // An assistant turn that called a tool arrives as
@@ -364,7 +371,7 @@ async function run(job: Job): Promise<void> {
       + `  ${(ids.length / secs).toFixed(1)} tok/s`
       + (toolCalls.length ? `  ${toolCalls.length} tool call(s)` : ''))
 
-    await post({
+    terminalDelivered = await post({
       type: 'done',
       id: job.id,
       text: parsed.text,
@@ -380,8 +387,15 @@ async function run(job: Job): Promise<void> {
   } catch (e) {
     await emit.flush()
     logLine(`${job.id.slice(0, 8)}  ERROR ${(e as Error).message}`)
-    await post({ type: 'error', id: job.id, message: (e as Error).message })
+    terminalDelivered = await post({ type: 'error', id: job.id, message: (e as Error).message })
   } finally {
+    // Only remember after a delivered terminal: a lost POST means the server
+    // may re-dispatch the same job and the host should retry (genuine retry),
+    // not drop it as a duplicate.
+    if (terminalDelivered) {
+      recentDone.add(job.id)
+      if (recentDone.size > RECENT_DONE_MAX) recentDone.delete(recentDone.values().next().value!)
+    }
     busy = false
     activeJobId = null
     const next = localQueue.shift()
