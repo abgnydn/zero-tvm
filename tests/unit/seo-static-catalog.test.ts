@@ -21,12 +21,14 @@ function staticEntryBlock(source: string): string {
 
 describe('index static entry (no-JS/crawler fallback)', () => {
   it('exposes the product H1 in raw HTML', () => {
-    expect(html).toContain('<h1>Run an LLM in your browser tab.</h1>')
+    const h1s = html.match(/<h1\b[^>]*>[\s\S]*?<\/h1>/gi) ?? []
+    expect(h1s).toHaveLength(1)
+    expect(h1s[0]).toContain('Run an LLM in your browser tab.')
     expect(html).toContain('id="static-entry"')
     expect(html).not.toMatch(/id="static-entry"[^>]*\bhidden\b/)
   })
 
-  it('contains a crawlable link for every public chat model (registry is source)', () => {
+  it('contains an exact crawlable link per public chat model (registry is source)', () => {
     const block = staticEntryBlock(html)
     // Same public-surface rule as landing.ts/model-switcher: no pending,
     // no localWeightsOnly (weights not publicly hosted), no embedding-only.
@@ -35,17 +37,18 @@ describe('index static entry (no-JS/crawler fallback)', () => {
       return !b.pending && !spec.localWeightsOnly && !(spec.embeddingOnly && !spec.decisionOnly)
     })
     expect(expected.length).toBeGreaterThan(0)
-    for (const { param, spec } of expected) {
+
+    const links = [...block.matchAll(/<li><a href="(zero-tvm\.html\?model=[^"]*)">([^<]+)<\/a><\/li>/g)]
+      .map((m) => ({ href: m[1], label: m[2] }))
+    const expectedLinks = expected.map(({ param, spec }) => {
       const b = modelBranding(spec)
-      expect(block, `missing link for ${param} (${b.name})`).toContain(`href="zero-tvm.html?model=${param}"`)
-      expect(block, `missing name for ${param}`).toContain(b.name)
-      expect(block, `missing params for ${param}`).toContain(b.params)
-    }
-    // The catalog must not advertise local-only or embedding-only entries as public links.
-    const excluded = SHIPPED_MODELS.filter(({ spec }) => spec.localWeightsOnly || (spec.embeddingOnly && !spec.decisionOnly))
-    for (const { param } of excluded) {
-      expect(block, `local-only/non-chat model must not be linked: ${param}`).not.toContain(`href="zero-tvm.html?model=${param}"`)
-    }
+      return { href: `zero-tvm.html?model=${param}`, label: `${b.name} — ${b.params}` }
+    })
+    expect(links).toEqual(expectedLinks)
+
+    // No extra model= links of any kind inside the block.
+    const allModelHrefs = [...block.matchAll(/href="(zero-tvm\.html\?model=[^"]*)"/g)].map((m) => m[1])
+    expect(allModelHrefs).toEqual(expectedLinks.map((l) => l.href))
   })
 
   it('keeps the static description factual and non-empty', () => {
