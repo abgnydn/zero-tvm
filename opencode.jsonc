@@ -28,6 +28,17 @@
   "small_model": "opencode-go/mimo-v2.6-flash",
   "instructions": ["docs/engineering/AGENT_PROTOCOL.md"],
 
+  // Native context compaction (V2 schema). Keeps long autonomous sessions stable
+  // without manual restart. Values verified against https://opencode.ai/config.json.
+  "compaction": {
+    "auto": true,
+    "background": false,
+    "keep": {
+      "tokens": 15000
+    },
+    "buffer": "30%"
+  },
+
   // Model roster. The main orchestrator runs on opencode-go/deepseek-v4.1-flash#max
   // (owner-selected 2026-12-22; half price of the fast tier). Specialist agents remain pinned to
   // opencode/*-free models (catalog cost input=0 / output=0) as their primary,
