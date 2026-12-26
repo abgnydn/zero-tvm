@@ -383,9 +383,16 @@ const server = createServer(async (req, res) => {
     res.on('close', () => {
       if (res.writableEnded) return
       closed = true
-      pending.delete(id)
       const qi = queue.findIndex((j) => j.id === id)
-      if (qi >= 0) queue.splice(qi, 1)
+      if (qi >= 0) {
+        queue.splice(qi, 1)
+        pending.delete(id)
+        // queued (never dispatched): reject so the handler exits; no slot held.
+        job.onError(new Error('client disconnected'))
+        return
+      }
+      // active: keep pending so reconnect re-dispatches the same job and a late
+      // terminal can still settle the handler/slot. Do not free activeId here.
     })
 
     try {
@@ -416,10 +423,12 @@ const server = createServer(async (req, res) => {
         // Mid-stream there is no status code left to set, so the error has to
         // ride the stream. Clients differ on what they surface; both a chunk
         // and an error frame are sent so neither shows a silent empty reply.
-        send({ error: { message: e.message, type: 'server_error' } })
-        chunk({ content: `\n\n[zero-tvm error: ${e.message}]` }, 'stop')
-        res.write('data: [DONE]\n\n')
-        res.end()
+        try {
+          send({ error: { message: e.message, type: 'server_error' } })
+          chunk({ content: `\n\n[zero-tvm error: ${e.message}]` }, 'stop')
+          res.write('data: [DONE]\n\n')
+          res.end()
+        } catch { /* client already gone */ }
       }
     }
     return

@@ -274,5 +274,104 @@ const health = async (BASE) => (await fetch(`${BASE}/health`)).json()
   } finally { srv.kill() }
 }
 
+
+// 6) Streaming queued abort: queue drops, handler settles, later requests work.
+{
+  const { srv, BASE } = startServer(8889)
+  try {
+    await until(async () => (await fetch(`${BASE}/health`)).ok, 15000, 'agent-server')
+    const seen = []; let buf=''; let req=null
+    req = http.get(`${BASE}/agent/jobs?model=queue-test`, (res) => { res.on('data',(c)=>{ buf+=c.toString(); let i; while((i=buf.indexOf('\n\n'))>=0){ const frame=buf.slice(0,i); buf=buf.slice(i+2); for(const line of frame.split('\n')){ if(!line.startsWith('data: ')) continue; let job; try{job=JSON.parse(line.slice(6))}catch{continue} if(!job?.id) continue; seen.push(job.id); void (async()=>{ await sleep(30); await emit(BASE,{id:job.id,type:'done',text:'ok',finishReason:'stop',usage:{prompt_tokens:1,completion_tokens:1,total_tokens:2}}) })() } } }) })
+    await sleep(300)
+    const p1 = completion(BASE,'one')
+    await until(async()=>seen.length>=1,3000,'A dispatched')
+    const ac = new AbortController()
+    const p2 = post(BASE,'/v1/chat/completions',{messages:[{role:'user',content:'two'}],stream:true},{signal:ac.signal}).catch(e=>({aborted:e.name||String(e)}))
+    await sleep(250)
+    ac.abort()
+    await p2
+    await sleep(200)
+    const hMid = await health(BASE)
+    const r1 = await p1
+    await sleep(300)
+    const p3 = completion(BASE,'three')
+    const r3 = await p3
+    const h = await health(BASE)
+    check('stream queued abort: queue dropped', hMid.queued===0, JSON.stringify(hMid))
+    check('stream queued abort: active completes', r1.status===200, `status=${r1.status}`)
+    check('stream queued abort: later request works (handler settled)', r3.status===200, `status=${r3.status}`)
+    check('stream queued abort: drains', h.queued===0 && h.pending===0 && h.active===null, JSON.stringify(h))
+    try{req?.destroy()}catch{}
+  } finally { srv.kill() }
+}
+
+// 7) Streaming active disconnect + late terminal: keep pending, slot freed by terminal.
+{
+  const { srv, BASE } = startServer(8888)
+  try {
+    await until(async () => (await fetch(`${BASE}/health`)).ok, 15000, 'agent-server')
+    const seen = []; let buf=''; let req=null
+    req = http.get(`${BASE}/agent/jobs?model=queue-test`, (res) => { res.on('data',(c)=>{ buf+=c.toString(); let i; while((i=buf.indexOf('\n\n'))>=0){ const frame=buf.slice(0,i); buf=buf.slice(i+2); for(const line of frame.split('\n')){ if(!line.startsWith('data: ')) continue; let job; try{job=JSON.parse(line.slice(6))}catch{continue} if(!job?.id) continue; seen.push(job.id) /* no auto-done */ } } }) })
+    await sleep(300)
+    const ac = new AbortController()
+    // Start streaming request, then disconnect client while active.
+    const p1 = post(BASE,'/v1/chat/completions',{messages:[{role:'user',content:'one'}],stream:true},{signal:ac.signal}).catch(e=>({aborted:e.name||String(e)}))
+    await until(async()=>seen.length>=1,3000,'A dispatched')
+    await sleep(100)
+    ac.abort()
+    await sleep(200)
+    const hMid = await health(BASE)
+    // late terminal from host
+    await emit(BASE,{id:seen[0],type:'done',text:'late',finishReason:'stop',usage:{prompt_tokens:1,completion_tokens:1,total_tokens:2}})
+    await sleep(300)
+    const hAfter = await health(BASE)
+    // server must accept next request (slot freed)
+    // reconnect a fresh host that answers
+    let buf2=''; let req2=null
+    req2 = http.get(`${BASE}/agent/jobs?model=queue-test`, (res)=>{ res.on('data',(c)=>{ buf2+=c.toString(); let i; while((i=buf2.indexOf('\n\n'))>=0){ const frame=buf2.slice(0,i); buf2=buf2.slice(i+2); for(const line of frame.split('\n')){ if(!line.startsWith('data: ')) continue; let job; try{job=JSON.parse(line.slice(6))}catch{continue} if(!job?.id) continue; void (async()=>{ await sleep(20); await emit(BASE,{id:job.id,type:'done',text:'next-ok',finishReason:'stop',usage:{prompt_tokens:1,completion_tokens:1,total_tokens:2}}) })() } } }) })
+    await sleep(200)
+    const r2 = await completion(BASE,'two')
+    await sleep(300)
+    const h = await health(BASE)
+    check('stream active disconnect: pending kept until terminal', hMid.active !== null && hMid.pending === 1, JSON.stringify(hMid))
+    check('stream active disconnect: late terminal frees slot', hAfter.queued===0 && hAfter.pending===0 && hAfter.active===null, JSON.stringify(hAfter))
+    check('stream active disconnect: next request works', r2.status===200 && r2.body?.choices?.[0]?.message?.content==='next-ok', `status=${r2.status} body=${JSON.stringify(r2.body?.choices?.[0]?.message?.content)}`)
+    check('stream active disconnect: drains', h.queued===0 && h.pending===0 && h.active===null, JSON.stringify(h))
+    try{req?.destroy()}catch{}; try{req2?.destroy()}catch{}
+  } finally { srv.kill() }
+}
+
+// 8) Streaming active disconnect + reconnect before terminal: no double-dispatch.
+{
+  const { srv, BASE } = startServer(8887)
+  try {
+    await until(async () => (await fetch(`${BASE}/health`)).ok, 15000, 'agent-server')
+    const seen = []; let buf=''; let req=null
+    const attach = () => {
+      req = http.get(`${BASE}/agent/jobs?model=queue-test`, (res) => { res.on('data',(c)=>{ buf+=c.toString(); let i; while((i=buf.indexOf('\n\n'))>=0){ const frame=buf.slice(0,i); buf=buf.slice(i+2); for(const line of frame.split('\n')){ if(!line.startsWith('data: ')) continue; let job; try{job=JSON.parse(line.slice(6))}catch{continue} if(!job?.id) continue; seen.push(job.id) } } }) })
+    }
+    attach()
+    await sleep(300)
+    const ac = new AbortController()
+    const p1 = post(BASE,'/v1/chat/completions',{messages:[{role:'user',content:'one'}],stream:true},{signal:ac.signal}).catch(e=>({aborted:e.name||String(e)}))
+    await until(async()=>seen.length>=1,3000,'A dispatched')
+    await sleep(100)
+    ac.abort(); await sleep(150)
+    // Reconnect before late terminal — server must re-dispatch same A (pending kept), not next job.
+    try{req?.destroy()}catch{}; buf=''; await sleep(100); attach()
+    await sleep(400)
+    const seenAfterReconnect = seen.slice()
+    // now send late terminal for A
+    await emit(BASE,{id:seen[0],type:'done',text:'late-a',finishReason:'stop',usage:{prompt_tokens:1,completion_tokens:1,total_tokens:2}})
+    await sleep(400)
+    const h = await health(BASE)
+    // Only A should have been dispatched (possibly replayed once) — no B.
+    const unique = [...new Set(seenAfterReconnect)]
+    check('reconnect before terminal: no new job dispatched (only A replayed)', unique.length===1 && unique[0]===seen[0], `seen=${JSON.stringify(seenAfterReconnect.map(x=>x.slice(0,4)))}`)
+    check('reconnect before terminal: queue drains after late terminal', h.queued===0 && h.pending===0 && h.active===null, JSON.stringify(h))
+    try{req?.destroy()}catch{}
+  } finally { srv.kill() }
+}
+
 console.log(failed ? `\n${failed} FAILURES` : '\nall checks passed')
 process.exit(failed ? 1 : 0)
