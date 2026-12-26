@@ -1,18 +1,10 @@
 #!/usr/bin/env node
-// AGENT-HOST-QUEUE-TEST — a host must not drop a server-serialized job as "busy".
+// AGENT-HOST-QUEUE-TEST — serialized jobs must survive the host busy window.
 //
 //   node tests/agent-host-queue.test.mjs
 //
-// The server dispatches the next queued job as soon as it receives the previous
-// job's done POST (agent-server.mjs finishJob -> pumpQueue). The host POSTs
-// done, then clears its busy flag in finally — so the next SSE job can arrive
-// while the host is still awaiting the done POST response (busy still true).
-// The old agent-host rejected that job with "busy..." and the server surfaced a
-// 400 to the client, dropping a legitimately serialized request. The fixed host
-// queues locally and runs after the current job finishes.
-//
-// No browser, no GPU, no weights: fake host speaks the same SSE/emit contract
-// as agent-host.ts.
+// No browser/GPU/weights. Uses real agent-server.mjs; fake host speaks the same
+// SSE/emit contract as agent-host.ts.
 
 import { spawn } from 'node:child_process'
 import { resolve, dirname } from 'node:path'
@@ -20,10 +12,9 @@ import { fileURLToPath } from 'node:url'
 import http from 'node:http'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-
 let failed = 0
 const check = (name, ok, detail = '') => {
-  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name.padEnd(56)} ${detail}`)
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name.padEnd(62)} ${detail}`)
   if (!ok) failed++
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -31,111 +22,216 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 async function until(fn, ms, what) {
   const t0 = Date.now()
   for (;;) {
-    try { if (await fn()) return } catch { /* not up yet */ }
+    try { if (await fn()) return } catch {}
     if (Date.now() - t0 > ms) throw new Error(`timed out waiting for ${what}`)
-    await sleep(100)
+    await sleep(80)
   }
 }
-function post(BASE, path, body) {
-  return fetch(`${BASE}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+function post(BASE, path, body, opts = {}) {
+  return fetch(`${BASE}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), ...opts })
 }
 const emit = (BASE, msg) => post(BASE, '/agent/emit', msg).then((r) => r.json())
 
 function startServer(port) {
   const srv = spawn('node', [resolve(ROOT, 'scripts/agent-server.mjs')], {
-    env: { ...process.env, PORT: String(port) },
-    stdio: ['ignore', 'ignore', 'inherit'],
+    env: { ...process.env, PORT: String(port) }, stdio: ['ignore', 'ignore', 'inherit'],
   })
   return { srv, BASE: `http://127.0.0.1:${port}` }
 }
 
-// Fake host mirrors agent-host.ts. When rejectOnBusy=true it reproduces the
-// old bug; when false it uses the fixed local-queue behavior.
-function fakeHost(BASE, { rejectOnBusy }) {
+// Fake host mirrors agent-host.ts FIXED behavior: local FIFO + dedupe by id.
+function fakeHost(BASE) {
   const seen = []
+  const events = [] // {type,id,at}
   const localQueue = []
   let busy = false
+  let activeId = null
   let buf = ''
+  let req = null
+  let resRef = null
+
   const run = (job) => {
-    if (busy) {
-      if (rejectOnBusy) {
-        void emit(BASE, { type: 'error', id: job.id, message: 'busy: this tab serves one request at a time' })
-        return
-      }
-      localQueue.push(job)
-      return
-    }
+    if (activeId === job.id || localQueue.some((j) => j.id === job.id)) { events.push({ type: 'deduped', id: job.id }); return }
+    if (busy) { localQueue.push(job); events.push({ type: 'queued-local', id: job.id }); return }
     busy = true
+    activeId = job.id
+    events.push({ type: 'start', id: job.id })
     void (async () => {
       try {
-        await sleep(30) // generation
-        // Post done; keep busy=true while awaiting response so the server's
-        // next SSE dispatch (which happens before emit response) arrives during
-        // the busy window. This is the deterministic race window.
+        await sleep(30)
+        // Emit multiple deltas (must NOT free server slot).
+        await emit(BASE, { id: job.id, type: 'delta', text: 'a' })
+        await sleep(80)
+        await emit(BASE, { id: job.id, type: 'delta', text: 'b' })
+        await sleep(80)
+        // Keep busy true across the done POST response window (race window).
         const p = emit(BASE, { id: job.id, type: 'done', text: `answer-${seen.indexOf(job.id) + 1}`, finishReason: 'stop', usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } })
-        await sleep(300)
+        await sleep(250)
         await p
+        events.push({ type: 'done', id: job.id })
+      } catch (e) {
+        events.push({ type: 'emit-error', id: job.id, err: String(e) })
       } finally {
         busy = false
+        activeId = null
         const next = localQueue.shift()
         if (next) run(next)
       }
     })()
   }
-  const req = http.get(`${BASE}/agent/jobs?model=queue-test`, (res) => {
-    res.on('data', (c) => {
-      buf += c.toString()
-      let i
-      while ((i = buf.indexOf('\n\n')) >= 0) {
-        const frame = buf.slice(0, i); buf = buf.slice(i + 2)
-        for (const line of frame.split('\n')) {
-          if (!line.startsWith('data: ')) continue
-          let job; try { job = JSON.parse(line.slice(6)) } catch { continue }
-          if (!job?.id) continue
-          seen.push(job.id)
-          run(job)
-        }
-      }
-    })
-  })
-  return { close: () => req.destroy(), get seen() { return seen } }
-}
 
-async function scenario(rejectOnBusy, port) {
-  const { srv, BASE } = startServer(port)
-  try {
-    await until(async () => (await fetch(`${BASE}/health`)).ok, 15000, 'agent-server')
-    const host = fakeHost(BASE, { rejectOnBusy })
-    await sleep(300)
-    // Two pipelined requests: server serializes; host sees the second during busy window.
-    const p1 = post(BASE, '/v1/chat/completions', { messages: [{ role: 'user', content: 'one' }] }).then(async r => ({ status: r.status, body: await r.json() }))
-    const p2 = post(BASE, '/v1/chat/completions', { messages: [{ role: 'user', content: 'two' }] }).then(async r => ({ status: r.status, body: await r.json() }))
-    const results = await Promise.all([p1, p2])
-    await sleep(800)
-    const h = await (await fetch(`${BASE}/health`)).json()
-    host.close()
-    return { results, health: h, seen: host.seen.length }
-  } finally {
-    srv.kill()
+  const attach = () => {
+    req = http.get(`${BASE}/agent/jobs?model=queue-test`, (res) => {
+      resRef = res
+      res.on('data', (c) => {
+        buf += c.toString()
+        let i
+        while ((i = buf.indexOf('\n\n')) >= 0) {
+          const frame = buf.slice(0, i); buf = buf.slice(i + 2)
+          for (const line of frame.split('\n')) {
+            if (!line.startsWith('data: ')) continue
+            let job; try { job = JSON.parse(line.slice(6)) } catch { continue }
+            if (!job?.id) continue
+            seen.push(job.id)
+            events.push({ type: 'dispatch', id: job.id })
+            run(job)
+          }
+        }
+      })
+    })
+  }
+
+  attach()
+  return {
+    close: () => { try { req?.destroy() } catch {} },
+    reconnect: async () => { try { req?.destroy() } catch {}; buf = ''; await sleep(100); attach(); },
+    get seen() { return seen },
+    get events() { return events },
+    get localQueueLen() { return localQueue.length },
+    get busy() { return busy },
   }
 }
 
-// RED baseline: old host behavior (reject on busy) drops the serialized second job.
+const completion = (BASE, text, opts = {}) => post(BASE, '/v1/chat/completions', { messages: [{ role: 'user', content: text }] }, opts).then(async r => ({ status: r.status, body: await r.json() })).catch(e => ({ err: String(e?.name || e) }))
+const health = async (BASE) => (await fetch(`${BASE}/health`)).json()
+
+// 1) Multi-delta must NOT dispatch next queued job early; FIFO preserved.
 {
-  const r = await scenario(true, 8894)
-  const dropped = r.results.some(x => x.status === 400 && /busy/i.test(x.body?.error?.message || ''))
-  check('RED: old busy-reject drops serialized job (baseline)', dropped, `statuses ${r.results.map(x=>x.status).join(',')} err=${JSON.stringify(r.results.find(x=>x.status===400)?.body?.error?.message || '')}`)
-  check('RED: queue still drains after drop', r.health.queued === 0 && r.health.pending === 0, JSON.stringify(r.health))
+  const { srv, BASE } = startServer(8894)
+  try {
+    await until(async () => (await fetch(`${BASE}/health`)).ok, 15000, 'agent-server')
+    const host = fakeHost(BASE)
+    await sleep(300)
+    const p1 = completion(BASE, 'one')
+    await until(async () => host.seen.length >= 1, 3000, 'A dispatched')
+    const p2 = completion(BASE, 'two')
+    // While A is still generating (deltas in flight), B must NOT be dispatched.
+    await sleep(120) // after first delta window but before A done
+    const dispatchedBeforeDone = host.events.filter(e => e.type === 'dispatch').length
+    const aStarted = host.events.find(e => e.type === 'start')?.id
+    const r = await Promise.all([p1, p2])
+    await sleep(500)
+    const h = await health(BASE)
+    check('multi-delta: B not dispatched before A done', dispatchedBeforeDone === 1, `dispatches=${dispatchedBeforeDone} events=${JSON.stringify(host.events.map(e=>e.type+':'+e.id.slice(0,4)))}`)
+    check('multi-delta: both requests 200', r.every(x => x.status === 200), `statuses ${r.map(x=>x.status).join(',')}`)
+    check('multi-delta: FIFO answers', r[0].body?.choices?.[0]?.message?.content === 'answer-1' && r[1].body?.choices?.[0]?.message?.content === 'answer-2', JSON.stringify(r.map(x=>x.body?.choices?.[0]?.message?.content)))
+    check('multi-delta: queue drains', h.queued === 0 && h.pending === 0 && h.active === null, JSON.stringify(h))
+    host.close()
+  } finally { srv.kill() }
 }
 
-// GREEN: fixed host behavior (local queue) serves both jobs.
+// 2) Same-host reconnect while A active replays A; host dedupes (no double run).
 {
-  const r = await scenario(false, 8893)
-  check('GREEN: both requests succeed (no spurious busy)', r.results.every(x => x.status === 200), `statuses ${r.results.map(x=>x.status).join(',')}`)
-  check('GREEN: both requests get answers', r.results.every(x => typeof x.body?.choices?.[0]?.message?.content === 'string'), JSON.stringify(r.results.map(x=>x.body?.choices?.[0]?.message?.content)))
-  check('GREEN: host saw both jobs', r.seen === 2, `${r.seen} jobs`)
-  check('GREEN: queue drains to zero', r.health.queued === 0 && r.health.pending === 0 && r.health.active === null, JSON.stringify(r.health))
+  const { srv, BASE } = startServer(8893)
+  try {
+    await until(async () => (await fetch(`${BASE}/health`)).ok, 15000, 'agent-server')
+    const host = fakeHost(BASE)
+    await sleep(300)
+    const p1 = completion(BASE, 'one')
+    await until(async () => host.seen.length >= 1, 3000, 'A dispatched')
+    // Reconnect while A is active; server should replay A, host should dedupe.
+    await host.reconnect()
+    await sleep(400)
+    const r1 = await p1
+    await sleep(400)
+    const h = await health(BASE)
+    const starts = host.events.filter(e => e.type === 'start').length
+    const deduped = host.events.filter(e => e.type === 'deduped').length
+    check('reconnect: A completes once', r1.status === 200 && r1.body?.choices?.[0]?.message?.content === 'answer-1', `status ${r1.status} body=${JSON.stringify(r1.body?.choices?.[0]?.message?.content)}`)
+    check('reconnect: host did not start A twice', starts === 1, `starts=${starts} deduped=${deduped} events=${JSON.stringify(host.events.map(e=>e.type))}`)
+    check('reconnect: duplicate dispatch was deduped or absent', deduped >= 1 || host.seen.filter((id,i)=>host.seen.indexOf(id)!==i).length === 0, `seen=${host.seen.length} deduped=${deduped}`)
+    check('reconnect: queue drains', h.queued === 0 && h.pending === 0 && h.active === null, JSON.stringify(h))
+    host.close()
+  } finally { srv.kill() }
 }
 
-console.log(failed ? '\nHOST QUEUE BROKEN' : '\nserialized jobs survive host busy window')
+// 3) Disconnect/late terminal: queued streaming client aborts, active job's late done frees slot.
+{
+  const { srv, BASE } = startServer(8892)
+  try {
+    await until(async () => (await fetch(`${BASE}/health`)).ok, 15000, 'agent-server')
+    const host = fakeHost(BASE)
+    await sleep(300)
+    const p1 = completion(BASE, 'one')
+    await until(async () => host.seen.length >= 1, 3000, 'A dispatched')
+    const ac = new AbortController()
+    const p2 = post(BASE, '/v1/chat/completions', { messages: [{ role: 'user', content: 'two' }], stream: true }, { signal: ac.signal }).catch(e => ({ aborted: e.name }))
+    await sleep(250)
+    ac.abort()
+    const r2 = await p2
+    await sleep(200)
+    const hMid = await health(BASE)
+    // A still running; aborted B should be gone from queue.
+    check('disconnect: aborted queued request drops from queue', hMid.queued === 0, JSON.stringify(hMid))
+    const r1 = await p1
+    await sleep(500)
+    const h = await health(BASE)
+    check('disconnect: active A still completes after queued abort', r1.status === 200, `status ${r1.status}`)
+    check('disconnect: late terminal frees slot / queue drains', h.queued === 0 && h.pending === 0 && h.active === null, JSON.stringify(h))
+    check('disconnect: client saw abort', r2.aborted === 'AbortError' || r2.err === 'AbortError' || r2.status === 200, JSON.stringify(r2).slice(0,120))
+    host.close()
+  } finally { srv.kill() }
+}
+
+// 4) Error path: host emits error for active job; next queued job still runs.
+{
+  const { srv, BASE } = startServer(8891)
+  try {
+    await until(async () => (await fetch(`${BASE}/health`)).ok, 15000, 'agent-server')
+    // Custom host: first job errors, second succeeds.
+    const seen = []
+    let buf = ''; let req = null; let busy = false; let activeId = null; const localQueue = []
+    const run = (job) => {
+      if (activeId === job.id || localQueue.some(j => j.id === job.id)) return
+      if (busy) { localQueue.push(job); return }
+      busy = true; activeId = job.id
+      void (async () => {
+        try {
+          await sleep(30)
+          if (seen.indexOf(job.id) === 0) {
+            await emit(BASE, { id: job.id, type: 'error', message: 'boom' })
+          } else {
+            await emit(BASE, { id: job.id, type: 'done', text: 'ok-after-error', finishReason: 'stop', usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } })
+          }
+        } finally { busy = false; activeId = null; const next = localQueue.shift(); if (next) run(next) }
+      })()
+    }
+    req = http.get(`${BASE}/agent/jobs?model=queue-test`, (res) => {
+      res.on('data', (c) => { buf += c.toString(); let i; while ((i = buf.indexOf('\n\n')) >= 0) { const frame = buf.slice(0,i); buf = buf.slice(i+2); for (const line of frame.split('\n')) { if (!line.startsWith('data: ')) continue; let job; try { job = JSON.parse(line.slice(6)) } catch { continue } if (!job?.id) continue; seen.push(job.id); run(job) } } })
+    })
+    await sleep(300)
+    const p1 = completion(BASE, 'one')
+    await sleep(100)
+    const p2 = completion(BASE, 'two')
+    const r = await Promise.all([p1, p2])
+    await sleep(400)
+    const h = await health(BASE)
+    check('error path: first request surfaces error', r[0].status === 400 && /boom/.test(r[0].body?.error?.message || ''), `status=${r[0].status} msg=${JSON.stringify(r[0].body?.error?.message)}`)
+    check('error path: second request still succeeds (FIFO continues)', r[1].status === 200 && r[1].body?.choices?.[0]?.message?.content === 'ok-after-error', `status=${r[1].status} body=${JSON.stringify(r[1].body?.choices?.[0]?.message?.content)}`)
+    check('error path: queue drains', h.queued === 0 && h.pending === 0 && h.active === null, JSON.stringify(h))
+    try { req?.destroy() } catch {}
+  } finally { srv.kill() }
+}
+
+console.log(failed ? `\n${failed} FAILURES` : '\nall checks passed')
 process.exit(failed ? 1 : 0)

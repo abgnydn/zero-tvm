@@ -267,6 +267,7 @@ async function post(body: unknown): Promise<void> {
 }
 
 let busy = false
+let activeJobId: string | null = null
 const localQueue: Job[] = []
 
 async function run(job: Job): Promise<void> {
@@ -275,14 +276,16 @@ async function run(job: Job): Promise<void> {
   // fluent nonsense. The server serializes jobs, but its next SSE dispatch can
   // arrive while this tab is still awaiting the previous done POST (busy not
   // cleared yet) — queue locally instead of rejecting a legitimately serialized
-  // job as "busy".
+  // job as "busy". Reconnect can replay an active/queued job: dedupe by id.
+  if (activeJobId === job.id || localQueue.some((j) => j.id === job.id)) return
   if (busy) { localQueue.push(job); return }
   busy = true
+  activeJobId = job.id
   if (saveTimer !== null) { clearTimeout(saveTimer); saveTimer = null }
-  if (saving) await saving          // never generate over a readback
   const t0 = performance.now()
   const emit = new Emitter(job.id)
   try {
+    if (saving) await saving          // never generate over a readback
     // An assistant turn that called a tool arrives as
     // {content: null, tool_calls: [...]} — flattening it to '' would erase the
     // call from the transcript, and from turn 2 onward the model would not see
@@ -380,6 +383,7 @@ async function run(job: Job): Promise<void> {
     await post({ type: 'error', id: job.id, message: (e as Error).message })
   } finally {
     busy = false
+    activeJobId = null
     const next = localQueue.shift()
     if (next) void run(next)
     else scheduleSave()

@@ -236,10 +236,11 @@ const server = createServer(async (req, res) => {
     try { msg = await readBody(req) } catch { return fail(res, 400, 'bad JSON') }
     const job = pending.get(msg.id)
     // A cancelled-while-active stream deleted its pending entry on disconnect;
-    // its done still frees the tab for the queue — finish first, then decide
-    // whether there is anyone to answer. Without this the active slot sticks
-    // and every later request queues forever behind a dead client.
-    finishJob(msg.id)
+    // its late terminal still frees the tab for the queue. Delta must NOT free
+    // the slot — doing so dispatches the next job while the current one is still
+    // generating (the interleave this queue exists to prevent).
+    const terminal = msg.type === 'done' || msg.type === 'error'
+    if (terminal) finishJob(msg.id)
     if (!job) { json(res, 200, { ok: true, unknown: true }); return }
     try {
       if (msg.type === 'delta') job.onDelta(msg.text)
