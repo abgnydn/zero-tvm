@@ -142,6 +142,14 @@ an unlisted paid model on your own.
 5. Update the relevant `docs/engineering/` files with facts, decisions,
    measurements, and remaining uncertainty.
 
+## Session compaction (project-local)
+
+`opencode.jsonc` sets native V2 compaction (`auto: true`, `background: false`,
+`keep.tokens: 15000`, `buffer: "30%"`) so long autonomous sessions compact
+without manual restart. These values are schema-supported by
+`https://opencode.ai/config.json`; do not add deprecated compaction fields.
+Keep this config project-local and portable (no global config edits).
+
 ## Reporting format
 
 Final and task reports use:
