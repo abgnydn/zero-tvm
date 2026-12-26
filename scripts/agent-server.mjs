@@ -236,10 +236,11 @@ const server = createServer(async (req, res) => {
     try { msg = await readBody(req) } catch { return fail(res, 400, 'bad JSON') }
     const job = pending.get(msg.id)
     // A cancelled-while-active stream deleted its pending entry on disconnect;
-    // its done still frees the tab for the queue — finish first, then decide
-    // whether there is anyone to answer. Without this the active slot sticks
-    // and every later request queues forever behind a dead client.
-    finishJob(msg.id)
+    // its late terminal still frees the tab for the queue. Delta must NOT free
+    // the slot — doing so dispatches the next job while the current one is still
+    // generating (the interleave this queue exists to prevent).
+    const terminal = msg.type === 'done' || msg.type === 'error'
+    if (terminal) finishJob(msg.id)
     if (!job) { json(res, 200, { ok: true, unknown: true }); return }
     try {
       if (msg.type === 'delta') job.onDelta(msg.text)
@@ -323,7 +324,12 @@ const server = createServer(async (req, res) => {
         closed = true
         job.closed = true
         const i = queue.indexOf(job)
-        if (i >= 0) queue.splice(i, 1)
+        if (i >= 0) {
+          queue.splice(i, 1)
+          // queued (never dispatched): reject so the handler exits; no slot held.
+          job.onError?.(new Error('client disconnected'))
+        }
+        // active: let the host's late terminal free the slot and settle.
       })
       try {
         const done = await new Promise((resolve, reject) => {
@@ -348,6 +354,7 @@ const server = createServer(async (req, res) => {
         })
       } catch (e) {
         pending.delete(id)
+        if (closed) return
         // 4xx for the same reason: these are context overflow, a busy tab, or a
         // dead tab — none of them get better by retrying.
         fail(res, 400, e.message)
@@ -371,23 +378,30 @@ const server = createServer(async (req, res) => {
     chunk({ role: 'assistant', content: '' })
 
     let closed = false
-    // res-close, not req-close — see the non-streaming path: a held response
-    // never delivers req-close on this Node.
-    res.on('close', () => {
-      if (res.writableEnded) return
-      closed = true
-      pending.delete(id)
-      const qi = queue.findIndex((j) => j.id === id)
-      if (qi >= 0) queue.splice(qi, 1)
-    })
-
     try {
       const done = await new Promise((resolve, reject) => {
-        enqueue({
+        const job = {
           id, request, closed: false,
           onDelta: (t) => { if (!closed) chunk({ content: t }) },
           onDone: resolve, onError: reject,
+        }
+        // res-close, not req-close — see the non-streaming path: a held response
+        // never delivers req-close on this Node.
+        res.on('close', () => {
+          if (res.writableEnded) return
+          closed = true
+          const qi = queue.findIndex((j) => j.id === id)
+          if (qi >= 0) {
+            queue.splice(qi, 1)
+            pending.delete(id)
+            // queued (never dispatched): reject so the handler exits; no slot held.
+            job.onError(new Error('client disconnected'))
+            return
+          }
+          // active: keep pending so reconnect re-dispatches the same job and a late
+          // terminal can still settle the handler/slot. Do not free activeId here.
         })
+        enqueue(job)
       })
       if (!closed) {
         if (done.toolCalls?.length) {
@@ -409,10 +423,12 @@ const server = createServer(async (req, res) => {
         // Mid-stream there is no status code left to set, so the error has to
         // ride the stream. Clients differ on what they surface; both a chunk
         // and an error frame are sent so neither shows a silent empty reply.
-        send({ error: { message: e.message, type: 'server_error' } })
-        chunk({ content: `\n\n[zero-tvm error: ${e.message}]` }, 'stop')
-        res.write('data: [DONE]\n\n')
-        res.end()
+        try {
+          send({ error: { message: e.message, type: 'server_error' } })
+          chunk({ content: `\n\n[zero-tvm error: ${e.message}]` }, 'stop')
+          res.write('data: [DONE]\n\n')
+          res.end()
+        } catch { /* client already gone */ }
       }
     }
     return
