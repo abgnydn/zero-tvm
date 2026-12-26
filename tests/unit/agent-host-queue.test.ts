@@ -1,18 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { HostJobQueue, postTerminal } from '../../src/zero-tvm/agent-host-queue'
+import { HostJobQueue } from '../../src/zero-tvm/agent-host-queue'
 
 const j = (id: string) => ({ id })
-
-describe('postTerminal', () => {
-  it('reports delivered vs lost terminal POST', async () => {
-    const errs: unknown[] = []
-    expect(await postTerminal(async () => ({ ok: true }), { type: 'done' }, (e) => errs.push(e))).toBe(true)
-    expect(await postTerminal(async () => ({ ok: false }), { type: 'done' }, (e) => errs.push(e))).toBe(false)
-    expect(await postTerminal(async () => { throw new Error('network down') }, { type: 'done' }, (e) => errs.push(e))).toBe(false)
-    expect(errs).toHaveLength(1)
-    expect((errs[0] as Error).message).toBe('network down')
-  })
-})
 
 describe('HostJobQueue', () => {
   it('dedupes active and queued jobs', () => {

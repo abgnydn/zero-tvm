@@ -1,0 +1,61 @@
+type EmitMessage = { type: 'delta' | 'done' | 'error' }
+type Send = (serialized: string, signal: AbortSignal) => Promise<{ ok: boolean; status: number }>
+
+/** Batched so a 60-token/s stream is ~15 POSTs/s rather than 60. */
+export class Emitter {
+  private buf = ''
+  private timer: ReturnType<typeof setTimeout> | null = null
+  private readonly id: string
+  private readonly send: Send
+  private readonly log: (message: string) => void
+
+  constructor(id: string, send: Send, log: (message: string) => void) {
+    this.id = id
+    this.send = send
+    this.log = log
+  }
+
+  push(text: string): void {
+    this.buf += text
+    if (this.timer === null) {
+      this.timer = setTimeout(() => { this.timer = null; void this.flush() }, 60)
+    }
+  }
+
+  async flush(): Promise<void> {
+    if (this.timer !== null) { clearTimeout(this.timer); this.timer = null }
+    if (!this.buf) return
+    const text = this.buf
+    this.buf = ''
+    await this.post({ type: 'delta', text })
+  }
+
+  post<T extends EmitMessage>(message: T): Promise<boolean> {
+    const body = JSON.stringify({ ...message, id: this.id })
+    return postTerminal(this.send, body, message.type !== 'delta', this.log)
+  }
+}
+
+// The server treats a repeat terminal for a settled id as a successful no-op.
+// Deltas are not idempotent: an unread response may already have appended text.
+async function postTerminal(send: Send, body: string, terminal: boolean, log: (message: string) => void): Promise<boolean> {
+  const backoff = terminal ? [0, 100, 300] : [0]
+  for (const ms of backoff) {
+    if (ms) await new Promise<void>((resolve) => setTimeout(resolve, ms))
+    try {
+      const response = await send(body, AbortSignal.timeout(3000))
+      if (response.ok) return true
+      log(`emit failed: HTTP ${response.status}`)
+      if (response.status !== 408 && response.status !== 429 && response.status < 500) return false
+    } catch (error) {
+      log(`emit failed: ${String(error)}`)
+    }
+  }
+  return false
+}
+
+export function agentJobsUrl(server: string, model: string, failedTerminal?: string): string {
+  const query = new URLSearchParams({ model })
+  if (failedTerminal !== undefined) query.set('failedTerminal', failedTerminal)
+  return `${server}/agent/jobs?${query}`
+}

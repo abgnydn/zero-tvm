@@ -1,5 +1,22 @@
 # Session log
 
+## Agent-host terminal delivery follow-up
+
+- PR #22 merge `cb58e0dc5aec026eb8aedd75f101a13d2111bb94` matched
+  `https://zerotvm.com/release-revision.txt`. The owner independently
+  confirmed PR/main CI and both deployments.
+- A terminal POST withheld before receipt leaves a live SSE host connected
+  with the first request active and the next queued. A single-attempt
+  emitter failed the local Node regression against the server at `cb58e0d`.
+- Proposed recovery: bounded retry of the same serialized terminal only;
+  after exhaustion, reconnect SSE with the failed job ID so the server
+  fails that job if it is still active. Never replay deltas as part of
+  terminal recovery. If SSE reconnect is unavailable, recovery cannot be
+  confirmed; the host reports the problem and points to restarting the server.
+- Verification command: `node --experimental-strip-types --test
+  tests/agent-terminal-delivery.test.mjs` (also in CI). Real server and host
+  queue/emitter; fake generation and injected transport faults, no GPU.
+
 ## 2026-12-22 — Session 1: environment, isolation, baseline, project setup
 
 **Starting point**: Empty workspace cloned from `abgnydn/zero-tvm` at `0372074`

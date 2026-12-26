@@ -34,6 +34,7 @@ jobs:
       # Tokenizer unit tests are fully offline: fixtures.json + tokenizer.json
       # are committed under tests/tokenizer/.
       - run: npm run test:unit
+      - run: node --experimental-strip-types --test tests/agent-terminal-delivery.test.mjs
       - run: npm run build
       # e2e tests use Puppeteer + WebGPU which Ubuntu runners don't expose;
       # run locally with `npm run test:e2e`.

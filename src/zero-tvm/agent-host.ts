@@ -30,7 +30,8 @@ import { parseVariantFlags, ENGINE_GPU_FEATURES, type VariantFlags } from './var
 import { autoBranchFlagFromSearch } from './auto-branch.js'
 import { poolSave, poolTryRestore, poolConfigFor, type PoolConfig } from './kv-pool.js'
 import { specFromSearch, buildChatPromptFor, modelBranding } from './model-select.js'
-import { HostJobQueue, postTerminal } from './agent-host-queue.js'
+import { HostJobQueue } from './agent-host-queue.js'
+import { Emitter, agentJobsUrl } from './agent-host-emitter.js'
 import {
   withTools, parseToolCalls, renderAssistantCalls, foldToolResults, toolDialectFor,
   type ToolDef, type ToolChatMessage,
@@ -233,41 +234,15 @@ async function main(): Promise<void> {
   setStatus(`ready — ${spec.maxContext.toLocaleString()} token context, ${dialect}`, 'ok')
   logLine(`engine up: ${spec.id}, dialect ${dialect}`)
 
-/** Batched so a 60-token/s stream is ~15 POSTs/s rather than 60. */
-class Emitter {
-  private buf = ''
-  private timer: number | null = null
-  constructor(private readonly id: string) {}
-
-  push(text: string): void {
-    this.buf += text
-    if (this.timer === null) {
-      this.timer = self.setTimeout(() => { this.timer = null; void this.flush() }, 60)
-    }
-  }
-
-  async flush(): Promise<void> {
-    if (this.timer !== null) { clearTimeout(this.timer); this.timer = null }
-    if (!this.buf) return
-    const text = this.buf
-    this.buf = ''
-    await post({ type: 'delta', id: this.id, text })
-  }
-}
-
-async function post(body: unknown): Promise<boolean> {
-  return postTerminal(
-    (b) => fetch(`${SERVER}/agent/emit`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(b),
-    }),
-    body,
-    (e) => logLine(`emit failed: ${(e as Error).message}`),
-  )
-}
+const send = (body: string, signal: AbortSignal) => fetch(`${SERVER}/agent/emit`, {
+  method: 'POST',
+  headers: { 'content-type': 'application/json' },
+  body,
+  signal,
+})
 
 const jobQueue = new HostJobQueue<Job>(64)
+let eventSource: EventSource | undefined
 
 async function run(job: Job): Promise<void> {
   // ONE AT A TIME. There is a single engine with a single KV cache; two
@@ -283,7 +258,7 @@ async function run(job: Job): Promise<void> {
   if (decision === 'drop' || decision === 'queued') return
   if (saveTimer !== null) { clearTimeout(saveTimer); saveTimer = null }
   const t0 = performance.now()
-  const emit = new Emitter(job.id)
+  const emit = new Emitter(job.id, send, logLine)
   let terminalDelivered = false
   try {
     if (saving) await saving          // never generate over a readback
@@ -365,9 +340,8 @@ async function run(job: Job): Promise<void> {
       + `  ${(ids.length / secs).toFixed(1)} tok/s`
       + (toolCalls.length ? `  ${toolCalls.length} tool call(s)` : ''))
 
-    terminalDelivered = await post({
+    terminalDelivered = await emit.post({
       type: 'done',
-      id: job.id,
       text: parsed.text,
       toolCalls,
       finishReason: toolCalls.length ? 'tool_calls'
@@ -381,25 +355,41 @@ async function run(job: Job): Promise<void> {
   } catch (e) {
     await emit.flush()
     logLine(`${job.id.slice(0, 8)}  ERROR ${(e as Error).message}`)
-    terminalDelivered = await post({ type: 'error', id: job.id, message: (e as Error).message })
+    terminalDelivered = await emit.post({ type: 'error', message: (e as Error).message })
   } finally {
-    // Only remember after a delivered terminal: a lost POST means the server
-    // may re-dispatch the same job and the host should retry (genuine retry),
-    // not drop it as a duplicate.
     const next = jobQueue.finish(job.id, terminalDelivered)
+    if (!terminalDelivered) {
+      logLine(`${job.id.slice(0, 8)} terminal delivery failed — recovering the server slot`)
+      setStatus('terminal delivery failed — reconnecting to recover', 'err')
+      connect(job.id)
+    }
     if (next) void run(next)
     else scheduleSave()
   }
 }
 
-function connect(): void {
-  const es = new EventSource(`${SERVER}/agent/jobs?model=${encodeURIComponent(spec.id)}`)
+function connect(failedTerminal?: string): void {
+  eventSource?.close()
+  const es = new EventSource(agentJobsUrl(SERVER, spec.id, failedTerminal))
+  eventSource = es
   es.onopen = () => { setStatus(`hosting ${spec.id} → ${SERVER}/v1`, 'ok'); logLine('connected to agent-server') }
-  es.onmessage = (ev) => { void run(JSON.parse(ev.data) as Job) }
+  es.onmessage = (ev) => {
+    const job = JSON.parse(ev.data) as Job
+    if (job.id === failedTerminal) {
+      // Older servers ignore the recovery flag. Never regenerate in response
+      // to this abandoned terminal; make the required operator action visible.
+      es.close()
+      setStatus('terminal recovery unsupported — update/restart agent-server and reload this tab', 'err')
+      return
+    }
+    void run(job)
+  }
   es.onerror = () => {
     // EventSource retries on its own; the status line is the only honest
     // signal that the server went away, since jobs simply stop arriving.
-    setStatus(`agent-server unreachable at ${SERVER} — retrying`, 'err')
+    setStatus(failedTerminal
+      ? 'terminal recovery cannot reach agent-server — retrying; restart the server if this persists'
+      : `agent-server unreachable at ${SERVER} — retrying`, 'err')
   }
 }
   connect()

@@ -219,7 +219,17 @@ const server = createServer(async (req, res) => {
     // and waits its turn via pumpQueue; re-sending the whole map the old
     // way handed the tab N jobs at once, which is the interleave this
     // queue exists to prevent.
-    if (activeId !== null && pending.has(activeId)) {
+    const failedTerminal = url.searchParams.get('failedTerminal')
+    if (failedTerminal !== null && failedTerminal === activeId) {
+      // The tab already finished generation, but could not confirm delivery.
+      // Fail only that job. If its POST actually arrived, activeId is already
+      // different and normal reconnect/dedupe handles the next job.
+      const failedJob = pending.get(failedTerminal)
+      pending.delete(failedTerminal)
+      log(`terminal delivery failed for job ${failedTerminal.slice(0, 8)}; releasing slot`)
+      failedJob?.onError(new Error('terminal delivery failed in the browser host; retry the request'))
+      finishJob(failedTerminal)
+    } else if (activeId !== null && pending.has(activeId)) {
       try { dispatch(pending.get(activeId)) } catch (e) { log('re-dispatch failed:', e.message) }
     } else {
       activeId = null
