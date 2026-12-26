@@ -19,7 +19,7 @@
 import { describe, expect, it } from 'vitest'
 import { SHIPPED_MODELS, specForParam } from '../../src/zero-tvm/model-registry.ts'
 import { SCALAR_VARIANTS, parseVariantFlags } from '../../src/zero-tvm/variants.ts'
-import { resolveInt8Mode } from '../../src/zero-tvm/engine-core.ts'
+import { resolveInt8Mode } from '../../src/zero-tvm/kv-layout.ts'
 
 // IMPORTED, not re-implemented. The first version of this file mirrored the
 // branch locally and the mutation gate proved it worthless: reverting the engine

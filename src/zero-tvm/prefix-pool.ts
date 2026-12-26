@@ -127,10 +127,10 @@ export interface ComputeConfig {
    */
   fused: boolean
   /**
-   * `opts.int8KV` — a different cache LAYOUT, not just a precision: pages plus
-   * a separate scales buffer (`allocKVPagesInt8`). Note this is also a
-   * VariantFlags field; the page parses the flag but the ENGINE takes the
-   * option, and the two can disagree, so the effective one is hashed here too.
+   * A different cache LAYOUT, not just a precision: int8 pages plus a separate
+   * scales buffer (`allocKVPagesInt8`), selected by `resolveInt8Mode` from
+   * VariantFlags.int8KV (MLA excluded). The page parses the flag and the
+   * engine takes the SAME derived mode, so this records that effective mode.
    */
   int8KV: boolean
   /** `opts.layerRange` — a pipeline stage's cache holds only its own layers. */
@@ -141,8 +141,8 @@ export interface ComputeConfig {
    * matmul kernels, whose reduction order differs from the per-token GEMV
    * (`bench-console.ts:388-395` documents this as the reason `checkReuse()`
    * needs `?chunk=0` for its exactly-0 assertion). This is the path that ran,
-   * not the option that was requested — the gate at `engine-core.ts:2173-2174`
-   * decides.
+   * not the option that was requested — engine-core.ts's chunk gate decides
+   * (`!partial && !S.mla && pooledChunkOK && chunkedPrefill && dynReady`).
    */
   prefillPath: 'chunked' | 'per-token'
   /**
