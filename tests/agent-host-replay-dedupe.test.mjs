@@ -17,7 +17,7 @@ const check = (name, ok, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'} 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 async function until(fn, ms, what) { const t0=Date.now(); for(;;){ try{ if(await fn()) return }catch{} if(Date.now()-t0>ms) throw new Error(`timeout ${what}`); await sleep(50) } }
 function post(BASE, path, body) { return fetch(`${BASE}${path}`, {method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify(body)}) }
-const emit = (BASE, msg) => post(BASE, '/agent/emit', msg).then(r=>r.json())
+const emit = (BASE, msg) => post(BASE, '/agent/emit', msg).then(r=>r.ok).catch(()=>false)
 const completion = (BASE, text) => post(BASE, '/v1/chat/completions', {messages:[{role:'user',content:text}]}).then(async r=>({status:r.status, body:await r.json()}))
 const health = async (BASE) => (await fetch(`${BASE}/health`)).json()
 function startServer(port) { const srv = spawn('node', [resolve(ROOT,'scripts/agent-server.mjs')], { env:{...process.env,PORT:String(port)}, stdio:['ignore','ignore','inherit'] }); return { srv, BASE:`http://127.0.0.1:${port}` } }
@@ -32,11 +32,12 @@ function fakeHost(BASE, {genMs=500, recentDedupe}) {
     if (busy) { localQueue.push(job); return }
     busy=true; activeJobId=job.id; started.push(job.id)
     void (async () => {
+      let delivered = false
       try {
         await sleep(genMs)
-        try { await emit(BASE,{id:job.id,type:'done',text:`answer-${started.length}`,finishReason:'stop',usage:{prompt_tokens:1,completion_tokens:1,total_tokens:2}}) } catch {}
+        delivered = await emit(BASE,{id:job.id,type:'done',text:`answer-${started.length}`,finishReason:'stop',usage:{prompt_tokens:1,completion_tokens:1,total_tokens:2}})
       } finally {
-        recentDone.add(job.id); if (recentDone.size>RECENT) recentDone.delete(recentDone.values().next().value)
+        if (delivered) { recentDone.add(job.id); if (recentDone.size>RECENT) recentDone.delete(recentDone.values().next().value) }
         busy=false; activeJobId=null; const next=localQueue.shift(); if(next) run(next)
       }
     })()
