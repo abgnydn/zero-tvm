@@ -378,30 +378,30 @@ const server = createServer(async (req, res) => {
     chunk({ role: 'assistant', content: '' })
 
     let closed = false
-    // res-close, not req-close — see the non-streaming path: a held response
-    // never delivers req-close on this Node.
-    res.on('close', () => {
-      if (res.writableEnded) return
-      closed = true
-      const qi = queue.findIndex((j) => j.id === id)
-      if (qi >= 0) {
-        queue.splice(qi, 1)
-        pending.delete(id)
-        // queued (never dispatched): reject so the handler exits; no slot held.
-        job.onError(new Error('client disconnected'))
-        return
-      }
-      // active: keep pending so reconnect re-dispatches the same job and a late
-      // terminal can still settle the handler/slot. Do not free activeId here.
-    })
-
     try {
       const done = await new Promise((resolve, reject) => {
-        enqueue({
+        const job = {
           id, request, closed: false,
           onDelta: (t) => { if (!closed) chunk({ content: t }) },
           onDone: resolve, onError: reject,
+        }
+        // res-close, not req-close — see the non-streaming path: a held response
+        // never delivers req-close on this Node.
+        res.on('close', () => {
+          if (res.writableEnded) return
+          closed = true
+          const qi = queue.findIndex((j) => j.id === id)
+          if (qi >= 0) {
+            queue.splice(qi, 1)
+            pending.delete(id)
+            // queued (never dispatched): reject so the handler exits; no slot held.
+            job.onError(new Error('client disconnected'))
+            return
+          }
+          // active: keep pending so reconnect re-dispatches the same job and a late
+          // terminal can still settle the handler/slot. Do not free activeId here.
         })
+        enqueue(job)
       })
       if (!closed) {
         if (done.toolCalls?.length) {
