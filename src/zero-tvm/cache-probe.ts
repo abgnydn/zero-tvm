@@ -64,14 +64,17 @@ export async function isModelCached(
     const root = await navigator.storage.getDirectory()
     const dir = await root.getDirectoryHandle(opfsDirFor(spec))
     if (spec.weightFormat === 'mlx-safetensors') {
-      // Every plan must exist. The last plan is built last in assembleMlx's
-      // loop, but cache writes are fire-and-forget (and the dev mirror skips
-      // writes entirely), so "last exists" does NOT prove earlier plans exist.
-      // The MLC branch already checks every shard for the same reason.
+      // Every plan must exist and be non-empty. The last plan is built last in
+      // assembleMlx's loop, but cache writes are fire-and-forget (and the dev
+      // mirror skips writes entirely), so "last exists" does NOT prove earlier
+      // plans exist. A 0-byte entry is also a torn write (createWritable makes
+      // the file before data lands) that the loader would refetch. The MLC
+      // branch already checks every shard for the same reason.
       const plans = planModel(spec, range)
       if (plans.length === 0) return false
       for (const { plan, layer } of plans) {
-        await dir.getFileHandle(planKey(plan, layer))
+        const fh = await dir.getFileHandle(planKey(plan, layer))
+        if ((await fh.getFile()).size === 0) return false
       }
     } else {
       // The manifest is written FIRST, so its presence means the download
