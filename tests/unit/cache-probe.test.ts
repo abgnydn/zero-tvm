@@ -12,12 +12,13 @@ import { isModelCached } from '../../src/zero-tvm/cache-probe.ts'
 import { planModel, planKey } from '../../src/zero-tvm/weight-loader-mlx.ts'
 import { LLAMA_3_2_1B_INSTRUCT_4BIT } from '../../src/compiler/model-spec.ts'
 
-function fakeOpfs(files: string[]) {
-  const set = new Set(files)
+function fakeOpfs(entries: Array<string | { name: string; size: number }>) {
+  const map = new Map(entries.map((e) => typeof e === 'string' ? [e, 1] : [e.name, e.size]))
   const dir = {
     async getFileHandle(name: string) {
-      if (!set.has(name)) throw new Error('missing ' + name)
-      return { async getFile() { return { async text() { return '{}' }, async arrayBuffer() { return new ArrayBuffer(0) } } } }
+      if (!map.has(name)) throw new Error('missing ' + name)
+      const size = map.get(name) ?? 1
+      return { async getFile() { return { size, async text() { return '{}' }, async arrayBuffer() { return new ArrayBuffer(size) } } } }
     },
   }
   return {
@@ -40,6 +41,12 @@ describe('isModelCached (MLX)', () => {
   it('returns false when one middle plan is missing', async () => {
     const partial = keys.filter((_, i) => i !== Math.floor(keys.length / 2))
     vi.stubGlobal('navigator', fakeOpfs(partial))
+    expect(await isModelCached(spec)).toBe(false)
+  })
+
+  it('returns false when a plan exists but is a 0-byte torn write', async () => {
+    const entries = keys.map((name, i) => ({ name, size: i === 0 ? 0 : 1 }))
+    vi.stubGlobal('navigator', fakeOpfs(entries))
     expect(await isModelCached(spec)).toBe(false)
   })
 
