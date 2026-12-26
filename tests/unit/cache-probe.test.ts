@@ -91,4 +91,39 @@ describe('isModelCached (MLC)', () => {
     vi.stubGlobal('navigator', fakeMlcOpfs(baseEntries))
     expect(await isModelCached(spec)).toBe(true)
   })
+
+  it('returns false when a shard is non-zero but truncated below manifest range (torn write)', async () => {
+    // Realistic manifest: two records in shard 1 spanning 0..200, shard 2 spanning 0..100.
+    const sizedManifest = JSON.stringify({
+      records: [
+        { dataPath: shards[0], byteOffset: 0, nbytes: 120 },
+        { dataPath: shards[0], byteOffset: 120, nbytes: 80 },
+        { dataPath: shards[1], byteOffset: 0, nbytes: 100 },
+      ],
+    })
+    const entries = [
+      { name: manifestName, size: sizedManifest.length, text: sizedManifest },
+      { name: opfsKey(shards[0]), size: 150 }, // non-zero but short of required 200
+      { name: opfsKey(shards[1]), size: 100 },
+    ]
+    vi.stubGlobal('navigator', fakeMlcOpfs(entries))
+    expect(await isModelCached(spec)).toBe(false)
+  })
+
+  it('returns true when shard sizes meet manifest record ranges', async () => {
+    const sizedManifest = JSON.stringify({
+      records: [
+        { dataPath: shards[0], byteOffset: 0, nbytes: 120 },
+        { dataPath: shards[0], byteOffset: 120, nbytes: 80 },
+        { dataPath: shards[1], byteOffset: 0, nbytes: 100 },
+      ],
+    })
+    const entries = [
+      { name: manifestName, size: sizedManifest.length, text: sizedManifest },
+      { name: opfsKey(shards[0]), size: 200 },
+      { name: opfsKey(shards[1]), size: 100 },
+    ]
+    vi.stubGlobal('navigator', fakeMlcOpfs(entries))
+    expect(await isModelCached(spec)).toBe(true)
+  })
 })
