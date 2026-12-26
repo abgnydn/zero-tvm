@@ -58,11 +58,13 @@ export class HostJobQueue<T extends QueuedJob = QueuedJob> {
 export async function postTerminal(
   fetchFn: (body: unknown) => Promise<{ ok: boolean }>,
   body: unknown,
+  onError?: (err: unknown) => void,
 ): Promise<boolean> {
   try {
     const r = await fetchFn(body)
     return r.ok === true
-  } catch {
+  } catch (e) {
+    onError?.(e)
     return false
   }
 }

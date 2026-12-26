@@ -2,14 +2,15 @@
 // AGENT-HOST-REPLAY-DEDUPE-TEST — a replayed SSE frame delivered after completion
 // must not regenerate the same job.
 //
-//   node tests/agent-host-replay-dedupe.test.mjs
+//   node --experimental-strip-types tests/agent-host-replay-dedupe.test.mjs
 //
-// No browser/GPU/weights. Real agent-server.mjs; fake host mirrors agent-host.ts.
+// No browser/GPU/weights. Real agent-server.mjs; fake host uses real HostJobQueue.
 
 import { spawn } from 'node:child_process'
 import { resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import http from 'node:http'
+import { HostJobQueue } from '../src/zero-tvm/agent-host-queue.ts'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 let failed = 0
@@ -22,23 +23,24 @@ const completion = (BASE, text) => post(BASE, '/v1/chat/completions', {messages:
 const health = async (BASE) => (await fetch(`${BASE}/health`)).json()
 function startServer(port) { const srv = spawn('node', [resolve(ROOT,'scripts/agent-server.mjs')], { env:{...process.env,PORT:String(port)}, stdio:['ignore','ignore','inherit'] }); return { srv, BASE:`http://127.0.0.1:${port}` } }
 
-// Fake host mirrors agent-host.ts. When recentDedupe=false it reproduces old
-// behavior (dedupe only active/queued). When true it also remembers recent done ids.
+// Fake host uses the REAL HostJobQueue. When recentDedupe=false it simulates
+// old behavior by clearing recentDone after finish (so only active/queued dedupe).
 function fakeHost(BASE, {genMs=500, recentDedupe}) {
-  let busy=false, activeJobId=null; const localQueue=[]; const recentDone=new Set(); const RECENT=64
+  const q = new HostJobQueue(64)
   const started=[]; const seen=[]; let buf=''; let req=null; let paused=[]; let hold=false
   const run = (job) => {
-    if (activeJobId === job.id || localQueue.some(j=>j.id===job.id) || (recentDedupe && recentDone.has(job.id))) return
-    if (busy) { localQueue.push(job); return }
-    busy=true; activeJobId=job.id; started.push(job.id)
+    const decision = q.accept(job)
+    if (decision === 'drop' || decision === 'queued') return
+    started.push(job.id)
     void (async () => {
       let delivered = false
       try {
         await sleep(genMs)
         delivered = await emit(BASE,{id:job.id,type:'done',text:`answer-${started.length}`,finishReason:'stop',usage:{prompt_tokens:1,completion_tokens:1,total_tokens:2}})
       } finally {
-        if (delivered) { recentDone.add(job.id); if (recentDone.size>RECENT) recentDone.delete(recentDone.values().next().value) }
-        busy=false; activeJobId=null; const next=localQueue.shift(); if(next) run(next)
+        const next = q.finish(job.id, delivered)
+        if (!recentDedupe) q.recentDone.clear() // simulate old behavior: no recent-id dedupe
+        if (next) run(next)
       }
     })()
   }

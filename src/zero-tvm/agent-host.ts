@@ -30,7 +30,7 @@ import { parseVariantFlags, ENGINE_GPU_FEATURES, type VariantFlags } from './var
 import { autoBranchFlagFromSearch } from './auto-branch.js'
 import { poolSave, poolTryRestore, poolConfigFor, type PoolConfig } from './kv-pool.js'
 import { specFromSearch, buildChatPromptFor, modelBranding } from './model-select.js'
-import { HostJobQueue } from './agent-host-queue.js'
+import { HostJobQueue, postTerminal } from './agent-host-queue.js'
 import {
   withTools, parseToolCalls, renderAssistantCalls, foldToolResults, toolDialectFor,
   type ToolDef, type ToolChatMessage,
@@ -256,17 +256,15 @@ class Emitter {
 }
 
 async function post(body: unknown): Promise<boolean> {
-  try {
-    const r = await fetch(`${SERVER}/agent/emit`, {
+  return postTerminal(
+    (b) => fetch(`${SERVER}/agent/emit`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-    })
-    return r.ok
-  } catch (e) {
-    logLine(`emit failed: ${(e as Error).message}`)
-    return false
-  }
+      body: JSON.stringify(b),
+    }),
+    body,
+    (e) => logLine(`emit failed: ${(e as Error).message}`),
+  )
 }
 
 const jobQueue = new HostJobQueue<Job>(64)
