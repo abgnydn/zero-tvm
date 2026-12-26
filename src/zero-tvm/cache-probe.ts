@@ -64,12 +64,15 @@ export async function isModelCached(
     const root = await navigator.storage.getDirectory()
     const dir = await root.getDirectoryHandle(opfsDirFor(spec))
     if (spec.weightFormat === 'mlx-safetensors') {
-      // The LAST plan, not the first: it is written last, so its presence means
-      // the download FINISHED rather than started. A half-cached model that
-      // reported cached would skip the gate and then stall on a fetch.
+      // Every plan must exist. The last plan is built last in assembleMlx's
+      // loop, but cache writes are fire-and-forget (and the dev mirror skips
+      // writes entirely), so "last exists" does NOT prove earlier plans exist.
+      // The MLC branch already checks every shard for the same reason.
       const plans = planModel(spec, range)
-      const last = plans[plans.length - 1]
-      await dir.getFileHandle(planKey(last.plan, last.layer))
+      if (plans.length === 0) return false
+      for (const { plan, layer } of plans) {
+        await dir.getFileHandle(planKey(plan, layer))
+      }
     } else {
       // The manifest is written FIRST, so its presence means the download
       // STARTED. Checking only for it is the exact hazard the MLX branch above
