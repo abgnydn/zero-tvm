@@ -89,19 +89,35 @@ export async function isModelCached(
       // ships tensor-cache.json.
       const fh = await dir.getFileHandle(spec.manifestName ?? 'ndarray-cache.json')
       const manifest = JSON.parse(await (await fh.getFile()).text()) as {
-        records?: { dataPath?: string }[]
+        records?: Array<{
+          dataPath?: string
+          byteOffset?: number
+          nbytes?: number
+          records?: Array<{ dataPath?: string; byteOffset?: number; nbytes?: number }>
+        }>
       }
       // Every shard the manifest names must be on disk, not just the last:
       // shards are fetched with bounded PARALLELISM, so completion order is
       // not manifest order and "the last one exists" proves nothing here.
-      // A 0-byte file is a torn write (the loader can leave an empty entry on
-      // interrupted download) and is not a usable shard.
-      const shards = [...new Set((manifest.records ?? [])
-        .map((r) => r.dataPath).filter((p): p is string => !!p))]
-      if (shards.length === 0) return false
-      for (const p of shards) {
+      // A 0-byte or truncated file is a torn write (the loader can leave an
+      // empty/partial entry on interrupted download) and is not a usable shard.
+      // Required size comes from manifest record ranges (byteOffset+nbytes), the
+      // same contract uploadRecord enforces when slicing the shard buffer.
+      const requiredEnd = new Map<string, number>()
+      for (const rec of manifest.records ?? []) {
+        const inner = (rec && Array.isArray(rec.records)) ? rec.records : [rec]
+        for (const r of inner) {
+          const dataPath = r?.dataPath ?? rec?.dataPath
+          if (!dataPath) continue
+          const end = (r?.byteOffset ?? 0) + (r?.nbytes ?? 0)
+          requiredEnd.set(dataPath, Math.max(requiredEnd.get(dataPath) ?? 0, end))
+        }
+      }
+      if (requiredEnd.size === 0) return false
+      for (const [p, end] of requiredEnd) {
         const sh = await dir.getFileHandle(opfsKey(p))
-        if ((await sh.getFile()).size === 0) return false
+        const size = (await sh.getFile()).size
+        if (size === 0 || size < end) return false
       }
     }
     return true
