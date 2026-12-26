@@ -669,6 +669,9 @@ function render(): void {
   // the markup, so a browser that never reaches this line still gets the prose
   // and the plain share.html link.
   document.getElementById('swarm')?.setAttribute('hidden', '')
+  // The static entry (H1 + model catalog) is the no-JS/crawler fallback; the
+  // interactive scene renders its own H1. Hide it once JS takes over.
+  document.getElementById('static-entry')?.setAttribute('hidden', '')
   {
     const splash = host.querySelector<HTMLElement>('.cs-splash')!
     const still2 = matchMedia('(prefers-reduced-motion: reduce)').matches

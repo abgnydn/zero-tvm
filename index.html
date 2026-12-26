@@ -103,6 +103,33 @@
 </nav>
 
 <section id="models">
+  <!-- Static, crawlable entry (no-JS / non-WebGPU fallback). landing.ts hides
+       #static-entry once the interactive scene renders, the same way it hides
+       #swarm. The model list is the public chat roster; the unit test pins it
+       to SHIPPED_MODELS/modelBranding so it cannot drift from the registry. -->
+  <div id="static-entry" class="static-entry">
+    <div class="wrap">
+      <p class="eyebrow">Zero-TVM</p>
+      <h1>Run an LLM in your browser tab.</h1>
+      <p>Zero-TVM is a browser LLM inference engine written in hand-written WGSL and TypeScript. Weights download once, cache locally, and inference runs on your own GPU.</p>
+      <nav aria-label="Model catalog">
+        <p>Open a model:</p>
+        <ul>
+          <li><a href="zero-tvm.html?model=qwen36">Qwen3.6-35B-A3B — 35B-A3B MoE · full 4-bit</a></li>
+          <li><a href="zero-tvm.html?model=qwen38">Qwen3.8-27B — 27B hybrid (DeltaNet)</a></li>
+          <li><a href="zero-tvm.html?model=qwen36q3">Qwen3.6-35B-A3B — 35B-A3B MoE · 3-bit experts</a></li>
+          <li><a href="zero-tvm.html?model=qwen30b">Qwen3-30B-A3B — 30B-A3B MoE</a></li>
+          <li><a href="zero-tvm.html?model=qwen35mlx">Qwen3.5-9B — 9B hybrid (DeltaNet)</a></li>
+          <li><a href="zero-tvm.html?model=qwen35">Qwen3.5-4B — 4B hybrid (DeltaNet)</a></li>
+          <li><a href="zero-tvm.html?model=qwen3mlx">Qwen3-4B — 4B dense · MLX 4-bit</a></li>
+          <li><a href="zero-tvm.html?model=qwen3">Qwen3-4B — 4B dense · q4f16_1</a></li>
+          <li><a href="zero-tvm.html?model=">Phi-3-mini — 3.8B dense</a></li>
+          <li><a href="zero-tvm.html?model=llama32">Llama-3.2-1B — 1B dense</a></li>
+        </ul>
+      </nav>
+      <p><a href="docs.html">Docs</a> · <a href="docs.html#vs-webllm">Proof</a> · <a href="validate.html">Validate</a></p>
+    </div>
+  </div>
   <!-- The game entrance. Full-viewport character select — landing.ts renders
        the whole screen (splash, stage, roster, sheet) into this root, and the
        SWARM is a mode of it: the "Too big for one machine? Split it" button
