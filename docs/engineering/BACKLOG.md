@@ -1350,6 +1350,21 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
   `runTurn` but is delivered as a `notice` on the EXISTING bubble (with
   `fullText: entry.content`) — `runTurn`'s `fullText`-overwrite pattern
   would wipe the partial reply it is refusing to extend.
+  **Owner hold (2026-12-27, head `e0fd48d`) found two more defects**:
+  (d) `Turn` stored only `content`/`ids`, so `restoreHistory` re-rendered
+  the bubble WITHOUT the new notice — after a reload the failure/empty
+  banner vanished while the old code's persisted error text at least stayed
+  visible; (e) `genError` truthiness dropped falsy rejections (`null`/
+  `false`/`0`), mislabelling them as "produced no tokens". Fixed by adding
+  UI-only `Turn.notice` (stored with the turn, re-rendered by
+  `restoreHistory`, NEVER part of `content` — `buildChatPromptFor` reads
+  role/content only) plus a `failed` flag independent of the rejection
+  value. Red against the held head 3 failed / 6 passed (reload metadata
+  missing, falsy mislabelled, stopped-banner not stored), green 9/9 after
+  the fix — including preservation controls for normal success (content +
+  Regenerate action, clean reload), partial stop (content + Continue live,
+  content + banner restored, Continue documented as not surviving) and
+  runTurn's refusal (engine never entered, refusal rendered).
 - **Remaining uncertainty**: the fake DOM covers the API surface these paths
   use (verified by the green run), not all of chat-ui; `lastStop` wording
   pinned by keyword (`stop token` / `out-of-vocabulary`), not exact copy.

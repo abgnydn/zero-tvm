@@ -149,7 +149,20 @@
   / no-tokens via `engine.getLastStop()`; `continueTurn` gained the same
   maxContext refusal as `runTurn` (same message/badge/log), rendered as a
   notice so the partial reply survives. Green 4/4; typecheck exit 0;
-  `npm run test` 80 files / 1699 tests.
+  `npm run test` 80 files / 1699 tests. **Independent root review HOLD on
+  `e0fd48d`** found two more: (d) `restoreHistory` re-rendered without the
+  new notice — after a reload the failure banner vanished (the old
+  persisted error text, for all its prompt-poisoning, was at least
+  visible); (e) `genError` truthiness dropped falsy rejections (`null` /
+  `false` / `0`), mislabelling them as "produced no tokens". Fix: UI-only
+  `Turn.notice` persisted with the turn and re-rendered by
+  `restoreHistory` (prompt stays `content`-only — `buildChatPromptFor`
+  reads role/content), plus a `failed` flag independent of the rejection
+  value; the continueTurn refusal is persisted too. Red against the held
+  head (production file stashed) 3 failed / 6 passed — reload metadata
+  missing, falsy mislabelled, stopped-banner not stored, with all
+  preservation controls green — then 9/9 green. New exact-head review +
+  green CI required before merge (owner hold).
 
 ## 2026-12-22 — Session 1: environment, isolation, baseline, project setup
 

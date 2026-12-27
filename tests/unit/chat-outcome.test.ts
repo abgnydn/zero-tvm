@@ -88,8 +88,11 @@ class FakeElement {
 }
 
 const created: FakeElement[] = []
-function installGlobals() {
+let currentStore = new Map<string, string>()
+function installGlobals(store?: Map<string, string>) {
   created.length = 0
+  currentStore = store ?? new Map<string, string>()
+  const storeRef = currentStore
   const byId = new Map<string, FakeElement>()
   const doc = {
     getElementById(id: string) {
@@ -115,12 +118,11 @@ function installGlobals() {
     querySelectorAll() { return [] as FakeElement[] },
     addEventListener() {},
   }
-  const store = new Map<string, string>()
   ;(globalThis as any).document = doc
   ;(globalThis as any).localStorage = {
-    getItem: (k: string) => store.get(k) ?? null,
-    setItem: (k: string, v: string) => { store.set(k, v) },
-    removeItem: (k: string) => { store.delete(k) },
+    getItem: (k: string) => storeRef.get(k) ?? null,
+    setItem: (k: string, v: string) => { storeRef.set(k, v) },
+    removeItem: (k: string) => { storeRef.delete(k) },
   }
   ;(globalThis as any).location = { search: '', href: 'http://localhost/', hash: '' }
   ;(globalThis as any).window = globalThis // bench-console assigns window.bench at wire time
@@ -132,6 +134,9 @@ function installGlobals() {
 
 const flush = () => new Promise((r) => setTimeout(r, 0))
 const id = (i: string) => (globalThis as any).document.getElementById(i) as FakeElement
+const storedTurns = (): Array<{ role: string; content: string; ids?: number[]; notice?: string }> =>
+  JSON.parse((globalThis as any).localStorage.getItem(STORE_KEY) ?? '[]')
+const assistantTurn = () => storedTurns().find((t) => t.role === 'assistant')
 /** Notice banners chat-ui builds (className 'truncation') with their label text. */
 const notices = () =>
   created.filter((e) => e.className.includes('truncation') && !e.className.includes('truncation-btn'))
@@ -140,7 +145,7 @@ const continueButton = () => created.find((e) => e.className.includes('truncatio
 
 // ── Fake engine ─────────────────────────────────────────────────────────────
 
-type Script = 'zero-stop' | 'zero-oov' | 'zero-null' | 'throw' | 'one-then-stop'
+type Script = 'zero-stop' | 'zero-oov' | 'zero-null' | 'throw' | 'throw-null' | 'one-then-stop'
 function fakeEngine() {
   let script: Script = 'zero-stop'
   let lastStop: { id: number; generated: number; stop: boolean; inVocab: boolean } | null = null
@@ -157,6 +162,7 @@ function fakeEngine() {
         return Promise.resolve([])
       }
       if (script === 'throw') return Promise.reject(new Error('boom'))
+      if (script === 'throw-null') return Promise.reject(null) // falsy rejection
       if (script === 'zero-stop') {
         lastStop = { id: 100, generated: 0, stop: true, inVocab: true }
         return Promise.resolve([])
@@ -280,5 +286,104 @@ describe('chat outcome handling (ZTVM-039)', () => {
     const text = notices().join(' | ')
     expect(text).toContain('Context full — the conversation')
     expect(logs.some((l) => l.includes('Context full — the conversation'))).toBe(true)
+  })
+
+  // ── Owner-hold additions (2026-12-27): reload metadata, falsy rejection,
+  //    and preservation controls for success / partial stop / refusal. ──────
+
+  it('restores the failure notice after a reload while content stays prompt-clean', async () => {
+    eng.setScript('throw')
+    await wire({ logs, engine: eng.engine })
+    submit('hi')
+    await until(() => logs.some((l) => l.includes('Error:')), 'the engine error')
+    await flush()
+    const fresh = assistantTurn()
+    expect(fresh, 'the turn is committed').toBeDefined()
+    expect(fresh!.content, 'prompt content must stay clean').not.toContain('Error')
+    expect(String(fresh!.notice ?? ''), 'outcome metadata is stored separately').toContain('boom')
+    // Reload: SAME storage, fresh DOM — wireChatSurface re-runs restoreHistory().
+    installGlobals(currentStore)
+    logs.length = 0
+    await wire({ logs, engine: eng.engine })
+    await flush()
+    expect(notices().join(' | '), 'the banner must survive a reload').toContain('boom')
+    // An error offers no Continue (there is nothing to resume).
+    expect(created.some((e) => e.className.includes('truncation-btn'))).toBe(false)
+  })
+
+  it('still reports an explicit failure when the engine rejects with a falsy value', async () => {
+    eng.setScript('throw-null')
+    await wire({ logs, engine: eng.engine })
+    submit('hi')
+    await until(() => logs.some((l) => l.includes('Error:')), 'the falsy rejection')
+    await flush()
+    expect(notices().join(' | '), 'null rejection is still a failure').toContain('the reply failed')
+    expect(assistantTurn()!.content).not.toContain('Error')
+  })
+
+  it('normal success keeps content, the regenerate action, and a clean reload', async () => {
+    eng.setScript('one-then-stop')
+    await wire({ logs, engine: eng.engine })
+    submit('hi')
+    await until(() => eng.calls.length === 1, 'the engine call')
+    eng.calls[0].resolve([42])
+    await until(() => assistantTurn() !== undefined, 'the committed turn')
+    await flush()
+    const a = assistantTurn()!
+    expect(a.content).toBe(tokenizer.decode([42]))
+    expect(a.ids).toEqual([42])
+    expect(a.notice).toBeUndefined() // a normal reply earns no banner
+    expect(
+      created.some((e) => e.className.includes('action-btn') && String(e.innerHTML).includes('Regenerate')),
+      'Regenerate stays available',
+    ).toBe(true)
+    installGlobals(currentStore)
+    logs.length = 0
+    await wire({ logs, engine: eng.engine })
+    await flush()
+    expect(assistantTurn()!.content).toBe(tokenizer.decode([42]))
+    expect(notices()).toEqual([])
+    expect(
+      created.some((e) => String(e.innerHTML).includes('Regenerate')),
+      'the restored last reply still offers Regenerate',
+    ).toBe(true)
+  })
+
+  it('partial stop keeps its content and Continue action; reload keeps content and the banner', async () => {
+    eng.setScript('one-then-stop')
+    await wire({ logs, engine: eng.engine })
+    submit('hi')
+    await until(() => eng.calls.length === 1, 'the engine call')
+    id('stop-btn').dispatch('click')
+    eng.calls[0].resolve([42])
+    await until(() => notices().join(' | ').includes('Stopped'), 'the stopped notice')
+    await flush()
+    const a = assistantTurn()!
+    expect(a.content, 'the partial reply survives').toBe(tokenizer.decode([42]))
+    expect(String(a.notice ?? ''), 'the stopped banner is stored as metadata').toContain('Stopped')
+    expect(continueButton(), 'Continue is offered live').toBeDefined()
+    installGlobals(currentStore)
+    logs.length = 0
+    await wire({ logs, engine: eng.engine })
+    await flush()
+    expect(assistantTurn()!.content, 'content survives the reload').toBe(tokenizer.decode([42]))
+    expect(notices().join(' | '), 'the banner survives the reload').toContain('Stopped')
+    // Documented pre-existing limit: the Continue BUTTON does not survive a
+    // reload (the cut flag is not stored) — only the text does.
+    expect(continueButton()).toBeUndefined()
+  })
+
+  it('runTurn refuses an over-limit conversation without entering the engine', async () => {
+    eng.engine.maxContext = 1 // any real prompt is >= 1 token
+    await wire({ logs, engine: eng.engine })
+    submit('hi')
+    await until(() => logs.some((l) => l.includes('Context full — the conversation')), 'the refusal')
+    await flush()
+    expect(eng.calls, 'the engine is never entered').toHaveLength(0)
+    const rendered = created.some((e) => {
+      const t = String(e.textContent ?? '') + String(e.innerHTML ?? '')
+      return t.includes('Context full — the conversation')
+    })
+    expect(rendered, 'the refusal text is rendered').toBe(true)
   })
 })

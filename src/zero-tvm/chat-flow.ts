@@ -293,7 +293,12 @@ export function wireChatSurface(opts: ChatSurfaceOptions): void {
    *  produced — re-encoding the rendered text is not guaranteed to reproduce
    *  them (BPE re-segments at the cut), and the resume path needs the ids to
    *  hand the model back its own unterminated turn. */
-  type Turn = { role: 'system' | 'user' | 'assistant'; content: string; ids?: number[] }
+  type Turn = { role: 'system' | 'user' | 'assistant'; content: string; ids?: number[]
+    /** UI-only outcome banner (failure / empty / cut-off / stopped). Stored
+     *  with the turn so a reload still shows WHY a reply looks the way it
+     *  does — but NEVER folded into `content`, which is what the model is
+     *  prompted with (ZTVM-039). */
+    notice?: string }
   const history: Turn[] = [
     { role: 'system', content: SYSTEM_PROMPT },
   ]
@@ -326,12 +331,17 @@ export function wireChatSurface(opts: ChatSurfaceOptions): void {
         addUserMsg(t.content)
       } else if (t.role === 'assistant' && typeof t.content === 'string') {
         const entry: Turn = { role: 'assistant', content: t.content,
-          ids: Array.isArray(t.ids) ? t.ids : undefined }
+          ids: Array.isArray(t.ids) ? t.ids : undefined,
+          notice: typeof t.notice === 'string' ? t.notice : undefined }
         history.push(entry)
         addAiMsg().finish({
           fullText: t.content,
           tokens: entry.ids?.length ?? 0,
           tokPerS: 0,  // a restored reply has no rate to claim
+          // The outcome banner rides along as metadata: after a reload the
+          // user still sees WHY the reply failed/was empty — while `content`
+          // (the prompted text) stays exactly as the model produced it.
+          ...(entry.notice ? { notice: { text: entry.notice } } : {}),
           // Regenerate only offered where it acts — on the last reply.
           ...(i === turns.length - 1 ? { onRegenerate: () => { void regenerate() } } : {}),
         })
@@ -437,6 +447,9 @@ export function wireChatSurface(opts: ChatSurfaceOptions): void {
     /** Every token id in the message, including any carried over from a
      *  reply this run resumed. */
     ids: number[]
+    /** The outcome banner this run earned, if any — committed as Turn.notice
+     *  (UI-only) so a reload can re-render it. Never part of `text`. */
+    notice?: string
   }
 
   /**
@@ -472,7 +485,10 @@ export function wireChatSurface(opts: ChatSurfaceOptions): void {
     let firstToken = true
     const allIds: number[] = priorIds.slice()
     let fullResponse = resuming ? tokenizer.decode(allIds) : ''
+    // `failed` is the truthy-independent flag: a promise may reject with
+    // null/false/0, and `genError` truthiness would silently drop those.
     let genError: unknown = null
+    let failed = false
 
     try {
       // Cooperative cancellation: the engine polls the flag between pipeline
@@ -498,6 +514,7 @@ export function wireChatSurface(opts: ChatSurfaceOptions): void {
       // Keep the error OUT of the reply text: fullResponse is committed to
       // history and re-sent to the model as something the assistant said
       // (ZTVM-039). It is surfaced as a notice under the bubble instead.
+      failed = true
       genError = e
       log(`Error: ${e}`)
     }
@@ -513,7 +530,7 @@ export function wireChatSurface(opts: ChatSurfaceOptions): void {
     // ENGINE's own outcome — say which one instead of a blank bubble. The
     // first-token readback records it (agent-native reads the same field).
     const lastStop = engine.getLastStop()
-    const empty = count === 0 && fullResponse === '' && !genError && !contextFull && !stopped
+    const empty = count === 0 && fullResponse === '' && !failed && !contextFull && !stopped
     const emptyNotice = !empty
       ? undefined
       : lastStop?.stop
@@ -521,6 +538,16 @@ export function wireChatSurface(opts: ChatSurfaceOptions): void {
         : lastStop && !lastStop.inVocab
           ? { text: 'The engine read back an out-of-vocabulary token — this reply is empty.' }
           : { text: 'The engine produced no tokens — this reply is empty.' }
+    // One notice object, used twice: rendered now, and its TEXT is returned
+    // so the callers persist it as Turn.notice (UI-only, survives reload,
+    // never part of the prompted content).
+    const notice = failed
+      ? { text: `Error — the reply failed: ${String(genError)}` }
+      : contextFull
+        ? { text: `Cut off — the ${engine.maxContext}-token context window is full. Start a new chat to keep going.` }
+        : stopped
+          ? { text: 'Stopped — this reply is incomplete.', onContinue }
+          : emptyNotice
     ai.finish({
       fullText: fullResponse,
       // The badge sits under the whole message, so it counts the whole
@@ -528,13 +555,7 @@ export function wireChatSurface(opts: ChatSurfaceOptions): void {
       tokens: allIds.length,
       tokPerS,
       onRegenerate: () => { void regenerate() },
-      notice: genError
-        ? { text: `Error — the reply failed: ${String(genError)}` }
-        : contextFull
-          ? { text: `Cut off — the ${engine.maxContext}-token context window is full. Start a new chat to keep going.` }
-          : stopped
-            ? { text: 'Stopped — this reply is incomplete.', onContinue }
-            : emptyNotice,
+      notice,
     })
     onPhase('idle')
     // Reflect the true KV position count (prompt + generated) in the context hint.
@@ -543,7 +564,7 @@ export function wireChatSurface(opts: ChatSurfaceOptions): void {
       setBadge('Context full', 'error')
       log(`Context window full (${engine.maxContext} tokens) — start a new chat to continue.`)
     }
-    return { text: fullResponse, ids: allIds }
+    return { text: fullResponse, ids: allIds, notice: notice?.text }
   }
 
   /** Shared bracketing around a single decode turn: busy flags, prefill
@@ -579,6 +600,7 @@ export function wireChatSurface(opts: ChatSurfaceOptions): void {
       split.genStart)
     entry.content = r.text
     entry.ids = r.ids
+    entry.notice = r.notice // UI-only banner; persist() stores it, the prompt never sees it
     persist()
     } finally {
       // ONE epilogue for every exit — the early return, the happy path, and a
@@ -635,12 +657,17 @@ export function wireChatSurface(opts: ChatSurfaceOptions): void {
         setBadge('Context full', 'error')
         updateCtxHint(promptIds.length)
         log(msg)
+        // Persist the refusal as UI metadata so a reload still explains the
+        // banner — content stays exactly what the model was prompted with.
+        entry.notice = msg
+        persist()
         return
       }
       const r = await runGeneration(ai, promptIds, entry.ids, () => { void continueTurn(entry, ai) },
         contSplit.genStart)
       entry.content = r.text
       entry.ids = r.ids
+      entry.notice = r.notice
       persist()
     } finally {
       opts.lock?.release(tok)
