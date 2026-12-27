@@ -33,6 +33,26 @@
   Fix: `Emitter` serializes every send on one promise tail and `flush()`
   awaits that tail even with an empty buffer — no delta retry, no new
   deadline (terminals keep their bounded retry). Green: 11/11, exit 0.
+- PR #24 merged with an exact-head guard as
+  `797aea61b2649319ac3ff743facd4dfb59d6d1b6` after independent review
+  (`opencode/iceman-free`, approve) and green CI run `52046454705`.
+  Post-merge: main CI `52047133756` green (5/5), HF `52047133639` success,
+  Cloudflare `52047758224` success incl. release-revision + smoke checks;
+  public marker fetched directly and matched the merge commit.
+- Incomplete-stream protocol, branch `fix/agent-incomplete-stream` on
+  `797aea6`: a delta request lost BEFORE delivery ended the stream as a
+  silent empty successful DONE (red proof: role chunk → `{}` finish →
+  `[DONE]`, no error; 14 pass / 1 fail, exit 1). Nonstream is unaffected
+  by delta loss because its content comes from the terminal
+  (`done.text ?? text`) — pinned as a kept-behavior control; the lost-ACK
+  case (server received, host saw failure) still returns full text.
+  Fix: the done terminal carries `hostDeltas` (deltas ATTEMPTED, counted at
+  call time — the #24 tail guarantees they settled first), the server
+  compares it with what arrived and, for streams only, answers the job with
+  an explicit `incomplete stream` error plus
+  `{ok:true, incomplete:true, expected, received}` to the host. No delta
+  retries, no dedupe, no exactly-once claim; old hosts omit the field and
+  keep the old behaviour. Green: 16/16, exit 0.
 
 ## 2026-12-22 — Session 1: environment, isolation, baseline, project setup
 

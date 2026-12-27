@@ -252,12 +252,30 @@ const server = createServer(async (req, res) => {
     const terminal = msg.type === 'done' || msg.type === 'error'
     if (terminal) finishJob(msg.id)
     if (!job) { json(res, 200, { ok: true, unknown: true }); return }
+    let emitResponse = { ok: true }
     try {
-      if (msg.type === 'delta') job.onDelta(msg.text)
-      else if (msg.type === 'done') { pending.delete(msg.id); finishJob(msg.id); job.onDone(msg) }
+      if (msg.type === 'delta') { job.deltaCount++; job.onDelta(msg.text) }
+      else if (msg.type === 'done') {
+        pending.delete(msg.id)
+        finishJob(msg.id)
+        // A STREAM's content is its deltas only (a nonstream reply carries its
+        // text in the terminal), so when the host reports more attempted deltas
+        // than arrived, fail loudly instead of completing a reply whose text
+        // never got here. The host counts attempts, not acknowledgements: a
+        // lost response after delivery still matches, a never-sent delta does
+        // not. Old hosts omit hostDeltas and keep the previous behaviour.
+        if (job.isStream && typeof msg.hostDeltas === 'number' && msg.hostDeltas !== job.deltaCount) {
+          log(`incomplete stream for job ${msg.id.slice(0, 8)}: host attempted ${msg.hostDeltas} deltas, server received ${job.deltaCount}`)
+          job.onError(new Error(
+            `incomplete stream: the host attempted ${msg.hostDeltas} text batch(es) but this server received ${job.deltaCount}; the reply was cut short — retry the request`))
+          emitResponse = { ok: true, incomplete: true, expected: msg.hostDeltas, received: job.deltaCount }
+        } else {
+          job.onDone(msg)
+        }
+      }
       else if (msg.type === 'error') { pending.delete(msg.id); finishJob(msg.id); job.onError(new Error(msg.message)) }
     } catch (e) { log('emit handler threw:', e.message) }
-    json(res, 200, { ok: true })
+    json(res, 200, emitResponse)
     return
   }
 
@@ -324,7 +342,7 @@ const server = createServer(async (req, res) => {
     if (!stream) {
       let text = ''
       let closed = false
-      const job = { id, request, closed: false, onDelta: null, onDone: null, onError: null }
+      const job = { id, request, closed: false, onDelta: null, onDone: null, onError: null, deltaCount: 0 }
       // `res`, not `req`: for a held response (body consumed, nothing written
       // yet) req-close never fires on this Node — only the socket does. res
       // fires on premature close in both cases; writableEnded tells the normal
@@ -392,6 +410,7 @@ const server = createServer(async (req, res) => {
       const done = await new Promise((resolve, reject) => {
         const job = {
           id, request, closed: false,
+          deltaCount: 0, isStream: true,
           onDelta: (t) => { if (!closed) chunk({ content: t }) },
           onDone: resolve, onError: reject,
         }
