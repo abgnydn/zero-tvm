@@ -233,7 +233,9 @@ async function opfsWrite(dir: OPFSDir, dataPath: string, data: ArrayBuffer): Pro
  *
  * The first mid-stream failure degrades session concurrency (see netHealth).
  */
-async function fetchBufWithRetry(
+// Exported as a test seam: the resume contract below is pinned directly by
+// tests/unit/weight-resume.test.ts (partial progress across failures).
+export async function fetchBufWithRetry(
   url: string,
   signal?: AbortSignal,
   onRetry?: (msg: string) => void,
@@ -242,6 +244,7 @@ async function fetchBufWithRetry(
   const leaf = url.split('/').at(-1)
   let chunks: Uint8Array<ArrayBuffer>[] = []
   let received = 0
+  let rangedPreheaderFails = 0
   let lastErr: unknown
   // A mid-stream / connection failure — degrade session concurrency once.
   const transient = (e: unknown) => {
@@ -258,15 +261,32 @@ async function fetchBufWithRetry(
     if (signal?.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError')
 
     let resp: Response
+    const ranged = received > 0
     try {
       const headers: Record<string, string> = {}
-      if (received > 0) headers.Range = `bytes=${received}-`
+      if (ranged) headers.Range = `bytes=${received}-`
       resp = await fetch(url, { credentials: 'omit', signal, headers })
+      // Headers arrived: the transport accepted this (possibly ranged)
+      // request, so earlier pre-header failures were transport noise.
+      rangedPreheaderFails = 0
     } catch (e) {
       if (signal?.aborted) throw e
-      // Connection failed before headers. If this was a Range attempt it may
-      // be a preflight/proxy that dislikes Range — restart plain next time.
-      if (received > 0) { chunks = []; received = 0 }
+      // Connection failed before headers. A single such failure during a
+      // resume is treated as transient — keep the partial bytes and resume
+      // with Range again (the log above already promised "resuming at X MB"),
+      // UNLESS only one attempt is left in the budget: keeping them would
+      // spend the final attempt on another ranged try with no plain fallback
+      // left, where the old always-clear code would have recovered. A SECOND
+      // consecutive ranged failure means the Range request itself is likely
+      // the problem (a preflight/proxy that dislikes Range): drop the partial
+      // bytes and restart plain, as this always did.
+      if (ranged) {
+        if (rangedPreheaderFails >= 1 || retries - attempt <= 1) {
+          chunks = []; received = 0; rangedPreheaderFails = 0
+        } else {
+          rangedPreheaderFails++
+        }
+      }
       transient(e)
       continue
     }

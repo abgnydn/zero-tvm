@@ -1253,3 +1253,78 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
   (inspection only), prompt/context scale beyond the 120-token pressure
   prompts, tail-page byte comparison (full pages only), OPFS wrapper under
   storage-quota/cross-tab pressure.
+
+## ZTVM-038 — Preflight the storage-binding limit from the manifest; classify it non-retryable
+
+- **Priority**: P2 (a real but device-specific end-user failure; today it
+  wastes a full shard download and then mis-advises the user).
+- **Evidence**: architect audit 2026-12-27 at `403bc8465e933b24f3595c0bc0c5c93e739c046c`
+  — the limit predicate needs only manifest records (`weight-loader.ts:556-562`
+  uses `uploadBytes` computable from them, `:549-550`) but runs inside
+  `uploadRecord` only AFTER the whole shard was fetched (`:771`, `:776-778`);
+  the throw escapes into `mapLimited` with `{ retries: 1 }` (`:789`,
+  `map-limited.ts:100-119`) so the deterministic failure is retried and may
+  re-download; the outer catch (`:791-801`) wraps it in ad/privacy-blocker
+  advice that cannot help. The remedy it prints — "Request a higher
+  `requiredLimits.maxStorageBufferBindingSize`" — is impossible:
+  `loading-ui.ts:196-199` already requests the adapter maximum at
+  `requestDevice` (`:203`). Adjacent: `loading-ui.ts:203-207` reports ANY
+  `requestDevice` rejection as "shader-f16 missing".
+- **Affected modules**: `src/zero-tvm/weight-loader.ts`,
+  `src/zero-tvm/loading-ui.ts`.
+- **Dependencies**: none (fake-device unit harness pattern exists).
+- **Expected benefit**: a low-limit adapter fails in milliseconds with an
+  honest message instead of after a multi-GB download, without a wasted
+  transient retry or misleading advice.
+- **Acceptance criteria**: (a) fake device with small
+  `limits.maxStorageBufferBindingSize` + tiny manifest → `loadWeights`
+  throws before ANY shard fetch; (b) no `mapLimited` worker retry on that
+  throw; (c) error names the record, needed upload bytes, effective limit,
+  and does not advise raising `requiredLimits` or mention ad blockers;
+  (d) a `requestDevice` rejection carries its actual cause, not a blanket
+  shader-f16 message.
+- **Verification commands**: `vitest run tests/unit/weight-limit-preflight.test.ts`
+  + `npm run typecheck`. No GPU, no weights.
+- **Hardware requirements**: none.
+- **Status**: `open`.
+- **Remaining uncertainty**: how often real adapters expose
+  `maxStorageBufferBindingSize` below Qwen3-4B's ~194 MB tied-embedding
+  record (`loading-ui.ts:191-193`); whether the `mapLimited` retry re-reads
+  an in-flight OPFS write instead of re-downloading (timing hypothesis).
+
+## ZTVM-039 — Browser chat: surface zero-token outcomes, keep engine errors out of history, guard `continueTurn`
+
+- **Priority**: P2 (silent wrong UX on a normal chat path, not data loss).
+- **Evidence**: architect audit 2026-12-27 at `403bc8465e933b24f3595c0bc0c5c93e739c046c`
+  — a zero-token reply (immediate STOP or out-of-vocab readback) yields
+  `fullText: ''` with no notice because the notice is derived only from
+  `contextFull`/`stopped` (`chat-flow.ts:506-520`) → blank assistant bubble
+  committed to history (`:558-564`); the engine's `lastStop` explains the
+  outcome (`engine-core.ts:5886-5902`, `:5942-5948`) and is consumed only by
+  `scripts/agent-native.mjs:340-352`, never by browser chat. An engine
+  exception is appended as assistant markdown
+  (`chat-flow.ts:497` `fullResponse += \n\n_[Error: ${e}]_`) and persisted
+  (`:560-564`, `:605-609`), so the next prompt contains the error text as
+  something the assistant "said". `continueTurn` (`:594-616`) lacks
+  `runTurn`'s `promptIds.length >= engine.maxContext` guard (`:548-555`);
+  the engine returns `[]` for `budget <= 0` before its explicit MAX_CONTEXT
+  throw (`engine-core.ts:5630-5638`), so over-limit continuation silently
+  shows only the "Cut off" notice.
+- **Affected modules**: `src/zero-tvm/chat-flow.ts`,
+  `src/zero-tvm/engine-core.ts` (read-only use of `lastStop`).
+- **Dependencies**: none (fake-engine unit harness).
+- **Expected benefit**: a normal user always sees WHY a reply is empty or
+  failed, engine errors never poison subsequent prompts, and continuation
+  refuses over-limit contexts the same way a fresh turn does.
+- **Acceptance criteria**: (a) fake engine returning 0 tokens produces a
+  visible notice distinguishing stop-id vs out-of-vocab readback;
+  (b) a throwing `generatePipelined` does not write `_[Error: …]_` into
+  persisted `history` or the next prompt; (c) `continueTurn` at/over
+  `maxContext` behaves like `runTurn`'s explicit refusal.
+- **Verification commands**: `npm run test` (new `tests/unit/chat-flow-*`
+  case with a fake engine) + `npm run typecheck`. No GPU, no weights.
+- **Hardware requirements**: none.
+- **Status**: `open`.
+- **Remaining uncertainty**: whether browser chat intentionally omits
+  `lastStop` (issue/PR context not found); exact wording/UX of the notice
+  needs a product decision.
