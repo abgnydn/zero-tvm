@@ -560,6 +560,25 @@ export function formatEta(sec: number): string {
   return `${m}m ${s}s`
 }
 
+/** Bytes a record occupies in its GPU storage binding — the exact quantity
+ * compared against the device limit. MLC's "f32-to-bf16" shard format stores
+ * float32 tensors as bf16 (nbytes is the STORED size, numel × 2); expanding to
+ * real f32 on upload doubles it. float16/uint32 records are stored raw. */
+function uploadBytesOf(rec: FlatRecord): number {
+  return (rec.dtype === 'float32' && rec.format === 'f32-to-bf16') ? rec.nbytes * 2 : rec.nbytes
+}
+
+/** A record over the ceiling can never bind — fail with facts only. The old
+ * message advised raising `requiredLimits`, which is impossible because
+ * loading-ui already requests the adapter maximum, and loadWeights wrapped it
+ * in OPFS/ad-blocker advice (both removed by the manifest preflight, ZTVM-038). */
+function storageLimitError(rec: FlatRecord, uploadBytes: number, limit: number, suffix = ''): Error {
+  return new Error(
+    `Weight record '${rec.name}' needs ${uploadBytes} bytes per storage binding ` +
+    `but this device allows ${limit} — this model cannot load on this device.${suffix}`,
+  )
+}
+
 function uploadRecord(device: GPUDevice, shard: ArrayBuffer, rec: FlatRecord): GPUBuffer {
   // MLC's "f32-to-bf16" shard format stores float32 tensors as bf16 (the
   // upper 16 bits of each f32) — nbytes is the STORED size (numel × 2).
@@ -567,18 +586,15 @@ function uploadRecord(device: GPUDevice, shard: ArrayBuffer, rec: FlatRecord): G
   // array<f32> (they must stay f32 — -exp(A_log) can overflow in f16).
   // float16/uint32 records in the same shards are stored raw.
   const bf16AsF32 = rec.dtype === 'float32' && rec.format === 'f32-to-bf16'
-  const uploadBytes = bf16AsF32 ? rec.nbytes * 2 : rec.nbytes
-  // A record larger than the device's storage-binding ceiling uploads fine but
-  // fails bind-group creation later, which invalidates every submit touching
-  // it — the engine then runs "successfully" with all-zero outputs. Fail loudly
-  // at load time instead (fix: raise requiredLimits at requestDevice(), see
-  // bootEngine in loading-ui.ts / tests/kernels/gpu.mjs).
+  const uploadBytes = uploadBytesOf(rec)
+  // Defense in depth: loadWeights preflights this from the manifest before any
+  // download (ZTVM-038), so this throw should be unreachable there — kept for
+  // any other caller. A record larger than the device's storage-binding ceiling
+  // uploads fine but fails bind-group creation later, which invalidates every
+  // submit touching it — the engine then runs "successfully" with all-zero
+  // outputs. Fail loudly at load time instead.
   if (uploadBytes > device.limits.maxStorageBufferBindingSize) {
-    throw new Error(
-      `Weight record '${rec.name}' (${uploadBytes} bytes) exceeds ` +
-      `device.limits.maxStorageBufferBindingSize (${device.limits.maxStorageBufferBindingSize}). ` +
-      `Request a higher requiredLimits.maxStorageBufferBindingSize at device creation.`
-    )
+    throw storageLimitError(rec, uploadBytes, device.limits.maxStorageBufferBindingSize)
   }
   const gpuBuf = device.createBuffer({
     size: Math.max(uploadBytes, 4),
@@ -774,6 +790,29 @@ export async function loadWeights(
   let bytesLoaded = 0
 
   const shardEntries = [...byShard.entries()]
+
+  // ZTVM-038 — a record over the storage-binding ceiling is DETERMINISTIC:
+  // decide it from the manifest before a single shard byte moves. The check
+  // used to live in uploadRecord, AFTER the whole shard was downloaded, where
+  // mapLimited's { retries: 1 } re-downloaded it before failing again and the
+  // outer catch wrapped the error in OPFS/ad-blocker advice that cannot help.
+  // Same predicate (uploadBytesOf), same strict threshold (uploadBytes > limit).
+  // Deliberately OUTSIDE the try below: a preflight failure must not inherit
+  // the "N/M shards are safely cached" wrapper — nothing was fetched.
+  for (const [dataPath, records] of byShard) {
+    for (const rec of records) {
+      const uploadBytes = uploadBytesOf(rec)
+      if (uploadBytes > device.limits.maxStorageBufferBindingSize) {
+        await Promise.allSettled(pendingWrites) // let the manifest's cache write land first
+        throw storageLimitError(
+          rec,
+          uploadBytes,
+          device.limits.maxStorageBufferBindingSize,
+          ` Shard '${dataPath}' would have carried it; nothing was downloaded.`,
+        )
+      }
+    }
+  }
 
   try {
     // Concurrency is re-read between shards so the first mid-stream network

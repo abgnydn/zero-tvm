@@ -1286,11 +1286,25 @@ P2 = improvements; P3 = exploratory. Status values: `open`, `in_progress`,
 - **Verification commands**: `vitest run tests/unit/weight-limit-preflight.test.ts`
   + `npm run typecheck`. No GPU, no weights.
 - **Hardware requirements**: none.
-- **Status**: `open`.
+- **Status**: `done` (2026-12-27, branch `fix/agent-limit-preflight` on
+  `357ce2d`). (a)(b)(c) met: RED on the unfixed loader 2 failed / 1 passed —
+  the oversized record's shard crossed the wire **twice** (download +
+  `mapLimited` retry) before the deterministic failure and the message
+  carried both wrong advices; GREEN 3/3 after moving the check ahead of any
+  fetch. The predicate is shared with `uploadRecord` (`uploadBytesOf`, same
+  strict `uploadBytes > limit`), and the test pins the exact threshold
+  (nbytes 512 → 1024 == limit loads, 1026 rejects), both manifest shapes
+  (flat + nested group in one shard), allocation `max(uploadBytes, 4)`, and
+  packing (f32-to-bf16 ×2, raw as-is). **(d) deferred by owner scope
+  2026-12-27**: GPU `requestDevice`/shader-f16 messaging stays separate —
+  it is not provable from the `loadWeights` source control, and
+  `loading-ui.ts` is untouched.
 - **Remaining uncertainty**: how often real adapters expose
   `maxStorageBufferBindingSize` below Qwen3-4B's ~194 MB tied-embedding
-  record (`loading-ui.ts:191-193`); whether the `mapLimited` retry re-reads
-  an in-flight OPFS write instead of re-downloading (timing hypothesis).
+  record (`loading-ui.ts:191-193`) — needs a device census. The
+  `mapLimited`-retry-after-download question is resolved for this path by
+  the preflight itself (the throw now precedes `mapLimited`); retry
+  behaviour for OTHER per-shard errors is unchanged.
 
 ## ZTVM-039 — Browser chat: surface zero-token outcomes, keep engine errors out of history, guard `continueTurn`
 
