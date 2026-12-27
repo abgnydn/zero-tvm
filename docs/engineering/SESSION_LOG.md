@@ -114,6 +114,23 @@
   attempt added. Green 5/5; typecheck exit 0; `npm run test` 78 files /
   1692 tests. Old-head CI `52062864423` (5/5) and the old-head review are
   superseded — merge requires fresh exact-head CI + review.
+- **ZTVM-038 closed** (branch `fix/agent-limit-preflight` on `357ce2d`):
+  preflight storage-binding limit moved to the manifest, before any shard
+  fetch. Red on `357ce2d` (2 failed / 1 passed): the oversized tied-embed
+  record's shard crossed the wire **twice** (download + `mapLimited`
+  `{retries:1}` retry) before the deterministic failure, and the error
+  carried both the impossible "Request a higher requiredLimits" advice and
+  the OPFS/ad-blocker wrapper. Fix: shared `uploadBytesOf` predicate (same
+  strict `uploadBytes > limit`, same bf16→f32 packing math as
+  `uploadRecord`), preflight loop before the `try` so the wrapper cannot
+  apply, factual error (record + needed bytes + effective limit + shard +
+  "nothing was downloaded"). Green 3/3, including the exact-threshold
+  boundary (nbytes 512 → 1024 == limit loads; 1026 rejects), both manifest
+  shapes grouped into one shard, allocation `max(uploadBytes, 4)` and
+  packing (f32-to-bf16 ×2, raw as-is) asserted on the real `loadWeights`
+  with a fake device. `requestDevice`/shader-f16 messaging left untouched
+  per owner scope (BACKLOG (d) deferred). typecheck exit 0; `npm run test`
+  79 files / 1695 tests.
 
 ## 2026-12-22 — Session 1: environment, isolation, baseline, project setup
 
