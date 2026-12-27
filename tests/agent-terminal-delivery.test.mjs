@@ -60,7 +60,73 @@ test('terminal delivery against the real Node server', { timeout: 25000 }, async
   t.after(() => server.kill())
   await until(async () => { try { return (await health()).ok } catch { return false } }, 'startup')
 
-  for (const mode of ['lost request', 'lost response', 'cancelled client', 'error terminal', 'exhausted retries', 'permanent rejection', 'all responses lost']) {
+  // Red/green controls for terminal-overtake. A timer-fired delta whose send
+  // is still held must reach the server BEFORE the terminal: run() calls
+  // flush() with an empty buffer and then posts done, and the old flush()
+  // returned immediately, letting done end the stream without the held text.
+  for (const mode of ['first timer batch delayed', 'second timer batch delayed']) {
+    await t.test(`terminal waits after ${mode}`, { timeout: 6000 }, async () => {
+      const link = new AbortController()
+      let openGate
+      const gate = new Promise((resolve) => { openGate = resolve })
+      let signalStarted0
+      let signalStarted1
+      const started0 = new Promise((resolve) => { signalStarted0 = resolve })
+      const started1 = new Promise((resolve) => { signalStarted1 = resolve })
+      const gated = (current) =>
+        (mode === 'first timer batch delayed' && current === 0)
+        || (mode === 'second timer batch delayed' && current === 1)
+      let batchIndex = 0
+      try {
+        const next = await connect(link.signal)
+        const client = complete('two batches', { stream: true })
+        void client.catch(() => {})
+        const { id } = await next()
+        const calls = []
+        const emit = new Emitter(id, async (body, signal) => {
+          const { type } = JSON.parse(body)
+          calls.push(type)
+          if (type === 'delta') {
+            const current = batchIndex++
+            if (current === 0) signalStarted0()
+            else signalStarted1()
+            if (gated(current)) await gate   // hold the send before it is issued
+          }
+          return deliver(body, signal)
+        }, assert.fail)
+        emit.push('first batch')
+        await started0
+        if (mode === 'second timer batch delayed') {
+          emit.push('second batch')
+          await started1
+        }
+        // Match agent-host run(): flush with an empty buffer, then post done.
+        const finishing = (async () => {
+          await emit.flush()
+          return emit.post({ type: 'done', finishReason: 'stop' })
+        })()
+        await Promise.resolve()
+        const doneStartedEarly = calls.includes('done')
+        // Red path: the terminal went out while the delta was still gated.
+        if (doneStartedEarly) await finishing
+        openGate()
+        assert.equal(await finishing, true, 'terminal delivered')
+        assert.equal(doneStartedEarly, false, 'terminal did not overtake the pending delta')
+        const stream = await (await client).text()
+        assert.equal(stream.match(/first batch/g)?.length ?? 0, 1, 'client received the first batch')
+        assert.equal(stream.match(/second batch/g)?.length ?? 0,
+          mode === 'first timer batch delayed' ? 0 : 1, 'later batch behavior')
+        assert.equal(stream.match(/\[DONE\]/g)?.length, 1, 'exactly one terminal frame')
+        assert.equal(calls.at(-1), 'done', 'terminal sent after the active batch')
+      } finally {
+        openGate()
+        link.abort()
+        await until(async () => !(await health()).tabConnected, 'host disconnected')
+      }
+    })
+  }
+
+  for (const mode of ['lost request', 'lost response', 'lost delta ACK', 'cancelled client', 'error terminal', 'exhausted retries', 'permanent rejection', 'all responses lost']) {
     await t.test(mode, { timeout: 6000 }, async () => {
       const link = new AbortController()
       const recoveredLink = new AbortController()
@@ -89,6 +155,11 @@ test('terminal delivery against the real Node server', { timeout: 25000 }, async
           attempts.push(body)
           if (type === 'delta') {
             deltaSignals.push(signal)
+            if (mode === 'lost delta ACK') {
+              const response = await deliver(body, signal)
+              await response.json()
+              throw new Error('delta acknowledgment lost')
+            }
             const response = await deliver(body, signal)
             if (mode === 'lost response') {
               await response.json()
