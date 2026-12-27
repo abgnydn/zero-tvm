@@ -158,7 +158,7 @@ export function serveWeights(
 
   dc.addEventListener('message', (e) => {
     if (typeof e.data !== 'string') return
-    let msg: { type: string; have?: string[] }
+    let msg: { type: string; have?: Array<string | { name: string; size: number }> }
     try { msg = JSON.parse(e.data) } catch { return }
     if (msg.type === 'inventory') void sendInventory()
     else if (msg.type === 'pull') void sendAll(msg.have ?? [])
@@ -176,11 +176,25 @@ export function serveWeights(
     onEvent?.(`inventory: ${inv.files} files, ${(inv.bytes / 1e9).toFixed(2)} GB`)
   }
 
-  async function sendAll(have: string[]): Promise<void> {
+  async function sendAll(have: Array<string | { name: string; size: number }>): Promise<void> {
     const dir = await modelDir(spec, false)
     if (!dir) { dc.send(JSON.stringify({ type: 'pull-error', message: 'no cached weights on the host' })); return }
-    const skip = new Set(have)
-    const files = (await listFiles(dir)).filter((f) => !skip.has(f.name))
+    // `have` entries are name+size (current guests) or bare names (old
+    // guests). Skip only an EXACT size match — a torn local file (right
+    // name, wrong size) must be re-served, not skipped. A name-only claim
+    // keeps the old skip: that guest cannot tell us more, and re-sending
+    // everything to it would be pure overhead with the same result.
+    const skip = new Map<string, number | null>()
+    for (const h of have) {
+      if (typeof h === 'string') skip.set(h, null)
+      else skip.set(h.name, h.size)
+    }
+    const files = (await listFiles(dir)).filter((f) => {
+      const claimed = skip.get(f.name)
+      if (claimed === undefined) return true   // the guest lacks it — serve it
+      if (claimed === null) return false       // old guest: name-only skip
+      return claimed !== f.size                // torn (or grown) local file: re-serve
+    })
     onEvent?.(`serving ${files.length} files (${(files.reduce((a, f) => a + f.size, 0) / 1e9).toFixed(2)} GB)`)
     try {
       for (const { name, size } of files) {
@@ -257,11 +271,14 @@ export async function pullWeights(
   const dir = await modelDir(spec, true)
   if (!dir) throw new Error('this browser has no OPFS — cannot cache weights here')
 
-  const have = new Set(await localFiles(spec))
+  // Claim name + SIZE: a torn local file (right name, wrong size) must be
+  // re-served rather than skipped. An old host that reads only names ignores
+  // the sizes and re-sends everything — slower, but still correct.
+  const have = await listFiles(dir)
   const bytesTotal = expected?.bytes ?? 0
   const filesTotal = expected?.files ?? 0
   const t0 = performance.now()
-  let filesDone = have.size
+  let filesDone = have.length
   let bytesDone = 0
 
   // The file currently being assembled. Only one is open at a time — the
