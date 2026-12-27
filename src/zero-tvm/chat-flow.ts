@@ -472,6 +472,7 @@ export function wireChatSurface(opts: ChatSurfaceOptions): void {
     let firstToken = true
     const allIds: number[] = priorIds.slice()
     let fullResponse = resuming ? tokenizer.decode(allIds) : ''
+    let genError: unknown = null
 
     try {
       // Cooperative cancellation: the engine polls the flag between pipeline
@@ -494,7 +495,10 @@ export function wireChatSurface(opts: ChatSurfaceOptions): void {
         setStats(`${count} tok · ${(count / elapsed).toFixed(1)} tok/s`)
       }, () => stopRequested, undefined, rewindAt)
     } catch (e) {
-      fullResponse += `\n\n_[Error: ${e}]_`
+      // Keep the error OUT of the reply text: fullResponse is committed to
+      // history and re-sent to the model as something the assistant said
+      // (ZTVM-039). It is surfaced as a notice under the bubble instead.
+      genError = e
       log(`Error: ${e}`)
     }
     const totalSec = (performance.now() - t0) / 1000
@@ -505,6 +509,18 @@ export function wireChatSurface(opts: ChatSurfaceOptions): void {
     // else means the model chose to stop, which needs no notice.
     const contextFull = count >= budget
     const stopped = stopRequested && !contextFull
+    // A zero-token reply with no user stop and room left in the window is the
+    // ENGINE's own outcome — say which one instead of a blank bubble. The
+    // first-token readback records it (agent-native reads the same field).
+    const lastStop = engine.getLastStop()
+    const empty = count === 0 && fullResponse === '' && !genError && !contextFull && !stopped
+    const emptyNotice = !empty
+      ? undefined
+      : lastStop?.stop
+        ? { text: 'The model emitted a stop token immediately — this reply is empty.' }
+        : lastStop && !lastStop.inVocab
+          ? { text: 'The engine read back an out-of-vocabulary token — this reply is empty.' }
+          : { text: 'The engine produced no tokens — this reply is empty.' }
     ai.finish({
       fullText: fullResponse,
       // The badge sits under the whole message, so it counts the whole
@@ -512,11 +528,13 @@ export function wireChatSurface(opts: ChatSurfaceOptions): void {
       tokens: allIds.length,
       tokPerS,
       onRegenerate: () => { void regenerate() },
-      notice: contextFull
-        ? { text: `Cut off — the ${engine.maxContext}-token context window is full. Start a new chat to keep going.` }
-        : stopped
-          ? { text: 'Stopped — this reply is incomplete.', onContinue }
-          : undefined,
+      notice: genError
+        ? { text: `Error — the reply failed: ${String(genError)}` }
+        : contextFull
+          ? { text: `Cut off — the ${engine.maxContext}-token context window is full. Start a new chat to keep going.` }
+          : stopped
+            ? { text: 'Stopped — this reply is incomplete.', onContinue }
+            : emptyNotice,
     })
     onPhase('idle')
     // Reflect the true KV position count (prompt + generated) in the context hint.
@@ -602,6 +620,23 @@ export function wireChatSurface(opts: ChatSurfaceOptions): void {
       const contSplit = { genStart: 0 }
       const promptIds = buildChatPromptFor(SPEC, history.slice(0, -1), tokenizer, contSplit)
         .concat(entry.ids)
+      // Same refusal as runTurn: resuming at/over the window must not silently
+      // re-enter the engine with a non-positive budget (ZTVM-039). Rendered as
+      // a notice so the partial reply stays on screen — this bubble already
+      // has content, unlike runTurn's fresh one.
+      if (promptIds.length >= engine.maxContext) {
+        const msg = `Context full — the conversation (${promptIds.length} tokens) exceeds the ${engine.maxContext}-token window. Start a new chat.`
+        ai.finish({
+          fullText: entry.content,
+          tokens: entry.ids?.length ?? 0,
+          tokPerS: 0,
+          notice: { text: msg },
+        })
+        setBadge('Context full', 'error')
+        updateCtxHint(promptIds.length)
+        log(msg)
+        return
+      }
       const r = await runGeneration(ai, promptIds, entry.ids, () => { void continueTurn(entry, ai) },
         contSplit.genStart)
       entry.content = r.text
