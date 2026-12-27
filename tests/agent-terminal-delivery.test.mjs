@@ -275,4 +275,152 @@ test('terminal delivery against the real Node server', { timeout: 25000 }, async
     // A failing case may leave the baseline server's active slot stranded.
     if ((await health()).active !== null) break
   }
+
+  // Incomplete-stream protocol controls. The host reports its ATTEMPTED delta
+  // count on the done terminal; the server compares it with the deltas it
+  // actually received and errors the job explicitly on a mismatch, instead of
+  // completing a reply whose text never arrived. Attempted (not acknowledged)
+  // is the count that keeps a lost ACK after delivery complete. No retries are
+  // involved: the serial tail from #24 already settles every delta before the
+  // terminal is sent, so the count is exact.
+  await t.test('normal stream control returns full text', { timeout: 6000 }, async () => {
+    const link = new AbortController()
+    try {
+      const next = await connect(link.signal)
+      const client = complete('normal', { stream: true })
+      void client.catch(() => {})
+      const { id } = await next()
+      const emit = new Emitter(id, deliver, assert.fail)
+      emit.push('normal full text')
+      await emit.flush()
+      assert.equal(await emit.post({ type: 'done', text: 'normal full text', finishReason: 'stop' }), true)
+      const body = await (await client).text()
+      assert.equal(body.match(/normal full text/g)?.length, 1, body)
+      assert.equal(body.match(/\[DONE\]/g)?.length, 1, body)
+      assert.ok(!/incomplete/.test(body), body)
+    } finally {
+      link.abort()
+      await until(async () => !(await health()).tabConnected, 'host disconnected')
+    }
+  })
+
+  await t.test('normal nonstream control returns full content', { timeout: 6000 }, async () => {
+    const link = new AbortController()
+    try {
+      const next = await connect(link.signal)
+      const client = complete('nonstream')
+      void client.catch(() => {})
+      const { id } = await next()
+      const emit = new Emitter(id, deliver, assert.fail)
+      emit.push('nonstream full text')
+      await emit.flush()
+      assert.equal(await emit.post({ type: 'done', text: 'nonstream full text', finishReason: 'stop' }), true)
+      const res = await client
+      assert.equal(res.status, 200)
+      const body = await res.json()
+      assert.equal(body.choices[0].message.content, 'nonstream full text')
+      assert.equal(body.choices[0].finish_reason, 'stop')
+    } finally {
+      link.abort()
+      await until(async () => !(await health()).tabConnected, 'host disconnected')
+    }
+  })
+
+  await t.test('lost delta request reports an explicit incomplete stream', { timeout: 6000 }, async () => {
+    const link = new AbortController()
+    const logs = []
+    let ack
+    try {
+      const next = await connect(link.signal)
+      const client = complete('lost-request', { stream: true })
+      void client.catch(() => {})
+      const { id } = await next()
+      const emit = new Emitter(id, async (body, signal) => {
+        const { type } = JSON.parse(body)
+        if (type === 'delta') throw new Error('request never sent') // lost BEFORE delivery
+        const res = await deliver(body, signal)
+        ack = await res.json()
+        return res
+      }, (m) => logs.push(m))
+      emit.push('ghost text')
+      await emit.flush()
+      assert.equal(await emit.post({ type: 'done', text: 'ghost text', finishReason: 'stop' }), true)
+      // The reply must not be a clean empty success.
+      const body = await (await client).text()
+      assert.match(body, /zero-tvm error: incomplete stream/, body)
+      assert.equal(body.match(/\[DONE\]/g)?.length, 1, body)
+      assert.equal(ack?.incomplete, true, `emit ack must flag incomplete: ${JSON.stringify(ack)}`)
+      assert.equal(ack?.expected, 1, JSON.stringify(ack))
+      assert.equal(ack?.received, 0, JSON.stringify(ack))
+      assert.ok(logs.length >= 1, 'lost delta is visible on the host')
+    } finally {
+      link.abort()
+      await until(async () => !(await health()).tabConnected, 'host disconnected')
+    }
+  })
+
+  await t.test('lost delta request leaves nonstream content intact', { timeout: 6000 }, async () => {
+    const link = new AbortController()
+    const logs = []
+    try {
+      const next = await connect(link.signal)
+      const client = complete('lost-request-nonstream')
+      void client.catch(() => {})
+      const { id } = await next()
+      const emit = new Emitter(id, async (body, signal) => {
+        const { type } = JSON.parse(body)
+        if (type === 'delta') throw new Error('request never sent')
+        return deliver(body, signal)
+      }, (m) => logs.push(m))
+      emit.push('delta-only text') // lost: never reaches the server
+      await emit.flush()
+      // Nonstream content is carried by the terminal itself (`done.text ?? text`),
+      // so a lost delta must not change the reply (behaviour kept as-is).
+      assert.equal(await emit.post({ type: 'done', text: 'terminal text', finishReason: 'stop' }), true)
+      const res = await client
+      assert.equal(res.status, 200)
+      const body = await res.json()
+      assert.equal(body.choices[0].message.content, 'terminal text')
+      assert.equal(body.choices[0].finish_reason, 'stop')
+      assert.ok(logs.length >= 1, 'lost delta is visible on the host')
+    } finally {
+      link.abort()
+      await until(async () => !(await health()).tabConnected, 'host disconnected')
+    }
+  })
+
+  await t.test('lost delta ACK after delivery still returns full text', { timeout: 6000 }, async () => {
+    const link = new AbortController()
+    const logs = []
+    let ack
+    try {
+      const next = await connect(link.signal)
+      const client = complete('lost-ack', { stream: true })
+      void client.catch(() => {})
+      const { id } = await next()
+      const emit = new Emitter(id, async (body, signal) => {
+        const { type } = JSON.parse(body)
+        if (type === 'delta') {
+          const res = await deliver(body, signal) // server receives it...
+          await res.json()
+          throw new Error('ack lost')             // ...but the response is lost
+        }
+        const res = await deliver(body, signal)
+        ack = await res.json()
+        return res
+      }, (m) => logs.push(m))
+      emit.push('ack lost text')
+      await emit.flush()
+      assert.equal(await emit.post({ type: 'done', text: 'ack lost text', finishReason: 'stop' }), true)
+      assert.deepEqual(ack, { ok: true }, JSON.stringify(ack))
+      const body = await (await client).text()
+      assert.equal(body.match(/ack lost text/g)?.length, 1, body)
+      assert.ok(!/incomplete/.test(body), body)
+      assert.equal(body.match(/\[DONE\]/g)?.length, 1, body)
+      assert.ok(logs.length >= 1, 'lost ack is visible on the host')
+    } finally {
+      link.abort()
+      await until(async () => !(await health()).tabConnected, 'host disconnected')
+    }
+  })
 })

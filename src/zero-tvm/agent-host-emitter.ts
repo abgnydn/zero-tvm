@@ -7,6 +7,8 @@ export class Emitter {
   private timer: ReturnType<typeof setTimeout> | null = null
   /** Serial tail of every send: later sends wait for earlier ones. */
   private tail: Promise<void> = Promise.resolve()
+  /** Deltas ATTEMPTED for this job (sent or failed — the attempt is what counts). */
+  private deltaCount = 0
   private readonly id: string
   private readonly send: Send
   private readonly log: (message: string) => void
@@ -39,8 +41,19 @@ export class Emitter {
   }
 
   post<T extends EmitMessage>(message: T): Promise<boolean> {
-    const body = JSON.stringify({ ...message, id: this.id })
     const terminal = message.type !== 'delta'
+    if (message.type === 'delta') this.deltaCount++
+    // The done terminal carries how many deltas this job ATTEMPTED (counted
+    // at call time, before the tail runs them). The server compares that with
+    // what actually arrived and fails a stream explicitly on a mismatch — a
+    // lost ACK still counts as delivered, a never-sent delta does not. The
+    // serial tail below guarantees every attempt settled before this terminal
+    // is built, so the count is exact. No delta retries.
+    const body = JSON.stringify({
+      ...message,
+      id: this.id,
+      ...(message.type === 'done' ? { hostDeltas: this.deltaCount } : {}),
+    })
     // Every send rides one serial tail in call order, so a terminal can never
     // reach the server before an earlier delta. Deltas stay single-attempt
     // (no blind retry); only terminals keep the bounded retry below.
