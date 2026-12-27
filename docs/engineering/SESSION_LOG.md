@@ -21,6 +21,18 @@
   Restricted the deadline to terminals. The real-server fixture now
   asserts one delta send with no deadline, including when its response
   is lost.
+- Independent approval and CI run `52015462252` matched PR #23 head `d04aeb7`.
+  Merged using an exact-head guard as `af30d788373581486b75a8c3cc784b4e7908d3fa`.
+  The HF workflow `52018776994` completed its deploy step for that merge.
+- Terminal-overtake fix, isolated branch `fix/agent-drain-deltas`: the
+  real-server fixture holds a batch-timer delta's send BEFORE it is issued,
+  then takes the host's ordinary empty-buffer flush → done path. Red on the
+  old emitter: the terminal overtook the held delta in both the one- and
+  two-batch controls (`terminal did not overtake the pending delta`), while
+  all 8 existing terminal modes stayed green (8 pass / 2 fail, exit 1).
+  Fix: `Emitter` serializes every send on one promise tail and `flush()`
+  awaits that tail even with an empty buffer — no delta retry, no new
+  deadline (terminals keep their bounded retry). Green: 11/11, exit 0.
 
 ## 2026-12-22 — Session 1: environment, isolation, baseline, project setup
 

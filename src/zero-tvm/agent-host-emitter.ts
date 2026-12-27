@@ -5,6 +5,8 @@ type Send = (serialized: string, signal?: AbortSignal) => Promise<{ ok: boolean;
 export class Emitter {
   private buf = ''
   private timer: ReturnType<typeof setTimeout> | null = null
+  /** Serial tail of every send: later sends wait for earlier ones. */
+  private tail: Promise<void> = Promise.resolve()
   private readonly id: string
   private readonly send: Send
   private readonly log: (message: string) => void
@@ -24,7 +26,13 @@ export class Emitter {
 
   async flush(): Promise<void> {
     if (this.timer !== null) { clearTimeout(this.timer); this.timer = null }
-    if (!this.buf) return
+    if (!this.buf) {
+      // run() calls flush() and then posts the terminal. With nothing left to
+      // buffer we must still wait for sends already queued: returning here is
+      // what let done overtake a held delta and end the stream without it.
+      await this.tail
+      return
+    }
     const text = this.buf
     this.buf = ''
     await this.post({ type: 'delta', text })
@@ -32,7 +40,13 @@ export class Emitter {
 
   post<T extends EmitMessage>(message: T): Promise<boolean> {
     const body = JSON.stringify({ ...message, id: this.id })
-    return postTerminal(this.send, body, message.type !== 'delta', this.log)
+    const terminal = message.type !== 'delta'
+    // Every send rides one serial tail in call order, so a terminal can never
+    // reach the server before an earlier delta. Deltas stay single-attempt
+    // (no blind retry); only terminals keep the bounded retry below.
+    const run = this.tail.then(() => postTerminal(this.send, body, terminal, this.log))
+    this.tail = run.then(() => undefined, () => undefined)
+    return run
   }
 }
 
