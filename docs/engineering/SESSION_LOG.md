@@ -130,7 +130,39 @@
   packing (f32-to-bf16 ×2, raw as-is) asserted on the real `loadWeights`
   with a fake device. `requestDevice`/shader-f16 messaging left untouched
   per owner scope (BACKLOG (d) deferred). typecheck exit 0; `npm run test`
-  79 files / 1695 tests.
+  79 files / 1695 tests. Merged `cd81bfbc` after independent review
+  (`opencode/iceman-free`, approve-with-nits) + green exact-head CI
+  `52068613498`; main CI `52069481340` (5/5), HF `52069481381` success,
+  Cloudflare `52070137360` success (verify + smoke), public marker fetched
+  and matched.
+- **ZTVM-039 closed** (branch `fix/agent-chat-outcome` on `cd81bfbc`):
+  browser-chat outcome handling, driven through the REAL `wireChatSurface`
+  with a fake DOM + fake `DecodeEngine` + real PHI3 spec/tokenizer. Red
+  4 failed / 0 passed: both zero-token scenarios rendered no notice
+  (blank bubble — `lastStop` existed on the engine but chat never read
+  it), the persisted assistant turn contained `'\n\n_[Error: Error: boom]_'`
+  verbatim (engine errors were appended to the reply text and re-sent to
+  the model next turn), and `continueTurn` at the limit re-entered the
+  engine with budget 0 under a generic "Cut off" notice while `runTurn`
+  refuses explicitly. Fix: `genError` kept out of `fullResponse` and shown
+  as a notice; zero-token notices distinguish immediate-stop / OOV-readback
+  / no-tokens via `engine.getLastStop()`; `continueTurn` gained the same
+  maxContext refusal as `runTurn` (same message/badge/log), rendered as a
+  notice so the partial reply survives. Green 4/4; typecheck exit 0;
+  `npm run test` 80 files / 1699 tests. **Independent root review HOLD on
+  `e0fd48d`** found two more: (d) `restoreHistory` re-rendered without the
+  new notice — after a reload the failure banner vanished (the old
+  persisted error text, for all its prompt-poisoning, was at least
+  visible); (e) `genError` truthiness dropped falsy rejections (`null` /
+  `false` / `0`), mislabelling them as "produced no tokens". Fix: UI-only
+  `Turn.notice` persisted with the turn and re-rendered by
+  `restoreHistory` (prompt stays `content`-only — `buildChatPromptFor`
+  reads role/content), plus a `failed` flag independent of the rejection
+  value; the continueTurn refusal is persisted too. Red against the held
+  head (production file stashed) 3 failed / 6 passed — reload metadata
+  missing, falsy mislabelled, stopped-banner not stored, with all
+  preservation controls green — then 9/9 green. New exact-head review +
+  green CI required before merge (owner hold).
 
 ## 2026-12-22 — Session 1: environment, isolation, baseline, project setup
 
