@@ -132,4 +132,36 @@ describe('fetchBufWithRetry resume contract', () => {
       expect(new Uint8Array(result)).toEqual(ORIGINAL)
     },
   )
+
+  it(
+    'reserves the final attempt for a plain restart when the budget is nearly spent',
+    { timeout: 20000 },
+    async () => {
+      // Budget regression (owner-reported): with retries=4 the sequence
+      // plain-fail, plain-fail, 4-byte stream, Range-hostile pre-header
+      // failure COMPLETED on the pre-#26 code — it cleared the bytes on
+      // that first ranged failure, so the last attempt went plain and
+      // succeeded. A candidate that keeps the bytes spends the final
+      // attempt on a doomed ranged retry and exhausts the budget instead.
+      const s = script([preHeaderFail, preHeaderFail, stream4, rangedRejectOrFull, rangedRejectOrFull])
+      const result = await fetchBufWithRetry(URL_UNDER_TEST, undefined, undefined, 4)
+      expect(new Uint8Array(result)).toEqual(ORIGINAL)
+      expect(s.ranges).toEqual([undefined, undefined, undefined, RANGED, undefined])
+    },
+  )
+
+  it(
+    'completes a Range-hostile resume when only one ranged retry fits the budget',
+    { timeout: 15000 },
+    async () => {
+      // retries=2: stream dies at 4 bytes, the single ranged retry is
+      // Range-hostile. The baseline cleared and completed on the final
+      // plain attempt; keeping the bytes for one more ranged try leaves no
+      // budget for any plain fallback.
+      const s = script([stream4, rangedRejectOrFull, rangedRejectOrFull])
+      const result = await fetchBufWithRetry(URL_UNDER_TEST, undefined, undefined, 2)
+      expect(new Uint8Array(result)).toEqual(ORIGINAL)
+      expect(s.ranges).toEqual([undefined, RANGED, undefined])
+    },
+  )
 })

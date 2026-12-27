@@ -100,6 +100,20 @@
   advice) and **ZTVM-039** (browser chat blank zero-token replies, engine
   errors persisted as assistant history, `continueTurn` missing the context
   guard) — both spot-checked in source, not fixed here.
+- Independent HOLD on head `828f3a7` found a retry-**budget** regression in
+  the two-strike policy: the loop is `attempt <= retries`, so keeping bytes
+  on a ranged pre-header failure could spend the FINAL attempt on a doomed
+  ranged retry where the pre-#26 always-clear code recovered with a plain
+  final attempt (retries=4: plain-fail ×2 → 4-byte stream → Range-hostile →
+  baseline completes, candidate throws; retries=2: stream → Range-hostile →
+  same). Two deterministic controls added: **red on the candidate** (2
+  failed / 3 passed, `TypeError: Failed to fetch` from budget exhaustion;
+  the three original tests stayed green), green after the fix. Fix: a ranged
+  pre-header failure also drops the bytes when `retries - attempt <= 1`
+  (final attempt reserved for plain); `FETCH_RETRIES` untouched, no extra
+  attempt added. Green 5/5; typecheck exit 0; `npm run test` 78 files /
+  1692 tests. Old-head CI `52062864423` (5/5) and the old-head review are
+  superseded — merge requires fresh exact-head CI + review.
 
 ## 2026-12-22 — Session 1: environment, isolation, baseline, project setup
 

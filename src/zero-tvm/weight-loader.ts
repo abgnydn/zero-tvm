@@ -273,12 +273,15 @@ export async function fetchBufWithRetry(
       if (signal?.aborted) throw e
       // Connection failed before headers. A single such failure during a
       // resume is treated as transient — keep the partial bytes and resume
-      // with Range again (the log above already promised "resuming at X MB").
-      // A SECOND consecutive ranged failure means the Range request itself is
-      // likely the problem (a preflight/proxy that dislikes Range): drop the
-      // partial bytes and restart plain, as this always did.
+      // with Range again (the log above already promised "resuming at X MB"),
+      // UNLESS only one attempt is left in the budget: keeping them would
+      // spend the final attempt on another ranged try with no plain fallback
+      // left, where the old always-clear code would have recovered. A SECOND
+      // consecutive ranged failure means the Range request itself is likely
+      // the problem (a preflight/proxy that dislikes Range): drop the partial
+      // bytes and restart plain, as this always did.
       if (ranged) {
-        if (rangedPreheaderFails >= 1) {
+        if (rangedPreheaderFails >= 1 || retries - attempt <= 1) {
           chunks = []; received = 0; rangedPreheaderFails = 0
         } else {
           rangedPreheaderFails++
