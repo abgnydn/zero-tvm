@@ -53,6 +53,53 @@
   `{ok:true, incomplete:true, expected, received}` to the host. No delta
   retries, no dedupe, no exactly-once claim; old hosts omit the field and
   keep the old behaviour. Green: 16/16, exit 0.
+- PR #25 merged with an exact-head guard as
+  `403bc8465e933b24f3595c0bc0c5c93e739c046c` after independent review
+  (`opencode/iceman-free`, approve-with-nits) and green exact-head CI run
+  `52053008456`. Post-merge: main CI `52053786912` green (5/5), HF
+  `52053786821` success, Cloudflare `52054415921` success incl.
+  release-revision + smoke checks; public marker fetched directly and
+  matched the merge commit. **Owner independently confirmed the release
+  live on 2026-12-27 — the terminal-delivery series (#21–#25) is closed.**
+
+## 2026-12-27 — inference-path audit at `403bc846` + weight-resume fix
+
+- Owner directive: continuous actual-code improvement; architect audit of a
+  DISTINCT end-user inference path at exact `403bc8465e933b24f3595c0bc0c5c93e739c046c`,
+  priority download/cache-resume → device-limit selection → runtime I/O
+  correctness; 2–3 falsifiable hypotheses, one picked normal-user case.
+- Architect (free `opencode/deepseek-v4.1-flash-free#max`) returned three
+  hypotheses; picked: **an MLC shard resume discards ALL partial bytes on
+  any pre-header failure of a Range-resume attempt** while the retry log
+  promises `resuming at X MB` — the range-hostile-proxy rationalization in
+  the catch cannot distinguish a transient TLS/DNS/reset failure. Mechanism
+  verified in source before acting (`weight-loader.ts` fetch catch).
+- Proof delegated to the free qa-engineer
+  (`opencode/nemotron-3.5-lightning-free`) twice: first delivery was a
+  one-line stub claiming completion; second wrote a broken test (`.mock.calls`
+  on a plain function, a script that cannot produce the two-strike sequence)
+  into the ROOT repo plus four scratch files. All debris removed; root
+  restored to pristine (`?? .worktrees/` only). Per task terms — free route
+  unavailable — the bounded test was written by the orchestrator:
+  `tests/unit/weight-resume.test.ts`, scripted `fetch`, no network/GPU/weights.
+- Red on unfixed code (3 failed, exit 1): resume attempt after the
+  pre-header failure lost its Range (`[undefined,'bytes=4-',undefined]`),
+  **12 bytes served instead of 8**, plain fallback after ONE strike instead
+  of two. Test-helper bug found during the first red: `controller.error()`
+  immediately after `enqueue()` discards the queued chunk (stream spec clears
+  the queue on error), so the partial-progress path never ran — switched to a
+  pull-based stream; the second red exercised the real path.
+- Fix (`weight-loader.ts`): keep partial bytes on the FIRST ranged
+  pre-header failure; reset the strike count on any response (transport
+  accepted the request); drop bytes and restart plain only on the SECOND
+  consecutive ranged pre-header failure — preserving the author's
+  Range-hostile-proxy fallback. `fetchBufWithRetry` exported as the test
+  seam. Green 3/3; typecheck exit 0; `npm run test` 78 files / 1690 tests.
+- Deferred from the same audit: BACKLOG **ZTVM-038** (storage-binding limit
+  discovered only after download, retried as transient, impossible remedy
+  advice) and **ZTVM-039** (browser chat blank zero-token replies, engine
+  errors persisted as assistant history, `continueTurn` missing the context
+  guard) — both spot-checked in source, not fixed here.
 
 ## 2026-12-22 — Session 1: environment, isolation, baseline, project setup
 
