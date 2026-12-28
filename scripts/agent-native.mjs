@@ -98,7 +98,7 @@ if (!REUSE) console.log('[native] cross-turn prefix reuse OFF (--reuse 0) — ev
 if (!CHUNK) console.log('[native] chunked prefill OFF (--chunk 0) — prompt runs token by token, much slower')
 if (CAP) console.log(`[native] chunk cap ${CAP} tokens (default is 1024 with the matrix unit, `
   + 'or the spec\'s maxChunkCap where it has one)')
-const { engine, tokenizer, spec, variants, info } = await createEngineRaw({
+const { engine, tokenizer, spec, variants, fused, info } = await createEngineRaw({
   model: param,
   ...(CTX ? { ctx: CTX } : {}),
   ...(EXPERTS ? { expertPool: EXPERTS } : {}),
@@ -114,7 +114,9 @@ console.log(`\n[native] ${info.name} ready in ${((Date.now() - t0) / 1000).toFix
 // hand-written copies of that match were wrong for both Qwen3.5 builds.
 const dialect = S.toolDialectFor(spec.chatTemplateId)
 const poolCfg = () => S.poolConfigFor(spec, variants, {
-  fused: false,
+  // Actual engine mode: createEngineRaw chooses fused for qkNorm-free
+  // symmetric specs (e.g. phi3) and unfused for qkNorm/MLX specs.
+  fused,
   adapter: { vendor: 'dawn-node', architecture: 'native' },
   // Engine gate (engine-core.ts): chunked prefill is off when chunkedPrefill
   // is false or when pooling is active without pooledChunkedPrefill opt-in.
