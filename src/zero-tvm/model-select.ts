@@ -21,7 +21,7 @@ import { specForParam, specWithCtx } from './model-registry.js'
 import { ctxFrom } from './room-url.js'
 import { resolveModelBase } from './weight-loader.js'
 import { loadTokenizer, buildChatPrompt as buildPhi3ChatPrompt, type Tokenizer } from './tokenizer.js'
-import { loadByteLevelTokenizer, buildChatPrompt as buildChatMLPrompt, buildDeepSeekChatPrompt, buildLlama3ChatPrompt, buildMistralChatPrompt, buildTuluChatPrompt } from './tokenizer-bpe.js'
+import { loadByteLevelTokenizer, buildChatPrompt as buildChatMLPrompt, buildDeepSeekChatPrompt, buildGemmaChatPrompt, buildLlama3ChatPrompt, buildMistralChatPrompt, buildTuluChatPrompt } from './tokenizer-bpe.js'
 
 export type ChatMessage = { role: 'system' | 'user' | 'assistant'; content: string }
 
@@ -133,6 +133,12 @@ export function buildChatPromptFor(
     // the spec carries no template-token strings today. Pinned in
     // tests/unit/chat-template-tulu.test.ts.
     return buildTuluChatPrompt(messages, tokenizer, id === 'olmo2' ? { bosToken: '<|endoftext|>' } : undefined)
+  }
+  if (id === 'gemma') {
+    // Gemma 3 turns: assistant renders as `model`, content is trimmed, and a
+    // leading system message folds (untrimmed) into the first user turn.
+    // Pinned against the vendor jinja in tests/unit/chat-template-gemma.test.ts.
+    return buildGemmaChatPrompt(messages, tokenizer)
   }
   return buildPhi3ChatPrompt(messages, tokenizer)
 }
