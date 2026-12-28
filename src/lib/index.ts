@@ -427,10 +427,11 @@ export async function createEngine(opts: CreateEngineOptions = {}): Promise<Zero
 // design at the top of createEngine exists to prevent. Hosts call this after
 // installing their shims.
 export async function hostSurface() {
-  const [ms, tc, pool] = await Promise.all([
+  const [ms, tc, pool, stream] = await Promise.all([
     import('../zero-tvm/model-select.js'),
     import('../zero-tvm/tool-calls.js'),
     import('../zero-tvm/kv-pool.js'),
+    import('../zero-tvm/token-stream.js'),
   ])
   return {
     buildChatPromptFor: ms.buildChatPromptFor,
@@ -442,5 +443,6 @@ export async function hostSurface() {
     poolConfigFor: pool.poolConfigFor,
     poolSave: pool.poolSave,
     poolTryRestore: pool.poolTryRestore,
+    createTokenStreamDecoder: stream.createTokenStreamDecoder,
   }
 }
