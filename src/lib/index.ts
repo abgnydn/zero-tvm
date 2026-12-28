@@ -212,6 +212,8 @@ export async function createEngineRaw(opts: CreateEngineOptions & { ctx?: number
   tokenizer: Awaited<ReturnType<typeof import('../zero-tvm/model-select.js')['loadTokenizerFor']>>
   spec: ModelSpec
   variants: import('../zero-tvm/variants.js').VariantFlags
+  /** Actual fused QKV+RoPE+append engine mode (the value passed to buildDecodeEngine). */
+  fused: boolean
   info: ModelInfo
   /** Was already returned and merely undeclared. A caller that has to render a
    *  prompt with the model's own template — any bench comparing us to another
@@ -228,6 +230,7 @@ async function bootShared(opts: CreateEngineOptions & { ctx?: number }): Promise
   tokenizer: Awaited<ReturnType<typeof import('../zero-tvm/model-select.js')['loadTokenizerFor']>>
   spec: ModelSpec
   variants: import('../zero-tvm/variants.js').VariantFlags
+  fused: boolean
   info: ModelInfo
   buildChatPromptFor: typeof import('../zero-tvm/model-select.js')['buildChatPromptFor']
 }> {
@@ -344,7 +347,8 @@ async function bootShared(opts: CreateEngineOptions & { ctx?: number }): Promise
   // qkv_fused folds RoPE+append into the projection with no per-head norm
   // hook, and dequantises symmetric group-32 inline. Same rule chat.ts
   // applies; the failure mode is not a crash, it is wrong logits.
-  const fused = !spec.qkNorm && spec.weightFormat !== 'mlx-safetensors'
+  const { resolveFusedMode } = await import('../zero-tvm/kv-layout.js')
+  const fused = resolveFusedMode(spec)
   // No fused-path check here any more: the quantize kernel reads a plain
   // (k_slot, v_slot) pair, which the unfused chain has in B.kOut/B.vOut after
   // RoPE. buildDecodeEngine owns the one case int8 still cannot cover — MLA —
@@ -373,7 +377,7 @@ async function bootShared(opts: CreateEngineOptions & { ctx?: number }): Promise
   await engine.generatePipelined(spec.moe ? warmupIds.slice(0, 1) : warmupIds, 1, () => {})
   report({ stage: 'ready', message: 'Ready' })
 
-  return { engine, tokenizer, spec, variants, info: infoFor(param, spec), buildChatPromptFor }
+  return { engine, tokenizer, spec, variants, fused, info: infoFor(param, spec), buildChatPromptFor }
 }
 
 export async function createEngine(opts: CreateEngineOptions = {}): Promise<ZeroTvmEngine> {
