@@ -227,9 +227,9 @@
       <div class="note">
         <strong>Read this honestly.</strong> The trend (larger advantage on newer
         architectures) is an observation across three points on one machine/browser/day,
-        not a proven law. WebLLM has better short-prompt first-token prefill on these
-        pairs (see BENCH.md “Honest negative”). Do not quote a single number without the
-        protocol context.
+        not a proven law. WebLLM has better short-prompt first-token prefill on Phi-3 and
+        Qwen3-4B; on Qwen3.5-4B it is roughly a wash (see BENCH.md “Honest negative”).
+        Do not quote a single number without the protocol context.
       </div>
 
       <h3>Separate baseline: llama.cpp via wllama (not same-bytes)</h3>
@@ -257,10 +257,11 @@
     <section id="compatibility">
       <h2>Model compatibility matrix</h2>
       <p>
-        This matrix is generated from <code>src/compiler/constraints.ts</code>
-        (see <a href="https://github.com/abgnydn/zero-tvm/blob/main/docs/COMPAT.md">docs/COMPAT.md</a>).
+        This matrix mirrors <a href="https://github.com/abgnydn/zero-tvm/blob/main/docs/COMPAT.md">docs/COMPAT.md</a>
+        (generated from <code>src/compiler/constraints.ts</code>, the same source the checker uses).
         <code>scripts/add-model.mjs &lt;hf-repo&gt;</code> checks a checkpoint against these constraints and either
         generates a registered <code>ModelSpec</code> (green) or names the missing kernel per failure (red).
+        If this copy diverges, trust <code>docs/COMPAT.md</code> / <code>constraints.ts</code>.
       </p>
 
       <div class="table-wrap">
