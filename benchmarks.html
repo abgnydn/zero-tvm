@@ -295,9 +295,9 @@
             </tr>
             <tr>
               <td>FFN</td>
-              <td>SwiGLU dense (fused kernel for MLC, matmul+silu_mul chain for MLX-affine)</td>
-              <td>GeGLU / ReLU / non-gated FFN, FFN biases</td>
-              <td>Activation-parameterised <code>fused_ffn.wgsl</code> + <code>silu_mul.wgsl</code></td>
+              <td>SwiGLU dense (fused kernel for MLC, matmul+silu_mul chain for MLX-affine); gated GeGLU via GELU-tanh (<code>gelu_tanh</code>/<code>gelu_pytorch_tanh</code>)</td>
+              <td>ReLU / non-gated FFN, FFN biases, other GELU variants</td>
+              <td>Activation-parameterised <code>fused_ffn.wgsl</code> + <code>silu_mul.wgsl</code> (SiLU + GELU-tanh now wired)</td>
             </tr>
             <tr>
               <td>Norm</td>
