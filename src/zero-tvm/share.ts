@@ -994,6 +994,27 @@ async function runGuest(roomId: string): Promise<void> {
   }
 
   /**
+   * The host link went away while a reply was streaming: keep the partial
+   * text already on screen, finish the bubble with an explicit interruption
+   * notice, and settle the composer so it cannot sit in the generating state
+   * behind a dead Stop button. The input stays disabled until a host sends
+   * `info` again. Idempotent: a second host-loss event has no live message.
+   */
+  const interrupt = (): void => {
+    if (live) {
+      live.finish({
+        fullText: liveFull,
+        tokens: 0,
+        tokPerS: 0,
+        notice: { text: 'Host lost — this reply was interrupted.' },
+      })
+      if (liveFull) history.push({ role: 'assistant', content: liveFull })
+      mascot?.setMood('idle')
+    }
+    settle()
+  }
+
+  /**
    * The room named its character. Paint it with the SAME sequence the entrance
    * runs on selection — charIn on the figure, ringFlash on the circle, plateIn
    * on the nameplate, all off the `cs-in` class — because that is what this is:
@@ -1094,7 +1115,13 @@ async function runGuest(roomId: string): Promise<void> {
       // Only a channel that is still the CURRENT one may report a disconnect;
       // a reassignment closes the old channel while the new one is opening.
       const closing = dc
-      dc.onclose = () => { if (dc === closing) setBadge('Disconnected', 'error') }
+      dc.onclose = () => {
+        if (dc !== closing) return
+        setBadge('Disconnected', 'error')
+        interrupt()
+        inp.disabled = true
+        sendBtn.disabled = true
+      }
     }
   }
   wirePeer()
@@ -1114,6 +1141,7 @@ async function runGuest(roomId: string): Promise<void> {
     } else if (msg.type === 'host-left') {
       setBadge('Host left', 'error')
       setStatus('Every machine serving this room went away. The conversation stays here; it resumes if one comes back.')
+      interrupt()
       inp.disabled = true
       sendBtn.disabled = true
     } else if (msg.type === 'host-changed') {

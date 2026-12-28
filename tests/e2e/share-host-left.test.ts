@@ -144,6 +144,22 @@ describe('share guest host-loss mid-generation', () => {
     await page.close()
   }, 30_000)
 
+  test('host-left before the first token still settles the thinking bubble', async () => {
+    const page = await openGuest()
+    await page.type('#inp', 'hello')
+    await page.click('#btn')
+    await page.waitForFunction(() => {
+      const root = document.querySelector('.cs-root')
+      const stop = document.getElementById('stop-btn') as HTMLButtonElement | null
+      return !!root?.classList.contains('cs-generating') && !!stop && !stop.hidden
+    }, { timeout: 5_000 })
+
+    await page.evaluate(() => { (window as any).__FakeWS.last._emit({ type: 'host-left' }) })
+
+    await expectInterrupted(page, '')
+    await page.close()
+  }, 30_000)
+
   test('datachannel close mid-generation keeps the partial reply and settles', async () => {
     const page = await openGuest()
     await sendPartial(page, 'dc partial')
