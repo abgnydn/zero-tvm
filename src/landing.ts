@@ -496,6 +496,31 @@ const hasSave = (specId: string): boolean => {
  *  knowing, since a 16 GB download is not something to start twice. */
 const CACHED = new Set<string>()
 
+/** Real WebGPU capability check (adapter probe), not a RAM guess. null = not checked yet. */
+let WEBGPU_OK: boolean | null = (typeof navigator !== 'undefined' && 'gpu' in navigator) ? null : false
+let gateRerender: (() => void) | null = null
+async function probeWebGPU(repaint: () => void): Promise<void> {
+  if (typeof navigator === 'undefined' || !('gpu' in navigator)) { WEBGPU_OK = false; repaint(); gateRerender?.(); return }
+  try {
+    const a = await navigator.gpu.requestAdapter()
+    WEBGPU_OK = !!a
+  } catch {
+    WEBGPU_OK = false
+  }
+  repaint()
+  gateRerender?.()
+}
+
+/** Smallest verified chat model (by weights size) for first-run recommendation. */
+function smallestChatModel(): { param: string; name: string; sizeLabel: string; ramNote: string } | null {
+  const chats = SHIPPED_MODELS
+    .filter((m) => !m.spec.embeddingOnly && !m.spec.decisionOnly)
+    .map((m) => ({ param: m.param, name: modelBranding(m.spec).name, sizeLabel: modelBranding(m.spec).sizeLabel, ramNote: modelBranding(m.spec).ramNote ?? '', gb: weightsGb(modelBranding(m.spec).sizeLabel) }))
+    .filter((m) => Number.isFinite(m.gb))
+    .sort((a, b) => a.gb - b.gb)
+  return chats[0] ?? null
+}
+
 async function probeCached(repaint: () => void): Promise<void> {
   if (!('gpu' in navigator) || !navigator.storage?.getDirectory) return
   try {
@@ -588,6 +613,7 @@ function render(): void {
         <div class="mb-modes mb-ctxs" role="tablist" aria-label="Context"></div>
         <p class="mb-cached" hidden>Already on this device — opens in seconds</p>
         <p class="mb-save" hidden>◈ Saved conversation — it continues where you left it</p>
+        <p class="mb-first-run" hidden></p>
         <p class="mb-ram"></p>
       </div>
     </aside>
@@ -1041,8 +1067,23 @@ function render(): void {
       d.toggleAttribute('data-splittable', grp.variants.some((x) => canSplitAcrossDevices(x.spec)))
     }
     const cached = el<HTMLElement>('.mb-cached')
-    cached.hidden = !CACHED.has(v.spec.id)
+    const isCached = CACHED.has(v.spec.id)
+    cached.hidden = !isCached
     el<HTMLElement>('.mb-save').hidden = !hasSave(v.spec.id)
+    const firstRun = el<HTMLElement>('.mb-first-run')
+    const rec = smallestChatModel()
+    const isSmallest = !!rec && rec.param === v.param
+    const isChat = !v.spec.embeddingOnly && !v.spec.decisionOnly
+    if (WEBGPU_OK === false) {
+      firstRun.hidden = false
+      firstRun.textContent = 'WebGPU was not detected on this device. Use Chrome or Edge with WebGPU enabled before downloading a model.'
+    } else if (!isCached && isChat && !isSmallest && rec) {
+      firstRun.hidden = false
+      firstRun.textContent = `First run? Start with ${rec.name} (${rec.sizeLabel}) — smallest verified chat model. ${rec.ramNote}`.trim()
+    } else {
+      firstRun.hidden = true
+      firstRun.textContent = ''
+    }
 
     // The character wears the chosen builds: pool leans the figure, and the
     // context build sets the EARS (earCtx is derived from maxContext) — pick
@@ -1479,18 +1520,33 @@ function render(): void {
     const st = intent.split && Q.get('model') === plan.param ? intent.split : null
     const stage = st ? { start: st.bounds[st.index], end: st.bounds[st.index + 1] } : null
 
+    let lastCached = false
     /** The dialog's words, from the plan it will boot and nothing else. */
     const say = (cached: boolean): void => {
+      lastCached = cached
       const c = gateCopy(plan, { room, cached, stage, int8: INT8_KV })
+      const rec = smallestChatModel()
+      const isChat = !plan.spec.embeddingOnly && !plan.spec.decisionOnly
+      const recommend = WEBGPU_OK !== false && !cached && isChat && !!rec && rec.param !== plan.param
+        ? ` First run on this device? Start with ${rec.name} (${rec.sizeLabel}) — the smallest verified chat model.`
+        : ''
+      const webgpuLine = WEBGPU_OK === false
+        ? ' WebGPU was not detected on this device. Use Chrome or Edge with WebGPU enabled before downloading.'
+        : (WEBGPU_OK === true ? ' WebGPU detected.' : '')
       el<HTMLElement>('#cs-gate-title').textContent = c.title
-      el<HTMLElement>('#cs-gate-what').textContent = c.what
-      el<HTMLElement>('#cs-gate-cost').textContent = c.cost
+      el<HTMLElement>('#cs-gate-what').textContent = c.what + recommend + webgpuLine
+      el<HTMLElement>('#cs-gate-cost').textContent = c.cost + (cached ? '' : ' If interrupted, the loader retries/resumes when possible.')
       go.textContent = c.go
+      if (WEBGPU_OK === false && !cached) {
+        go.disabled = true
+        go.textContent = 'WebGPU unavailable'
+      }
     }
     // Written COLD and shown BEFORE the probe runs, so the dialog's opening
     // announcement (aria-labelledby + aria-describedby) already carries the
     // download size and the RAM note. Cold is also the honest side to be
     // wrong on.
+    gateRerender = () => { if (gate) say(lastCached) }
     say(false)
     setGate({ plan, room })
     dlg.showModal()
@@ -1506,8 +1562,9 @@ function render(): void {
       accepted = true
       go.disabled = true
       dlg.close()
+      gateRerender = null
       setGate(null)
-      if (!('gpu' in navigator)) { location.href = `zero-tvm.html${plan.query}`; return }
+      if (!('gpu' in navigator) || WEBGPU_OK === false) { location.href = `zero-tvm.html${plan.query}`; return }
       // The PLAN, not the roster. This used to synthesise a click on the
       // hidden CTA, and that click resolved the live selection all over again.
       enter(plan, room)
@@ -1517,6 +1574,7 @@ function render(): void {
     // same either way — so it is written once, on `close`.
     dlg.addEventListener('close', () => {
       if (accepted) return
+      gateRerender = null
       setGate(null)
       root.querySelector<HTMLElement>('.mb-cta')?.focus()
     })
@@ -1557,7 +1615,13 @@ function render(): void {
     } catch { /* treat as cold — the honest side to be wrong on */ }
     if (gate === null) return            // declined while the probe was out
     if (cached) say(true)                // role=status announces the change
-    go.disabled = false
+    // Real hardware check: don't offer download when WebGPU is unavailable.
+    if (WEBGPU_OK === false && !cached) {
+      go.disabled = true
+      go.textContent = 'WebGPU unavailable'
+    } else {
+      go.disabled = false
+    }
     // NO go.focus() HERE. showModal() has already placed focus inside the
     // dialog; stealing it when an async probe happens to land yanks a
     // keyboard user mid-Tab onto a button whose label is all they are told.
@@ -1643,6 +1707,7 @@ function render(): void {
   paint()
   selectFx()
   void probeCached(() => { paint() })
+  void probeWebGPU(() => { paint() })
   if (!staticPortrait) {
     void mountMascot(canvas, GROUPS[gi].variants[vi].spec).then((m) => {
       if (!m) {
