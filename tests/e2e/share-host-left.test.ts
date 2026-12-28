@@ -53,7 +53,15 @@ async function openGuest() {
       constructor() {
         FakePC.last = this
         this.dc = new FakeDC('chat')
-        setTimeout(() => this.ondatachannel?.({ channel: this.dc }), 0)
+        // Deliver the chat channel asynchronously, as real WebRTC does. Set
+        // `__fakeChatDc` only AFTER the page's handler has run: that handler
+        // is what assigns the guest's `dc`, and the guest's submit() silently
+        // returns while `dc` is null (share.ts `if (!text || live || !dc || ...) return`).
+        setTimeout(() => {
+          if (!this.ondatachannel) return
+          this.ondatachannel({ channel: this.dc })
+          ;(window as any).__fakeChatDc = true
+        }, 0)
       }
       addEventListener() {}
       close() {
@@ -73,6 +81,14 @@ async function openGuest() {
   })
   await page.goto(`${BASE}/share.html#${ROOM}`, { waitUntil: 'domcontentloaded' })
   await page.waitForFunction(() => typeof (window as any).__guestFrame === 'function', { timeout: 15_000 })
+  // The fake peer announces the chat channel on a timer, while the injected
+  // info frame below enables the composer. Wait for the handler to have run
+  // (so the guest's `dc` exists) BEFORE arming it — otherwise a loaded runner
+  // can click send into submit()'s `!dc` guard, which returns silently and
+  // leaves the page non-generating until the wait times out. Observed on CI
+  // run 52327537017: "normal completion still settles (control)" timed out
+  // at line 207 with `.cs-generating` never set.
+  await page.waitForFunction(() => (window as any).__fakeChatDc === true, { timeout: 5_000 })
   // A host info frame makes the guest ready (enables the composer).
   await page.evaluate(() => {
     ;(window as any).__guestFrame({
