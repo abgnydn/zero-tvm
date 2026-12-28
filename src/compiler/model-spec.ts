@@ -348,6 +348,11 @@ export interface ModelSpecBase {
    */
   weightFormat?: 'mlc' | 'mlx-safetensors'
   /**
+   * FFN gated activation. 'silu' = gate * sigmoid(gate) * up (default, Llama/Qwen/Phi).
+   * 'gelu_tanh' = gelu_tanh(gate) * up (Gemma3; tanh approximation).
+   */
+  hiddenAct?: 'silu' | 'gelu_tanh'
+  /**
    * MLX-affine quantization width in bits. Default 4: every shipped MLX
    * checkpoint is q4/g64, and the int4 kernel family unpacks nibbles. 8 means
    * q8/g64 with one byte per value in the same u32-word containers — the

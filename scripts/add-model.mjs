@@ -39,6 +39,14 @@ import { makeModelSpec, mlxParamNaming } from '../src/compiler/model-spec.ts'
 import { openMlxCheckpoint, planModel } from '../src/zero-tvm/weight-loader-mlx.ts'
 import { planBytes } from '../src/zero-tvm/mlx-weights.ts'
 
+function normalizeHiddenAct(v) {
+  if (v == null) return null
+  if (v === 'silu') return 'silu'
+  // Gemma3 reports gelu_pytorch_tanh; our kernel uses the same tanh approximation.
+  if (v === 'gelu_pytorch_tanh' || v === 'gelu_tanh') return 'gelu_tanh'
+  return v
+}
+
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const SPEC_FILE = join(ROOT, 'src/compiler/model-spec.ts')
 const REGISTRY_FILE = join(ROOT, 'src/zero-tvm/model-registry.ts')
@@ -302,7 +310,7 @@ const detected = {
   // a mamba block, and the model is red for that anyway).
   biasRecords: textRecords.filter((r) => r.endsWith('.bias')).slice(0, 3),
   slidingWindow: num(tc.sliding_window) !== null && tc.use_sliding_window !== false,
-  hiddenAct: tc.hidden_act ?? tc.hidden_activation ?? null,
+  hiddenAct: normalizeHiddenAct(tc.hidden_act ?? tc.hidden_activation ?? null),
   quant: quantCfg ? { bits: quantCfg.bits ?? 0, groupSize: quantCfg.group_size ?? 0, overrides } : null,
   mlpBias: tc.mlp_bias === true,
   mla: isMla ? {
@@ -458,6 +466,7 @@ const lines = [
   `  rmsEps: ${detected.rmsEps},`,
   `  tiedEmbeddings: ${detected.tied},`,
   `  qkNorm: ${detected.qkNorm},`,
+  ...(detected.hiddenAct && detected.hiddenAct !== 'silu' ? [`  hiddenAct: '${detected.hiddenAct}',`] : []),
   `  // Resolved from THIS repo's tokenizer.json added_tokens by name, not assumed.`,
   `  stops: [${stops.join(', ')}],`,
   `  chatTemplateId: '${chatTemplate}',`,
@@ -497,6 +506,7 @@ const spec = makeModelSpec({
   tiedEmbeddings: detected.tied, qkNorm: detected.qkNorm, stops, chatTemplateId: chatTemplate,
   tokenizerKind: tokKind, hfRepo: repo, manifestName: 'model.safetensors.index.json',
   weightFormat: 'mlx-safetensors', mlxPrefix,
+  ...(detected.hiddenAct && detected.hiddenAct !== 'silu' ? { hiddenAct: detected.hiddenAct } : {}),
   ...(detected.gdn ? {
     fullAttnInterval: detected.gdn.fullAttnInterval,
     gdn: { kHeads: detected.gdn.kHeads, vHeads: detected.gdn.vHeads, headK: detected.gdn.headK, headV: detected.gdn.headV, convK: detected.gdn.convK },
