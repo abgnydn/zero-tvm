@@ -54,22 +54,47 @@ describe('README commands exist in package.json', () => {
   })
 })
 
-describe('README add-model example respects the registry collision guard', () => {
+describe('README add-model commands respect the id/param collision guard', () => {
   const readme = read('README.md')
   const registered = new Set(SHIPPED_MODELS.map((m) => m.param))
+  const specIds = new Set([...read('src/compiler/model-spec.ts').matchAll(/\bid:\s*'([^']+)'/g)].map((m) => m[1]))
   const section = readme.slice(readme.indexOf('## Adding a model'), readme.indexOf('## Where things live'))
 
-  it('shows the non-mutating check first and explains the collision guard', () => {
+  /** The derivation scripts/add-model.mjs:418-420 uses for a repo tail. */
+  const derive = (repo: string): { id: string; param: string } => {
+    const id = repo.split('/').pop()!.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
+    return { id, param: id }
+  }
+
+  // The guard in scripts/add-model.mjs:426-428 compares the DERIVED or supplied
+  // id/param STRING against the spec/registry sources — not the repo name. A
+  // README that claimed "an already-registered repo is refused" would be
+  // false, and following its drop---check-only command for a repo whose
+  // derived id happens to be free would silently write a duplicate model.
+  it('leads with --check-only and describes the id/param-string guard accurately', () => {
     expect(section).toContain('npm run add-model -- mlx-community/Qwen3-4B-4bit --check-only')
-    expect(section).toMatch(/already registered|already exists|must be new/i)
+    expect(section).toMatch(/spec id\s+and\s+`\?model=`\s+param/i)
+    expect(section).toMatch(/refuses to write when that id or param/i)
+    // The example repo is already shipped under a different derived id; the
+    // README states that fact.
+    expect(registered.has('qwen3mlx')).toBe(true)
+    expect(specIds.has('qwen3-4b-mlx')).toBe(true)
+    expect(derive('mlx-community/Qwen3-4B-4bit').id).toBe('qwen3-4b-4bit')
+    expect(section).toContain('qwen3-4b-mlx')
   })
 
-  it('never tells a reader to register an already-shipped param', () => {
-    // Any documented `add-model -- <repo> --param <p>` must use a param that is
-    // not already taken (scripts/add-model.mjs exits 1 on a collision).
-    for (const m of readme.matchAll(/add-model -- \S+(?:[^\n`]*?--param\s+([\w-]+))?/g)) {
-      if (m[1]) expect(registered.has(m[1]), `README example reuses shipped param "${m[1]}"`).toBe(false)
+  it('any documented add-model command without --check-only would not collide', () => {
+    const commands = [...readme.matchAll(/add-model -- (\S+)([^\n`]*)/g)]
+    expect(commands.length).toBeGreaterThan(0)
+    for (const [, repo, rest] of commands) {
+      if (/--check-only/.test(rest)) continue
+      const explicitId = /--id\s+([\w-]+)/.exec(rest)?.[1]
+      const explicitParam = /--param\s+([\w-]+)/.exec(rest)?.[1]
+      const derived = derive(repo)
+      const id = explicitId ?? derived.id
+      const param = explicitParam ?? derived.param
+      expect(specIds.has(id), `README add-model would collide on id "${id}"`).toBe(false)
+      expect(registered.has(param), `README add-model would collide on param "${param}"`).toBe(false)
     }
-    expect(section).not.toContain('--param qwen3mlx')
   })
 })

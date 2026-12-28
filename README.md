@@ -192,13 +192,15 @@ command. Check a candidate first — `--check-only` writes nothing:
 npm run add-model -- mlx-community/Qwen3-4B-4bit --check-only
 ```
 
-Drop `--check-only` to probe the checkpoint, generate the spec, register it on
-every surface and compile every kernel under the new dimensions. The id and
-`?model=` param must be new: a repo that is already registered (for example
-`mlx-community/Qwen3-4B-4bit` is `qwen3mlx`) is refused, so pass `--id` /
-`--param` or remove the old block first. If a needed kernel does not exist,
-the script names it — [docs/COMPAT.md](docs/COMPAT.md) is the support
-matrix. Then verify numerically:
+Drop `--check-only` to actually add a model: the script derives the spec id
+and `?model=` param from the repo name unless you pass `--id` / `--param`,
+then writes the spec, registers it on every surface and compiles every kernel
+under the new dimensions. It refuses to write when that id or param string
+already exists (for example `--param qwen3mlx` is taken — the example repo
+above is already shipped as `qwen3-4b-mlx` / `qwen3mlx`, so use `--check-only`
+to inspect it). Choose an unregistered checkpoint to add. If a needed kernel
+does not exist, the script names it — [docs/COMPAT.md](docs/COMPAT.md) is the
+support matrix. Then verify numerically:
 
 ```bash
 node scripts/validate-model.mjs qwen3mlx --ref /tmp/ref-qwen3mlx
