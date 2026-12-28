@@ -847,3 +847,47 @@ export function buildTuluChatPrompt(
   }
   return tokenizer.encode(text)
 }
+
+// ============================================================
+// Chat template for Gemma 3 (gemma3_text)
+//
+//   {bos}<start_of_turn>user\n{trimmed}<end_of_turn>\n...{start_of_turn}model\n
+//
+// Ground truth: the chat_template in mlx-community/gemma-3-1b-it-4bit
+// tokenizer_config.json (fetched 2026-12-28); the expected strings in
+// tests/unit/chat-template-gemma.test.ts were rendered from that vendor
+// template through jinja2. Details the template hides:
+//
+//   - the assistant role renders as `model`; every other role as itself.
+//   - a LEADING system message is not a turn: its content (NOT trimmed) plus
+//     "\n\n" becomes the prefix of the FIRST remaining turn's content, after
+//     the role header's newline. With no remaining turn the prefix is never
+//     emitted at all (system-only history renders bos + generation prompt).
+//   - string content is |trim'ed for every role (unlike Tulu/DeepSeek).
+//   - `<start_of_turn>model\n` is appended after the loop, not inside it, so
+//     an empty or system-only history still gets the generation prompt.
+//   - the vendor template raise_exception's on non-alternating roles; not
+//     ported (chat.ts cannot produce a non-alternating history).
+// ============================================================
+
+export function buildGemmaChatPrompt(
+  messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
+  tokenizer: Pick<Tokenizer, 'encode'>,
+  opts?: { bosToken?: string },
+): number[] {
+  const bos = opts?.bosToken ?? '<bos>'
+  let rest = messages
+  let firstUserPrefix = ''
+  if (rest[0]?.role === 'system') {
+    firstUserPrefix = `${rest[0].content}\n\n`
+    rest = rest.slice(1)
+  }
+  let text = bos
+  for (let i = 0; i < rest.length; i++) {
+    const msg = rest[i]
+    const role = msg.role === 'assistant' ? 'model' : msg.role
+    text += `<start_of_turn>${role}\n${i === 0 ? firstUserPrefix : ''}${msg.content.trim()}<end_of_turn>\n`
+  }
+  text += '<start_of_turn>model\n'
+  return tokenizer.encode(text)
+}
