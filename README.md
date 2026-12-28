@@ -65,15 +65,35 @@ verified measurement method and support matrix.
 
 ## Quick start (developers)
 
+Node 22 (the CI version) or newer, and a WebGPU browser (Chrome or Edge) to
+run a model. `npm run check` and `npm run build` need neither GPU nor browser.
+
 ```bash
 npm install
-npm run dev            # dev server — serves every page
+npm run dev            # → http://localhost:5173/ (the entrance — pick a model)
+npm run check          # typecheck + unit tests (no GPU)
 npm run build          # production build → dist/
-npm run check          # typecheck + unit tests
 ```
 
-Weights for local development mirror into `.weights-local/` — per-model
-download commands are in [CLAUDE.md](CLAUDE.md).
+On first run the browser downloads a model's weights from Hugging Face and
+caches them in OPFS. **Start with a small model** (Llama-3.2-1B in the roster,
+or `?model=llama32`) before trying a multi-GB one.
+
+To serve weights from local disk instead — the dev server checks
+`.weights-local/<repo-name>/` before the network — mirror one of the MLC
+builds:
+
+```bash
+node scripts/download-weights.mjs --model phi3    # ~2 GB
+node scripts/download-weights.mjs --model qwen3   # ~2.3 GB
+node scripts/download-weights.mjs --model qwen35  # ~2.6 GB
+```
+
+MLX checkpoints (Llama-3.2-1B, Qwen3-4B MLX, Qwen3.5-9B, Qwen3.6-35B-A3B) are
+served from `.weights-local/<repo-name>/` too when that directory exists, and
+otherwise fetched from Hugging Face. The browser/GPU suites (`npm run test:e2e`,
+`npm run test:kernels`) need Chrome and/or a WebGPU adapter — see
+[How it's checked](#how-its-checked).
 
 ## The kernels
 
@@ -166,15 +186,18 @@ looks like a check is not a check.**
 ## Adding a model
 
 A model whose building blocks the kernels already cover is added with one
-command:
+command. Check a candidate first — `--check-only` writes nothing:
 
 ```bash
-npm run add-model -- mlx-community/Qwen3-4B-4bit --param qwen3mlx
+npm run add-model -- mlx-community/Qwen3-4B-4bit --check-only
 ```
 
-It probes the checkpoint, generates the spec, registers it on every surface
-and compiles every kernel under the new dimensions. If a needed kernel does
-not exist, it names it — [docs/COMPAT.md](docs/COMPAT.md) is the support
+Drop `--check-only` to probe the checkpoint, generate the spec, register it on
+every surface and compile every kernel under the new dimensions. The id and
+`?model=` param must be new: a repo that is already registered (for example
+`mlx-community/Qwen3-4B-4bit` is `qwen3mlx`) is refused, so pass `--id` /
+`--param` or remove the old block first. If a needed kernel does not exist,
+the script names it — [docs/COMPAT.md](docs/COMPAT.md) is the support
 matrix. Then verify numerically:
 
 ```bash
