@@ -42,7 +42,9 @@ export interface TokenizerJSON {
   model: {
     type: string
     vocab: Record<string, number>
-    merges: string[]
+    /** Either space-joined strings ("a b", Phi-3/Qwen) or [a, b] pairs
+     *  (Gemma 3's tokenizer.json). */
+    merges: Array<string | [string, string]>
   }
   added_tokens: Array<{
     id: number
@@ -107,18 +109,29 @@ const utf8Encoder = new TextEncoder()
  */
 export function createTokenizer(json: TokenizerJSON): Tokenizer {
   const vocab = json.model.vocab   // token_str → id
-  const merges = json.model.merges  // ["tok1 tok2", ...]
+  const merges = json.model.merges  // ["tok1 tok2", ...] or [["tok1", "tok2"], ...]
 
-  // Build reverse vocab: id → token_str
-  const idToToken = new Array<string>(Math.max(...Object.values(vocab)) + 1)
+  // Build reverse vocab: id → token_str. The max is reduced in a loop, not
+  // Math.max(...values): a large-vocab tokenizer (Gemma 3's is 262,144
+  // entries) turns the spread into as many call arguments and throws
+  // RangeError: Maximum call stack size exceeded before the first encode.
+  let maxId = 0
+  for (const id of Object.values(vocab)) if (id > maxId) maxId = id
+  const idToToken = new Array<string>(maxId + 1)
   for (const [tok, id] of Object.entries(vocab)) idToToken[id] = tok
 
   // Override with added_tokens (special tokens)
   for (const at of json.added_tokens ?? []) idToToken[at.id] = at.content
 
-  // Build merge priority map: "tok1 tok2" → rank
+  // Build merge priority map: "tok1 tok2" → rank. Gemma 3 serializes merges
+  // as [left, right] pairs; everything else this engine ships uses the
+  // space-joined string form. Accept both so the pair form does not silently
+  // match nothing and leave every word unmerged.
   const mergeRank = new Map<string, number>()
-  for (let i = 0; i < merges.length; i++) mergeRank.set(merges[i], i)
+  for (let i = 0; i < merges.length; i++) {
+    const m = merges[i]
+    mergeRank.set(typeof m === 'string' ? m : `${m[0]} ${m[1]}`, i)
+  }
 
   // Added tokens: content → {id, lstrip, rstrip} for encode-time splitting.
   const addedTokens = new Map<string, { id: number; lstrip: boolean; rstrip: boolean }>()
