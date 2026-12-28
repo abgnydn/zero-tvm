@@ -43,7 +43,7 @@ function normalizeHiddenAct(v) {
   if (v == null) return null
   if (v === 'silu') return 'silu'
   // Gemma3 reports gelu_pytorch_tanh; our kernel uses the same tanh approximation.
-  if (v === 'gelu_pytorch_tanh' || v === 'gelu_tanh' || v === 'gelu') return 'gelu_tanh'
+  if (v === 'gelu_pytorch_tanh' || v === 'gelu_tanh') return 'gelu_tanh'
   return v
 }
 
@@ -466,6 +466,7 @@ const lines = [
   `  rmsEps: ${detected.rmsEps},`,
   `  tiedEmbeddings: ${detected.tied},`,
   `  qkNorm: ${detected.qkNorm},`,
+  ...(detected.hiddenAct && detected.hiddenAct !== 'silu' ? [`  hiddenAct: '${detected.hiddenAct}',`] : []),
   `  // Resolved from THIS repo's tokenizer.json added_tokens by name, not assumed.`,
   `  stops: [${stops.join(', ')}],`,
   `  chatTemplateId: '${chatTemplate}',`,
@@ -505,6 +506,7 @@ const spec = makeModelSpec({
   tiedEmbeddings: detected.tied, qkNorm: detected.qkNorm, stops, chatTemplateId: chatTemplate,
   tokenizerKind: tokKind, hfRepo: repo, manifestName: 'model.safetensors.index.json',
   weightFormat: 'mlx-safetensors', mlxPrefix,
+  ...(detected.hiddenAct && detected.hiddenAct !== 'silu' ? { hiddenAct: detected.hiddenAct } : {}),
   ...(detected.gdn ? {
     fullAttnInterval: detected.gdn.fullAttnInterval,
     gdn: { kHeads: detected.gdn.kHeads, vHeads: detected.gdn.vHeads, headK: detected.gdn.headK, headV: detected.gdn.headV, convK: detected.gdn.convK },

@@ -95,5 +95,6 @@ describe('activation gate', () => {
   })
   it('rejects unknown activation', () => {
     expect(checkModel(minimalDetected('gelu_new')).failures.some((f: any) => f.rule === 'activation')).toBe(true)
+    expect(checkModel(minimalDetected('gelu')).failures.some((f: any) => f.rule === 'activation')).toBe(true)
   })
 })
