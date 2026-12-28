@@ -1,0 +1,440 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Benchmarks &amp; model compatibility — Zero-TVM</title>
+  <meta name="description" content="Verified Zero-TVM benchmark method and results (same-weight WebLLM A/B, corrected protocol) plus the model compatibility matrix: supported architectures, formats, limits, and shipped ?model= values.">
+  <meta name="theme-color" content="#0a0a0c">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="canonical" href="https://zerotvm.com/benchmarks">
+  <meta property="og:type" content="article">
+  <meta property="og:url" content="https://zerotvm.com/benchmarks">
+  <meta property="og:title" content="Benchmarks &amp; model compatibility — Zero-TVM">
+  <meta property="og:description" content="How Zero-TVM is measured (same-weight, corrected protocol) and which model architectures/formats it actually supports today, with limits and source-of-truth links.">
+  <meta property="og:image" content="https://zerotvm.com/og.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Benchmarks &amp; model compatibility — Zero-TVM">
+  <meta name="twitter:description" content="Verified benchmark method/results and the model compatibility matrix for Zero-TVM's hand-written WebGPU/WGSL engine.">
+  <meta name="twitter:image" content="https://zerotvm.com/og.png">
+  <style>
+    *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+    :root {
+      --bg: #0a0a0c; --surface: #111114; --surface2: #18181c; --border: #1e1e24;
+      --accent: #6c63ff; --green: #00d4aa; --yellow: #f5c542; --red: #ff5f57;
+      --text: #e8e8ec; --muted: #8a8a96; --dim: #3a3a44; --code-bg: #0d0d10;
+      --max: 980px;
+    }
+    html { scroll-behavior: smooth; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: var(--bg); color: var(--text); line-height: 1.7; }
+    a { color: #9a94ff; }
+    a:hover { color: #c4c0ff; }
+    .topbar { position: sticky; top: 0; z-index: 10; background: rgba(10,10,12,0.92); backdrop-filter: blur(8px); border-bottom: 1px solid var(--border); }
+    .topbar-in { max-width: 1180px; margin: 0 auto; padding: 0.85rem 1.25rem; display: flex; align-items: center; gap: 1rem; }
+    .logo { font-weight: 800; font-size: 0.95rem; letter-spacing: -0.03em; color: #fff; text-decoration: none; }
+    .logo span { color: var(--accent); }
+    .topbar-nav { margin-left: auto; display: flex; gap: 1rem; flex-wrap: wrap; }
+    .topbar-nav a { font-size: 0.8rem; color: var(--muted); text-decoration: none; }
+    .topbar-nav a:hover { color: var(--text); }
+    .wrap { max-width: var(--max); margin: 0 auto; padding: 2.5rem 1.25rem 4rem; }
+    .eyebrow { font-size: 0.72rem; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: var(--green); margin-bottom: 0.9rem; }
+    h1 { font-size: clamp(1.9rem, 4vw, 3rem); line-height: 1.15; letter-spacing: -0.03em; margin-bottom: 1rem; max-width: 860px; }
+    .lede { font-size: 1.02rem; color: #cfcfd8; max-width: 820px; margin-bottom: 1.25rem; }
+    .lede strong { color: #fff; }
+    .cta-row { display: flex; gap: 0.75rem; flex-wrap: wrap; margin: 1.25rem 0 2rem; }
+    .btn { display: inline-block; padding: 0.7rem 1rem; border-radius: 8px; text-decoration: none; font-size: 0.86rem; font-weight: 600; border: 1px solid var(--border); }
+    .btn-primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+    .btn-primary:hover { color: #fff; filter: brightness(1.08); }
+    .btn-secondary { background: var(--surface); color: var(--text); }
+    .toc { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 1rem 1.1rem; margin: 1.5rem 0 2rem; }
+    .toc-title { font-size: 0.74rem; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); margin-bottom: 0.6rem; }
+    .toc ul { list-style: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.35rem 1rem; }
+    .toc a { color: #cfcfd8; text-decoration: none; font-size: 0.9rem; }
+    .toc a:hover { color: #fff; }
+    section { padding: 1.5rem 0; border-top: 1px solid var(--border); }
+    h2 { font-size: 1.35rem; letter-spacing: -0.02em; margin-bottom: 0.75rem; }
+    h3 { font-size: 1rem; margin: 1.1rem 0 0.45rem; color: #fff; }
+    p { margin-bottom: 0.85rem; color: #d6d6de; }
+    ul { margin: 0.25rem 0 0.9rem 1.2rem; color: #d6d6de; }
+    li { margin-bottom: 0.35rem; }
+    .note { background: var(--surface2); border: 1px solid var(--border); border-left: 3px solid var(--yellow); padding: 0.9rem 1rem; border-radius: 6px; margin: 1rem 0; font-size: 0.92rem; }
+    .note.good { border-left-color: var(--green); }
+    .note.bad { border-left-color: var(--red); }
+    .note strong { color: #fff; }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.88em; background: var(--code-bg); padding: 0.12rem 0.35rem; border-radius: 4px; color: #d7d7ff; }
+    pre { background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px; padding: 0.9rem 1rem; overflow-x: auto; margin: 0.75rem 0 1rem; }
+    pre code { background: transparent; padding: 0; color: #d6d6de; }
+    .table-wrap { overflow-x: auto; margin: 0.75rem 0 1rem; border: 1px solid var(--border); border-radius: 8px; }
+    table { width: 100%; border-collapse: collapse; min-width: 640px; background: var(--surface); }
+    th, td { text-align: left; padding: 0.7rem 0.8rem; border-bottom: 1px solid var(--border); vertical-align: top; font-size: 0.88rem; }
+    th { color: #fff; font-size: 0.76rem; text-transform: uppercase; letter-spacing: 0.06em; background: #141418; }
+    tr:last-child td { border-bottom: none; }
+    .muted { color: var(--muted); }
+    .pill { display: inline-block; font-size: 0.72rem; padding: 0.15rem 0.45rem; border-radius: 999px; border: 1px solid var(--border); color: #d6d6de; background: #151518; white-space: nowrap; }
+    .footer { margin-top: 2rem; padding-top: 1.25rem; border-top: 1px solid var(--border); color: var(--muted); font-size: 0.84rem; }
+    .footer a { color: #b8b8c6; }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="topbar-in">
+      <a class="logo" href="/">zero<span>-tvm</span></a>
+      <nav class="topbar-nav" aria-label="Primary">
+        <a href="/zero-tvm.html">Run a model</a>
+        <a href="/docs">Docs</a>
+        <a href="/validate">Validate</a>
+        <a href="https://github.com/abgnydn/zero-tvm">GitHub</a>
+      </nav>
+    </div>
+  </div>
+
+  <main class="wrap">
+    <p class="eyebrow">Verified measurements · source-of-truth compatibility</p>
+    <h1>Benchmarks &amp; model compatibility</h1>
+    <p class="lede">
+      Zero-TVM is a hand-written WebGPU/WGSL LLM engine that runs in the browser.
+      This page states <strong>how it is measured</strong>, what the current
+      <strong>verified numbers mean</strong>, and which <strong>model
+      architectures and formats are actually supported</strong> — with limits.
+      For the full record, see <a href="https://github.com/abgnydn/zero-tvm/blob/main/BENCH.md">BENCH.md</a>
+      and <a href="https://github.com/abgnydn/zero-tvm/blob/main/docs/COMPAT.md">docs/COMPAT.md</a>.
+    </p>
+
+    <div class="cta-row">
+      <a class="btn btn-primary" href="/zero-tvm.html">Run a model in your browser</a>
+      <a class="btn btn-secondary" href="https://github.com/abgnydn/zero-tvm/blob/main/BENCH.md">Full benchmark record</a>
+      <a class="btn btn-secondary" href="https://github.com/abgnydn/zero-tvm/blob/main/docs/COMPAT.md">Compatibility source</a>
+    </div>
+
+    <div class="note good">
+      <strong>Source of truth.</strong> Compatibility is generated into
+      <code>docs/COMPAT.md</code> from <code>src/compiler/constraints.ts</code>.
+      Shipped <code>?model=</code> values are defined in
+      <code>src/zero-tvm/model-registry.ts</code>. Benchmark claims live in
+      <a href="https://github.com/abgnydn/zero-tvm/blob/main/BENCH.md">BENCH.md</a>
+      with raw runs, dates, hardware, and caveats. This page summarizes them; if it diverges, trust the source files.
+    </div>
+
+    <nav class="toc" aria-label="On this page">
+      <p class="toc-title">On this page</p>
+      <ul>
+        <li><a href="#method">Benchmark method</a></li>
+        <li><a href="#results">Verified headline results</a></li>
+        <li><a href="#limits">Hardware and limits</a></li>
+        <li><a href="#compatibility">Model compatibility matrix</a></li>
+        <li><a href="#shipped">Shipped models</a></li>
+        <li><a href="#run">Run and verify locally</a></li>
+      </ul>
+    </nav>
+    <section id="method">
+      <h2>Benchmark method (what the numbers mean)</h2>
+      <p>
+        The main comparison is against <strong>WebLLM/MLC</strong> using the
+        <strong>same weight bytes</strong> (identical <code>q4f16_1</code> files).
+        That isolates the runtime. A separate baseline compares against
+        <strong>llama.cpp via wllama</strong> (WebGPU), but wllama reads
+        <strong>GGUF</strong> — so that comparison measures runtime
+        <em>and</em> quantization together and is reported separately.
+      </p>
+
+      <div class="note">
+        <strong>Corrected protocol (2026-07-30).</strong> Every pair reports two
+        numbers: <strong>total</strong> wall-clock throughput (prefill + decode,
+        conservative; both engines do identical work) and <strong>decode-only</strong>
+        (kernel-level). Both are quoted together. Quoting one alone is cherry-picking.
+      </div>
+
+      <h3>What was corrected</h3>
+      <p>
+        Before the 2026-07-30 fix, Zero-TVM's benchmark loop reused an already-absorbed
+        prompt after cross-turn prefix reuse shipped (2026-07-29), while WebLLM still
+        paid a full prefill each run. That meant the two halves measured different work.
+        The fix resets KV tracking before every run and reports TTFT/decode split.
+      </p>
+      <ul>
+        <li><strong>Withdrawn as comparisons (measured after the defect):</strong> Qwen3-4B 75.74 / 43.75 tok/s (+73.1%) and Qwen3.5-4B 65.67 / 34.04 tok/s (+92.9%), both 2026-07-29.</li>
+        <li><strong>Earlier pairs</strong> (before prefix reuse) were like-for-like but are superseded by the corrected re-measurement.</li>
+        <li><strong>Pre-2026-07-30 labels:</strong> figures labelled “decode” in older sections should be read as total wall-clock, except the withdrawn Zero-TVM halves named above (which were decode-only — the defect).</li>
+      </ul>
+
+      <h3>Measurement conditions (corrected pairs)</h3>
+      <ul>
+        <li>Machine: Apple M2 Max, Chrome 150 (as recorded in BENCH.md).</li>
+        <li>Same-session interleaved pairs (back-to-back in one browser session).</li>
+        <li>Identical local <code>q4f16_1</code> weight bytes served from <code>/local-weights/*</code>.</li>
+        <li>Greedy decoding. Zero-TVM: 128-token target × 5 runs + warmup, median. WebLLM: 3 × 120-token completions + warmup, median.</li>
+        <li>Full raw runs and notes: <a href="https://github.com/abgnydn/zero-tvm/blob/main/BENCH.md">BENCH.md</a>.</li>
+      </ul>
+    </section>
+    <section id="results">
+      <h2>Verified headline results (corrected protocol)</h2>
+      <p>
+        These are the corrected same-weight WebLLM A/B pairs (Apple M2 Max, Chrome 150,
+        2026-07-30). They are not a universal claim: they are specific models on specific
+        hardware on a specific day. The full record, raw runs, and older/superseded
+        measurements are in <a href="https://github.com/abgnydn/zero-tvm/blob/main/BENCH.md">BENCH.md</a>.
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Model (q4f16_1)</th>
+              <th>Zero-TVM total</th>
+              <th>Zero-TVM TTFT</th>
+              <th>Zero-TVM decode</th>
+              <th>WebLLM total</th>
+              <th>WebLLM decode (self-reported)</th>
+              <th>Δ total</th>
+              <th>Δ decode</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Phi-3-mini</td>
+              <td><strong>69.55 tok/s</strong></td>
+              <td>291 ms</td>
+              <td>83.10 tok/s</td>
+              <td>59.95 tok/s</td>
+              <td>63.23 tok/s</td>
+              <td>+16.0%</td>
+              <td>+31.4%</td>
+            </tr>
+            <tr>
+              <td>Qwen3-4B</td>
+              <td><strong>59.85 tok/s</strong></td>
+              <td>453 ms</td>
+              <td>75.49 tok/s</td>
+              <td>45.46 tok/s</td>
+              <td>47.77 tok/s</td>
+              <td>+31.7%</td>
+              <td>+58.0%</td>
+            </tr>
+            <tr>
+              <td>Qwen3.5-4B</td>
+              <td><strong>65.28 tok/s</strong></td>
+              <td>171 ms</td>
+              <td>73.30 tok/s</td>
+              <td>32.56 tok/s</td>
+              <td>34.32 tok/s</td>
+              <td>+100.5%</td>
+              <td>+113.6%</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="note">
+        <strong>Read this honestly.</strong> The trend (larger advantage on newer
+        architectures) is an observation across three points on one machine/browser/day,
+        not a proven law. WebLLM has better short-prompt first-token prefill on Phi-3 and
+        Qwen3-4B; on Qwen3.5-4B it is roughly a wash (see BENCH.md “Honest negative”).
+        Do not quote a single number without the protocol context.
+      </div>
+
+      <h3>Separate baseline: llama.cpp via wllama (not same-bytes)</h3>
+      <p>
+        A 2026-07-30 wllama/WebGPU baseline (same Apple M2 Max) is recorded in BENCH.md.
+        It is <strong>not</strong> the same as the WebLLM A/B: wllama reads GGUF
+        (<code>Q4_K_M</code> / <code>Q4</code>) while Zero-TVM/WebLLM use MLC
+        <code>q4f16_1</code>. The comparison folds runtime and quantization together.
+        On this device the measured direction was the opposite of the cited LlamaWeb
+        paper result (WebLLM beat wllama on this machine); see BENCH.md for raw runs,
+        caveats, and why the result is distrusted as a general claim.
+      </p>
+    </section>
+    <section id="limits">
+      <h2>Hardware, limits, and real costs</h2>
+      <ul>
+        <li><strong>Browser/GPU required.</strong> Zero-TVM runs on WebGPU. You need Chrome or Edge with WebGPU enabled and enough free RAM/VRAM for the selected model.</li>
+        <li><strong>Model weights are real downloads.</strong> Weights download once (from the configured source, typically Hugging Face) and are cached locally in the browser (OPFS). The first run costs bandwidth and time; later runs reuse the cache.</li>
+        <li><strong>Memory is the floor for large models.</strong> Big models (e.g. 35B MoE) can require ~20 GB+ free RAM. The site/engine should be used with the model’s stated RAM need; do not assume a model fits because the page loads.</li>
+        <li><strong>Background tabs throttle.</strong> Browser throttling can reduce serving/generation throughput when a tab is hidden.</li>
+        <li><strong>Split/swarm limits.</strong> Splitting requires an MLX checkpoint, works best on the same network/ordinary home router (no TURN relay), and the inter-machine hop is serial with decoding.</li>
+        <li><strong>No unverified model claims.</strong> A model is only “supported” when it is in the shipped registry and passes the project’s checks. Gemma/Qwen4 are not listed as supported by this build.</li>
+      </ul>
+    </section>
+    <section id="compatibility">
+      <h2>Model compatibility matrix</h2>
+      <p>
+        This matrix mirrors <a href="https://github.com/abgnydn/zero-tvm/blob/main/docs/COMPAT.md">docs/COMPAT.md</a>
+        (generated from <code>src/compiler/constraints.ts</code>, the same source the checker uses).
+        <code>scripts/add-model.mjs &lt;hf-repo&gt;</code> checks a checkpoint against these constraints and either
+        generates a registered <code>ModelSpec</code> (green) or names the missing kernel per failure (red).
+        If this copy diverges, trust <code>docs/COMPAT.md</code> / <code>constraints.ts</code>.
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Area</th>
+              <th>Supported</th>
+              <th>Not supported</th>
+              <th>What lifting it needs</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Weight format</td>
+              <td>MLC q4f16_1 shards (group 32, symmetric); MLX safetensors (group 64, affine, 4-bit; 8-bit router; 3-bit expert stacks via convert-q3-experts)</td>
+              <td>f16/bf16 unquantised, GPTQ/AWQ, other group sizes</td>
+              <td>New dequant paths in <code>int4_matmul.gen.ts</code></td>
+            </tr>
+            <tr>
+              <td>Attention</td>
+              <td>MHA and GQA, headDim %32 ≤ 256, full RoPE or partial (rotary fraction), qk-norm optional, gated attention (Qwen3.5/3.6), paged f16 KV; int8 KV on any headDim</td>
+              <td>Sliding window, MLA, ALiBi, softcap, attention biases</td>
+              <td>Windowed/MLA variants of <code>attention.wgsl</code>; bias epilogue in matmuls</td>
+            </tr>
+            <tr>
+              <td>RoPE</td>
+              <td>Plain theta (any base), partial rotary factor, llama3 and yarn frequency scaling (precomputed <code>inv_freq</code> table; yarn also scales attention logits by mscale^2)</td>
+              <td>longrope frequency scaling</td>
+              <td>A frequency formula in <code>model-spec.ts</code> <code>ropeInvFreqTable()</code></td>
+            </tr>
+            <tr>
+              <td>FFN</td>
+              <td>SwiGLU dense (fused kernel for MLC, matmul+silu_mul chain for MLX-affine); gated GeGLU via GELU-tanh (<code>gelu_tanh</code>/<code>gelu_pytorch_tanh</code>)</td>
+              <td>ReLU / non-gated FFN, FFN biases, other GELU variants</td>
+              <td>Activation-parameterised <code>fused_ffn.wgsl</code> + <code>silu_mul.wgsl</code> (SiLU + GELU-tanh now wired)</td>
+            </tr>
+            <tr>
+              <td>Norm</td>
+              <td>RMSNorm with plain gamma</td>
+              <td>LayerNorm (beta), Gemma-style (1+gamma), post-norm sandwiches</td>
+              <td>Variants of <code>rms_norm/add_norm.wgsl</code></td>
+            </tr>
+            <tr>
+              <td>MoE</td>
+              <td>≤ 256 routed experts, top-K ≤ 32, with or without a shared expert, router at 4-bit/8-bit/unquantized f16, <code>norm_topk_prob</code> either way; subgroups required</td>
+              <td>Grouped/expert-parallel routing, a stack mixing dense and MoE layers</td>
+              <td>Routing layout where experts are sharded across dispatches; per-layer block kind for mixed stacks</td>
+            </tr>
+            <tr>
+              <td>Linear attention</td>
+              <td>GatedDeltaNet (Qwen3.5/3.6): GVA, headV %32 ≤ 256, conv width 4</td>
+              <td>Mamba/S4, RWKV, conv hybrids (LFM2 layer_types 'conv'), other conv widths</td>
+              <td>New recurrence kernels</td>
+            </tr>
+            <tr>
+              <td>Embedding / head</td>
+              <td>Quantised embedding (symmetric or affine), tied or untied lm_head, vocab %4</td>
+              <td>Unquantised embedding tables</td>
+              <td>f16 gather path</td>
+            </tr>
+            <tr>
+              <td>Tokenizer</td>
+              <td>SentencePiece (Phi-3), byte-level BPE (Qwen/Llama-style tokenizer.json)</td>
+              <td>tekken, WordPiece, custom pipelines</td>
+              <td>New pipeline beside <code>tokenizer-bpe.ts</code></td>
+            </tr>
+            <tr>
+              <td>Chat template</td>
+              <td>Phi-3, Llama-3 header template, DeepSeek prose turns, ChatML (chatml / chatml-q35 / chatml-q38 non-thinking generations)</td>
+              <td>Gemma turns, Mistral [INST], thinking-mode rendering</td>
+              <td>Renderer branch in <code>model-select.ts</code></td>
+            </tr>
+            <tr>
+              <td>Decoding</td>
+              <td>Greedy argmax (default), seeded temperature / top-p / min-p sampling, streaming, cross-turn prefix reuse</td>
+              <td>top-k, repetition/presence penalties, beam search, batch &gt; 1</td>
+              <td>Rank selection pass beside <code>sampler.wgsl</code>; per-sequence token-count buffer for penalties</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>Dimension rules (enforced by checker)</h3>
+      <p>
+        Heads divisible by kvHeads; headDim %32 and ≤ 256; d, qkvDim, kvDim %256;
+        every matmul K (d, qDim, ffn, gdnVDim) %64; vocab %4.
+      </p>
+    </section>
+    <section id="shipped">
+      <h2>Shipped models (current registry)</h2>
+      <p>
+        The source of truth is <a href="https://github.com/abgnydn/zero-tvm/blob/main/src/zero-tvm/model-registry.ts"><code>src/zero-tvm/model-registry.ts</code></a>.
+        A missing <code>?model=</code> flag boots the default flagship (Qwen3.6-35B-A3B). An empty or unknown value falls back to Phi-3 for URL compatibility; typos do not select a random large download.
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th><code>?model=</code></th>
+              <th>Spec</th>
+              <th>Kind</th>
+              <th>Status / note</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td><span class="muted">(absent)</span></td><td>Qwen3.6-35B-A3B (default)</td><td>Chat (MoE)</td><td><span class="pill">Shipped</span> Flagship default; large RAM requirement — check the model card before loading.</td></tr>
+            <tr><td><code>qwen36</code></td><td>Qwen3.6-35B-A3B (4-bit)</td><td>Chat (MoE)</td><td><span class="pill">Shipped</span> MLX 4-bit build; very large (~20 GB+ resident / free RAM floor applies).</td></tr>
+            <tr><td><code>qwen36q3</code></td><td>Qwen3.6-35B-A3B (3-bit experts)</td><td>Chat (MoE)</td><td><span class="pill">Shipped</span> 3-bit expert stacks, 4-bit elsewhere; smaller than full 4-bit but still large.</td></tr>
+            <tr><td><code>qwen38</code></td><td>Qwen3.8-27B-4bit (MLX)</td><td>Chat (hybrid)</td><td><span class="pill">Shipped</span> Large model; check the model card for real download/RAM before loading.</td></tr>
+            <tr><td><code>qwen30b</code></td><td>Qwen3-30B-A3B-4bit</td><td>Chat (MoE)</td><td><span class="pill">Shipped</span> MLX MoE build.</td></tr>
+            <tr><td><code>qwen35mlx</code></td><td>Qwen3.5-9B MLX 4-bit</td><td>Chat (hybrid)</td><td><span class="pill">Shipped</span></td></tr>
+            <tr><td><code>qwen35</code></td><td>Qwen3.5-4B</td><td>Chat (hybrid)</td><td><span class="pill">Shipped</span></td></tr>
+            <tr><td><code>qwen3mlx</code></td><td>Qwen3-4B MLX 4-bit</td><td>Chat</td><td><span class="pill">Shipped</span></td></tr>
+            <tr><td><code>qwen3</code></td><td>Qwen3-4B (MLC q4f16_1)</td><td>Chat</td><td><span class="pill">Shipped</span></td></tr>
+            <tr><td><code></code> <span class="muted">(empty/unknown fallback)</span></td><td>Phi-3-mini</td><td>Chat</td><td><span class="pill">Shipped</span> Compatibility fallback; also selectable as <code>?model=</code> empty value.</td></tr>
+            <tr><td><code>llama32</code></td><td>Llama-3.2-1B-Instruct 4-bit</td><td>Chat</td><td><span class="pill">Shipped</span> Smallest chat model; good first run.</td></tr>
+            <tr><td><code>embed</code></td><td>Qwen3-Embedding-0.6B</td><td>Embedding</td><td><span class="pill">Shipped</span> Serves <code>forwardEmbedding</code>, not chat generation.</td></tr>
+            <tr><td><code>kev</code></td><td>Kev-0.6B</td><td>Decision console</td><td><span class="pill">Shipped</span> Typed decision model (not chat).</td></tr>
+            <tr><td><code>kevq8</code></td><td>Kev-0.6B q8</td><td>Decision console</td><td><span class="pill">Shipped</span> 8-bit serving path; see BENCH.md for fidelity/latency.</td></tr>
+            <tr><td><code>kev4b</code></td><td>Kev-4B</td><td>Decision console</td><td><span class="pill">Shipped</span> Local merge; see BENCH.md.</td></tr>
+            <tr><td><code>kev4bq35</code></td><td>Kev-4B Qwen3.5 (hybrid)</td><td>Decision console</td><td><span class="pill">Shipped</span> Local merge; hybrid packed path; see BENCH.md.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="note bad">
+        <strong>Not supported / not listed as supported.</strong> Models not present in the
+        registry are not shipped as supported. Gemma and Qwen4 are <strong>not listed as supported</strong>
+        by this build. Architecture/format gaps (e.g. sliding window, MLA, f16/bf16 weights,
+        GPTQ/AWQ, Gemma/Mistral chat templates) are listed in the compatibility matrix above.
+      </div>
+    </section>
+    <section id="run">
+      <h2>Run and verify locally</h2>
+      <p>
+        The fastest way to evaluate is to run a small model first, then confirm
+        the measured claims from source.
+      </p>
+      <pre><code>npm install
+npm run dev      # serves the demo locally
+npm run check    # typecheck + unit tests</code></pre>
+      <p>
+        Useful verification/reporting entry points:
+      </p>
+      <ul>
+        <li><a href="/zero-tvm.html">Browser demo</a> — run a shipped model locally in WebGPU.</li>
+        <li><a href="/validate">Validation harness</a> — engine validation surface.</li>
+        <li><a href="https://github.com/abgnydn/zero-tvm/blob/main/BENCH.md">BENCH.md</a> — full benchmark record, raw runs, withdrawn comparisons, hardware notes.</li>
+        <li><a href="https://github.com/abgnydn/zero-tvm/blob/main/docs/COMPAT.md">docs/COMPAT.md</a> — generated compatibility matrix.</li>
+        <li><a href="https://github.com/abgnydn/zero-tvm/blob/main/src/zero-tvm/model-registry.ts">model-registry.ts</a> — shipped <code>?model=</code> values and model metadata.</li>
+      </ul>
+      <p class="muted">
+        For local weight downloads and model-specific dev commands, see
+        <a href="https://github.com/abgnydn/zero-tvm/blob/main/CLAUDE.md">CLAUDE.md</a>.
+        Benchmarks and kernel-level validation may require the right hardware/weights; do not treat an unrun gate as a pass.
+      </p>
+    </section>
+
+    <div class="footer">
+      <p>
+        <a href="/">Zero-TVM</a> · <a href="/zero-tvm.html">Run a model</a> ·
+        <a href="/docs">Docs</a> · <a href="/validate">Validate</a> ·
+        <a href="https://github.com/abgnydn/zero-tvm">GitHub</a> ·
+        <a href="https://huggingface.co/abgunaydin">Hugging Face</a>
+      </p>
+      <p style="margin-top:0.5rem;">
+        Numbers and compatibility claims on this page are summaries of repository evidence.
+        When in doubt, trust <a href="https://github.com/abgnydn/zero-tvm/blob/main/BENCH.md">BENCH.md</a>,
+        <a href="https://github.com/abgnydn/zero-tvm/blob/main/docs/COMPAT.md">docs/COMPAT.md</a>,
+        and the code/tests.
+      </p>
+    </div>
+  </main>
+</body>
+</html>
