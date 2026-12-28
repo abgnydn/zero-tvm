@@ -113,10 +113,14 @@ console.log(`\n[native] ${info.name} ready in ${((Date.now() - t0) / 1000).toFix
 // From the spec's chat template id, not a prefix match on its name — the two
 // hand-written copies of that match were wrong for both Qwen3.5 builds.
 const dialect = S.toolDialectFor(spec.chatTemplateId)
-const poolCfg = () => ({
-  spec, weightRevision: spec.hfRepo, variants, fused: false, int8KV: KV8,
-  prefillPath: !spec.moe && variants.subgroups ? 'chunked' : 'per-token',
+const poolCfg = () => S.poolConfigFor(spec, variants, {
+  fused: false,
   adapter: { vendor: 'dawn-node', architecture: 'native' },
+  // Engine gate (engine-core.ts): chunked prefill is off when chunkedPrefill
+  // is false or when pooling is active without pooledChunkedPrefill opt-in.
+  // poolConfigFor's default covers the mla/subgroups (dynReady) axis; these
+  // two are the agent-native-only opt-outs that would otherwise be mislabeled.
+  ...((!CHUNK || EXPERTS) ? { prefillPath: 'per-token' } : {}),
 })
 
 // ---- the same request semantics as the browser host ------------------------
