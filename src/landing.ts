@@ -473,11 +473,14 @@ const STAT_ICON: Record<string, string> = {
   Footprint: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2 11h12v3H2z"/><path d="M4 7h8v4H4z" opacity="0.75"/><path d="M6 3h4v4H6z" opacity="0.5"/></svg>',
 }
 
-/** Weights GB parsed from a registry label ('~16.4 GB', 'Half · ~8.4 GB · …').
- *  The labels are the single source for resident size; NaN hides the row. */
+/** Weights GB parsed from a registry label ('~16.4 GB', 'Half · ~8.4 GB · …',
+ *  '~650 MB'). The labels are the single source for resident size; NaN hides
+ *  the row. MB is accepted so a sub-gigabyte card is ranked rather than dropped. */
 const weightsGb = (label: string): number => {
-  const m = /([\d.]+)\s*GB/.exec(label)
-  return m ? parseFloat(m[1]) : NaN
+  const m = /([\d.]+)\s*(GB|MB)\b/i.exec(label)
+  if (!m) return NaN
+  const n = parseFloat(m[1])
+  return m[2].toUpperCase() === 'MB' ? n / 1024 : n
 }
 
 /** A saved conversation exists for this spec (chat-flow.ts's localStorage
@@ -511,14 +514,41 @@ async function probeWebGPU(repaint: () => void): Promise<void> {
   gateRerender?.()
 }
 
-/** Smallest verified chat model (by weights size) for first-run recommendation. */
-function smallestChatModel(): { param: string; name: string; sizeLabel: string; ramNote: string } | null {
-  const chats = SHIPPED_MODELS
-    .filter((m) => !m.spec.embeddingOnly && !m.spec.decisionOnly)
-    .map((m) => ({ param: m.param, name: modelBranding(m.spec).name, sizeLabel: modelBranding(m.spec).sizeLabel, ramNote: modelBranding(m.spec).ramNote ?? '', gb: weightsGb(modelBranding(m.spec).sizeLabel) }))
-    .filter((m) => Number.isFinite(m.gb))
-    .sort((a, b) => a.gb - b.gb)
-  return chats[0] ?? null
+/** The smallest verified chat model on the roster, for the first-run nudge.
+ *  Reads GROUPS (not the raw registry) so the same visibility rules apply:
+ *  embedding/decision-only cards, pending models and local-only builds are
+ *  already excluded, and a model the roster does not show is never
+ *  recommended. Exported with an injectable roster so a unit test can pin the
+ *  ranking (including an MB label) without WebGPU or a DOM. */
+export interface FirstRunPick {
+  gi: number
+  vi: number
+  param: string
+  name: string
+  sizeLabel: string
+  ramNote: string
+}
+
+export function smallestChatModel(
+  groups: ReadonlyArray<{ name: string; variants: ReadonlyArray<{ param: string; spec: ModelSpec }> }> = GROUPS,
+): FirstRunPick | null {
+  const picks: Array<FirstRunPick & { gb: number }> = []
+  groups.forEach((g, gi) => {
+    g.variants.forEach((v, vi) => {
+      if (v.spec.embeddingOnly || v.spec.decisionOnly) return
+      const b = modelBranding(v.spec)
+      const gb = weightsGb(b.sizeLabel)
+      if (!Number.isFinite(gb)) return
+      picks.push({
+        gi, vi, param: v.param, name: b.name, sizeLabel: b.sizeLabel,
+        ramNote: b.ramNote ?? '', gb,
+      })
+    })
+  })
+  picks.sort((a, b) => a.gb - b.gb)
+  if (picks.length === 0) return null
+  const { gb: _gb, ...pick } = picks[0]
+  return pick
 }
 
 async function probeCached(repaint: () => void): Promise<void> {
@@ -1074,15 +1104,25 @@ function render(): void {
     const rec = smallestChatModel()
     const isSmallest = !!rec && rec.param === v.param
     const isChat = !v.spec.embeddingOnly && !v.spec.decisionOnly
+    firstRun.replaceChildren()
     if (WEBGPU_OK === false) {
       firstRun.hidden = false
       firstRun.textContent = 'WebGPU was not detected on this device. Use Chrome or Edge with WebGPU enabled before downloading a model.'
     } else if (!isCached && isChat && !isSmallest && rec) {
       firstRun.hidden = false
-      firstRun.textContent = `First run? Start with ${rec.name} (${rec.sizeLabel}) — smallest verified chat model. ${rec.ramNote}`.trim()
+      // A first action, not a poster: clicking the named model moves the
+      // roster to that card (same go() the roster rail uses), so the visitor
+      // lands on the smallest download instead of hunting for it.
+      const goBtn = document.createElement('button')
+      goBtn.type = 'button'
+      goBtn.className = 'mb-first-run-go'
+      goBtn.dataset.g = String(rec.gi)
+      goBtn.dataset.v = String(rec.vi)
+      goBtn.textContent = `Start with ${rec.name} (${rec.sizeLabel}) →`
+      firstRun.append('First run? ', goBtn)
+      firstRun.append(document.createTextNode(` — smallest verified chat model. ${rec.ramNote}`.trimEnd()))
     } else {
       firstRun.hidden = true
-      firstRun.textContent = ''
     }
 
     // The character wears the chosen builds: pool leans the figure, and the
@@ -1249,6 +1289,16 @@ function render(): void {
     if (arrow) { go(gi + Number(arrow.dataset.dir)); return }
     const dot = t.closest<HTMLElement>('.mb-dot')
     if (dot) { go(Number(dot.dataset.i)); return }
+    // The first-run recommendation is a button with a real action: move the
+    // roster to the named model, exactly like clicking its roster card.
+    const firstRunGo = t.closest<HTMLElement>('.mb-first-run-go')
+    if (firstRunGo) {
+      go(Number(firstRunGo.dataset.g))
+      const wantV = Number(firstRunGo.dataset.v)
+      if (Number.isFinite(wantV) && wantV !== vi) { vi = wantV; paint() }
+      root.querySelector<HTMLElement>('.mb-cta')?.focus()
+      return
+    }
     // paint() re-creates the chips, destroying the button that was just
     // activated — restore focus to its successor or a keyboard user lands on
     // <body> after every choice.
