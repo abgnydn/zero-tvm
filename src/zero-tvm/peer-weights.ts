@@ -275,6 +275,7 @@ export async function pullWeights(
   // re-served rather than skipped. An old host that reads only names ignores
   // the sizes and re-sends everything — slower, but still correct.
   const have = await listFiles(dir)
+  const alreadyHad = new Set(have.map((f) => f.name))
   const bytesTotal = expected?.bytes ?? 0
   const filesTotal = expected?.files ?? 0
   const t0 = performance.now()
@@ -323,8 +324,8 @@ export async function pullWeights(
           const w = await (fh as unknown as { createWritable(): Promise<FileSystemWritableFileStream> }).createWritable()
           await w.write(open.buf)
           await w.close()
+          if (!alreadyHad.has(header.name)) filesDone++
           open = null
-          filesDone++
         }
         onProgress?.({
           filesDone, filesTotal, bytesDone, bytesTotal,

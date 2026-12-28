@@ -174,7 +174,8 @@ describe('peer-weights resume of a torn local file', () => {
     const result = await pullWeights(guest, guestSpec)
     // pullWeights resolves with pull-done — today it resolves while the local
     // file is still torn: the false success this test exists to catch.
-    expect(result.files, 'pull resolves with pull-done').toBeGreaterThan(0)
+    expect(result.files, 'repaired file counted once (not pre-count + re-count)').toBe(1)
+    expect(result.bytes, 'only the transferred bytes are counted').toBe(1000)
     const local = guestFiles.get('shard.bin')!
     expect(local.byteLength, 'the torn local file must be repaired').toBe(1000)
     expect(local, 'the repaired bytes are the host’s').toEqual(HOST_BYTES)
@@ -200,12 +201,30 @@ describe('peer-weights resume of a torn local file', () => {
     expect(guestFiles.get('shard.bin')).toEqual(HOST_BYTES)
   })
 
+  it('A3: a missing file is pulled and counted once (normal path)', async () => {
+    const guestFiles: Files = new Map()
+    const hostFiles: Files = new Map([['shard.bin', HOST_BYTES]])
+    const root = makeRoot({
+      [opfsDirFor(hostSpec)]: hostFiles,
+      [opfsDirFor(guestSpec)]: guestFiles,
+    })
+    vi.stubGlobal('navigator', { storage: { getDirectory: async () => root } })
+    const { host, guest } = channelPair()
+    serveWeights(host, hostSpec)
+    const result = await pullWeights(guest, guestSpec)
+    expect(host.binarySends).toBeGreaterThan(0)
+    expect(result.files).toBe(1)
+    expect(result.bytes).toBe(1000)
+    expect(guestFiles.get('shard.bin')).toEqual(HOST_BYTES)
+  })
+
   it('B: a complete local file is skipped and left untouched (control)', async () => {
     const { host, guest, guestFiles } = setup(HOST_BYTES.slice(), HOST_BYTES)
     serveWeights(host, hostSpec)
     const result = await pullWeights(guest, guestSpec)
     expect(host.binarySends, 'nothing to re-serve for a complete file').toBe(0)
-    expect(result.files).toBeGreaterThan(0)
+    expect(result.files, 'already-complete file counted once').toBe(1)
+    expect(result.bytes, 'no bytes transferred for a no-op pull').toBe(0)
     expect(guestFiles.get('shard.bin')).toEqual(HOST_BYTES)
   })
 
