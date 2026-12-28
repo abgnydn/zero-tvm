@@ -499,16 +499,69 @@ const hasSave = (specId: string): boolean => {
  *  knowing, since a 16 GB download is not something to start twice. */
 const CACHED = new Set<string>()
 
-/** Real WebGPU capability check (adapter probe), not a RAM guess. null = not checked yet. */
-let WEBGPU_OK: boolean | null = (typeof navigator !== 'undefined' && 'gpu' in navigator) ? null : false
+/** Real WebGPU capability, checked against what bootEngine actually requires —
+ *  not a RAM guess. 'unknown' until the async probe settles.
+ *
+ *  bootEngine requests 'shader-f16' as a REQUIRED device feature
+ *  (loading-ui.ts). An adapter that exists but lacks it cannot boot any model
+ *  here, so an adapter-presence check alone would tell a visitor "WebGPU
+ *  detected" and leave the download button enabled for a download that
+ *  immediately fails. Classified as its own state so the message names the
+ *  real blocker instead of claiming "WebGPU was not detected". */
+export type WebGpuState = 'unknown' | 'ready' | 'no-api' | 'no-adapter' | 'no-f16'
+
+/** Classify a probed adapter against the engine's required feature. Exported
+ *  for a headless unit test — the probe itself needs a browser. */
+export function classifyAdapter(
+  adapter: { features?: { has(feature: string): boolean } } | null | undefined,
+): WebGpuState {
+  if (!adapter) return 'no-adapter'
+  // features is a GPUSupportedFeatures (.has). Absent on a mock we cannot
+  // judge — do not claim a deficit that was not measured.
+  if (adapter.features && typeof adapter.features.has === 'function' && !adapter.features.has('shader-f16')) {
+    return 'no-f16'
+  }
+  return 'ready'
+}
+
+export function isWebGpuBlocked(s: WebGpuState): boolean {
+  return s === 'no-api' || s === 'no-adapter' || s === 'no-f16'
+}
+
+/** One sentence per state, shared by the panel line and the consent gate so
+ *  the two surfaces cannot disagree about what this device can do. */
+export function webgpuGuidance(s: WebGpuState): string {
+  switch (s) {
+    case 'no-api':
+      return 'WebGPU was not detected on this device. Use Chrome or Edge with WebGPU enabled before downloading a model.'
+    case 'no-adapter':
+      return 'No WebGPU adapter was found on this device. Check that WebGPU/GPU access is enabled, or use Chrome or Edge, before downloading a model.'
+    case 'no-f16':
+      return 'This WebGPU adapter does not support shader-f16, which this engine requires. Use Chrome, Edge, or another browser with WebGPU shader-f16.'
+    case 'ready':
+      return 'WebGPU detected (adapter and shader-f16 available).'
+    default:
+      return ''
+  }
+}
+
+/** CTA label when the device cannot boot the engine. */
+export function webgpuBlockedLabel(s: WebGpuState): string {
+  return s === 'no-f16' ? 'shader-f16 missing' : 'WebGPU unavailable'
+}
+
+let WEBGPU_STATE: WebGpuState =
+  (typeof navigator !== 'undefined' && 'gpu' in navigator) ? 'unknown' : 'no-api'
 let gateRerender: (() => void) | null = null
 async function probeWebGPU(repaint: () => void): Promise<void> {
-  if (typeof navigator === 'undefined' || !('gpu' in navigator)) { WEBGPU_OK = false; repaint(); gateRerender?.(); return }
+  if (typeof navigator === 'undefined' || !('gpu' in navigator)) {
+    WEBGPU_STATE = 'no-api'; repaint(); gateRerender?.(); return
+  }
   try {
     const a = await navigator.gpu.requestAdapter()
-    WEBGPU_OK = !!a
+    WEBGPU_STATE = classifyAdapter(a)
   } catch {
-    WEBGPU_OK = false
+    WEBGPU_STATE = 'no-adapter'
   }
   repaint()
   gateRerender?.()
@@ -1105,9 +1158,9 @@ function render(): void {
     const isSmallest = !!rec && rec.param === v.param
     const isChat = !v.spec.embeddingOnly && !v.spec.decisionOnly
     firstRun.replaceChildren()
-    if (WEBGPU_OK === false) {
+    if (isWebGpuBlocked(WEBGPU_STATE)) {
       firstRun.hidden = false
-      firstRun.textContent = 'WebGPU was not detected on this device. Use Chrome or Edge with WebGPU enabled before downloading a model.'
+      firstRun.textContent = webgpuGuidance(WEBGPU_STATE)
     } else if (!isCached && isChat && !isSmallest && rec) {
       firstRun.hidden = false
       // A first action, not a poster: clicking the named model moves the
@@ -1577,19 +1630,19 @@ function render(): void {
       const c = gateCopy(plan, { room, cached, stage, int8: INT8_KV })
       const rec = smallestChatModel()
       const isChat = !plan.spec.embeddingOnly && !plan.spec.decisionOnly
-      const recommend = WEBGPU_OK !== false && !cached && isChat && !!rec && rec.param !== plan.param
+      const blocked = isWebGpuBlocked(WEBGPU_STATE)
+      const recommend = !blocked && !cached && isChat && !!rec && rec.param !== plan.param
         ? ` First run on this device? Start with ${rec.name} (${rec.sizeLabel}) — the smallest verified chat model.`
         : ''
-      const webgpuLine = WEBGPU_OK === false
-        ? ' WebGPU was not detected on this device. Use Chrome or Edge with WebGPU enabled before downloading.'
-        : (WEBGPU_OK === true ? ' WebGPU detected.' : '')
+      const guidance = webgpuGuidance(WEBGPU_STATE)
+      const webgpuLine = (blocked || WEBGPU_STATE === 'ready') && guidance ? ` ${guidance}` : ''
       el<HTMLElement>('#cs-gate-title').textContent = c.title
       el<HTMLElement>('#cs-gate-what').textContent = c.what + recommend + webgpuLine
       el<HTMLElement>('#cs-gate-cost').textContent = c.cost + (cached ? '' : ' If interrupted, the loader retries/resumes when possible.')
       go.textContent = c.go
-      if (WEBGPU_OK === false && !cached) {
+      if (blocked && !cached) {
         go.disabled = true
-        go.textContent = 'WebGPU unavailable'
+        go.textContent = webgpuBlockedLabel(WEBGPU_STATE)
       }
     }
     // Written COLD and shown BEFORE the probe runs, so the dialog's opening
@@ -1614,7 +1667,7 @@ function render(): void {
       dlg.close()
       gateRerender = null
       setGate(null)
-      if (!('gpu' in navigator) || WEBGPU_OK === false) { location.href = `zero-tvm.html${plan.query}`; return }
+      if (!('gpu' in navigator) || isWebGpuBlocked(WEBGPU_STATE)) { location.href = `zero-tvm.html${plan.query}`; return }
       // The PLAN, not the roster. This used to synthesise a click on the
       // hidden CTA, and that click resolved the live selection all over again.
       enter(plan, room)
@@ -1665,10 +1718,11 @@ function render(): void {
     } catch { /* treat as cold — the honest side to be wrong on */ }
     if (gate === null) return            // declined while the probe was out
     if (cached) say(true)                // role=status announces the change
-    // Real hardware check: don't offer download when WebGPU is unavailable.
-    if (WEBGPU_OK === false && !cached) {
+    // Real hardware check: don't offer download when this device cannot boot
+    // the engine (no WebGPU adapter, or an adapter without shader-f16).
+    if (isWebGpuBlocked(WEBGPU_STATE) && !cached) {
       go.disabled = true
-      go.textContent = 'WebGPU unavailable'
+      go.textContent = webgpuBlockedLabel(WEBGPU_STATE)
     } else {
       go.disabled = false
     }
