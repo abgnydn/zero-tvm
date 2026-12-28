@@ -399,9 +399,19 @@ async function fetchShard(
   pendingWrites: Promise<void>[],
   onProgress?: (msg: string) => void,
   signal?: AbortSignal,
+  /** Reject cached bytes shorter than this (manifest-derived required range).
+   *  A truncated/torn OPFS or Cache API entry must not be reused: the loader
+   *  would slice past its end and retry into the same bad cache forever.
+   *  Default 1 = reject empty. */
+  minBytes = 1,
 ): Promise<ArrayBuffer> {
   const leaf = url.split('/').at(-1)
   const cache = (buf: ArrayBuffer) => { pendingWrites.push(opfsWrite(opfs, dataPath, buf)) }
+  const usable = (buf: ArrayBuffer, tier: string): boolean => {
+    if (buf.byteLength >= minBytes) return true
+    onProgress?.(`[${tier} stale] ${leaf} (${buf.byteLength}/${minBytes} B) — refetching`)
+    return false
+  }
 
   // Tier 0: dev-only local mirror served by Vite from .weights-local / HF cache
   if (mirrorBase) {
@@ -418,7 +428,7 @@ async function fetchShard(
 
   // Tier 1: OPFS (already on disk — no re-cache needed)
   const fromOPFS = await opfsRead(opfs, dataPath)
-  if (fromOPFS) {
+  if (fromOPFS && usable(fromOPFS, 'opfs')) {
     onProgress?.(`[opfs] ${leaf}`)
     return fromOPFS
   }
@@ -429,10 +439,12 @@ async function fetchShard(
     try {
       const resp = await store.match(url)
       if (resp) {
-        onProgress?.(`[cache] ${leaf}`)
         const buf = await resp.arrayBuffer()
-        cache(buf)
-        return buf
+        if (usable(buf, 'cache')) {
+          onProgress?.(`[cache] ${leaf}`)
+          cache(buf)
+          return buf
+        }
       }
     } catch { /* store closed / unreachable — continue */ }
   }
@@ -780,6 +792,15 @@ export async function loadWeights(
     if (existing) existing.push(r)
     else byShard.set(r.dataPath, [r])
   }
+  // Minimum valid shard length = max(byteOffset+nbytes) over its records.
+  // A cached entry shorter than this is torn/partial and cannot satisfy the
+  // slices uploadRecord performs (same contract as cache-probe.ts).
+  const requiredShardBytes = new Map<string, number>()
+  for (const [dataPath, records] of byShard) {
+    let end = 0
+    for (const rec of records) end = Math.max(end, rec.byteOffset + rec.nbytes)
+    requiredShardBytes.set(dataPath, end)
+  }
 
   // Bounded parallel shard fetch + per-shard GPU upload as they arrive.
   const gpuBuffers = new Map<string, GPUBuffer>()
@@ -827,7 +848,9 @@ export async function loadWeights(
       async ([dataPath, records], _idx, signal) => {
         let shard: ArrayBuffer
         try {
-          shard = await fetchShard(baseUrl + dataPath, dataPath, mirrorBase, opfs, cacheStores, pendingWrites, onProgress, signal)
+          shard = await fetchShard(
+            baseUrl + dataPath, dataPath, mirrorBase, opfs, cacheStores,
+            pendingWrites, onProgress, signal, requiredShardBytes.get(dataPath) ?? 1)
         } catch (e) {
           if (signal.aborted) throw e
           throw new Error(`Shard '${dataPath}' failed: ${e instanceof Error ? e.message : e}`)
