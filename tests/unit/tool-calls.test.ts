@@ -304,6 +304,7 @@ describe('toolDialectFor', () => {
   it('every Qwen3.5-and-later template speaks XML', () => {
     expect(toolDialectFor('chatml-q35')).toBe('chatml-xml')
     expect(toolDialectFor('chatml-q38')).toBe('chatml-xml')
+    expect(toolDialectFor('chatml-q4')).toBe('chatml-xml')
   })
 
   it('the Qwen3-era template speaks JSON', () => {

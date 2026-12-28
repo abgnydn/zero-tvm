@@ -96,7 +96,10 @@ export type ToolDialect = 'chatml-json' | 'chatml-xml' | 'llama3'
  * six checkpoints' own templates (scripts/render-diff.py).
  */
 export function toolDialectFor(chatTemplateId: string): ToolDialect {
-  if (chatTemplateId === 'chatml-q35' || chatTemplateId === 'chatml-q38') return 'chatml-xml'
+  // Qwen4's template is XML too (`<tool_call>\n<function=...>`). Its tools
+  // DEFINITIONS block differs and is not wired through withTools yet, but the
+  // JSON fallback would parse the wrong call format at the model.
+  if (chatTemplateId === 'chatml-q35' || chatTemplateId === 'chatml-q38' || chatTemplateId === 'chatml-q4') return 'chatml-xml'
   if (chatTemplateId === 'llama3') return 'llama3'
   return 'chatml-json'
 }

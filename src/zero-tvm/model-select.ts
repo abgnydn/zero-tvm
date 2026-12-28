@@ -87,11 +87,9 @@ export function buildChatPromptFor(
    *  engine reads an unset value as "no rewind point". */
   split?: { genStart: number },
 ): number[] {
-  // ModelSpec.chatTemplateId (model-spec.ts) still declares only the four
-  // original ids, and `===` against a literal outside a union is a type ERROR
-  // rather than a branch that is never taken — so the dispatch reads the raw
-  // string until that union is widened with the ids below.
-  const id: string = spec.chatTemplateId
+  // ModelSpec.chatTemplateId (model-spec.ts) is the union the branches below
+  // narrow on; anything unrecognised falls through to the phi3 builder.
+  const id = spec.chatTemplateId
   if (id === 'chatml-q4') {
     // Qwen4 turns: an always-synthesized reasoning-effort system turn, untrimmed
     // system/user content, and a closed empty think block for non-thinking chat

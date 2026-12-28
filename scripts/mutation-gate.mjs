@@ -71,10 +71,10 @@ const MUTATIONS = [
   {
     id: 'tool-dialect',
     expect: 'tool-calls.test.ts',
-    defect: 'the Qwen3.5+ dialect resolved to the Qwen3-era JSON form',
+    defect: 'the Qwen3.5+/Qwen4 dialect resolved to the Qwen3-era JSON form',
     shipped: 'both Qwen3.5 builds were served a tools block they cannot follow',
     file: 'src/zero-tvm/tool-calls.ts',
-    find: "  if (chatTemplateId === 'chatml-q35' || chatTemplateId === 'chatml-q38') return 'chatml-xml'",
+    find: "  if (chatTemplateId === 'chatml-q35' || chatTemplateId === 'chatml-q38' || chatTemplateId === 'chatml-q4') return 'chatml-xml'",
     replace: "  if (chatTemplateId === 'chatml-q38') return 'chatml-xml'",
   },
   {
