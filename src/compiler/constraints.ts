@@ -605,3 +605,37 @@ export function detectChatTemplate(templateText: string, bosTokenStr: string | n
     ? 'gemma'
   : 'unknown'
 }
+
+/**
+ * Stop token ids for a detected chat template.
+ *
+ * Lives here (like detectChatTemplate) so tests can pin the policy against
+ * recorded vendor facts without a network call or running add-model.
+ * `addedId(content)` resolves a tokenizer's added token by surface string (or
+ * null); `eosIds` is the checkpoint config's eos_token_id list, the fallback.
+ */
+export function stopIdsForTemplate(
+  chatTemplate: string,
+  eosIds: readonly number[],
+  addedId: (content: string) => number | null,
+): number[] {
+  // startsWith, not ===: 'chatml-q35' and 'chatml-q38' are the same ChatML
+  // specials with a different past-turn  thinking rule. An `=== 'chatml'` test
+  // drops them to the eosIds fallback, which model-spec.ts warns is "stale
+  // Qwen3 ids that map to ORDINARY BPE tokens in this vocab" — the model would
+  // then never stop.
+  const stops = chatTemplate.startsWith('chatml')
+    ? [addedId('<|im_end|>'), addedId('<|endoftext|>')].filter((v): v is number => v !== null)
+    : chatTemplate === 'llama3'
+    ? [addedId('<|eot_id|>'), addedId('<|end_of_text|>')].filter((v): v is number => v !== null)
+    // Gemma 3's chat template closes a model turn with `<end_of_turn>`, and
+    // the vendored generation_config lists BOTH eos 1 (<eos>) and 106
+    // (<end_of_turn>). gemma-3-1b-it's config lists only 1 and ships no
+    // generation_config, so config alone would never stop at the turn
+    // boundary — the model would talk on into a hallucinated next turn.
+    : chatTemplate === 'gemma'
+    ? [...new Set([addedId('<end_of_turn>'), ...eosIds].filter((v): v is number => v !== null))]
+    : [...eosIds]
+  if (!stops.length) stops.push(...eosIds)
+  return stops
+}
