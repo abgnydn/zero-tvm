@@ -30,6 +30,13 @@ describe('stopIdsForTemplate', () => {
     expect(stopIdsForTemplate('gemma', [1], added({}))).toEqual([1])
   })
 
+  it('dedupes when config eos already includes <end_of_turn> (gemma-3-4b shape)', () => {
+    // gemma-3-4b-it generation_config.json lists eos_token_id [1, 106] and
+    // the tokenizer also reports <end_of_turn> 106 — one stop id, not two.
+    expect(stopIdsForTemplate('gemma', [1, 106], added({ '<eos>': 1, '<end_of_turn>': 106 })))
+      .toEqual([106, 1])
+  })
+
   it('keeps the ChatML (all three generations) and Llama-3 added-token mapping', () => {
     const chatmlAdded = added({ '<|im_end|>': 151645, '<|endoftext|>': 151643 })
     expect(stopIdsForTemplate('chatml', [999], chatmlAdded)).toEqual([151645, 151643])
