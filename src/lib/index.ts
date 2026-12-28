@@ -435,6 +435,7 @@ export async function hostSurface() {
     renderAssistantCalls: tc.renderAssistantCalls,
     foldToolResults: tc.foldToolResults,
     toolDialectFor: tc.toolDialectFor,
+    poolConfigFor: pool.poolConfigFor,
     poolSave: pool.poolSave,
     poolTryRestore: pool.poolTryRestore,
   }
