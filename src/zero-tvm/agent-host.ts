@@ -32,6 +32,7 @@ import { poolSave, poolTryRestore, poolConfigFor, type PoolConfig } from './kv-p
 import { specFromSearch, buildChatPromptFor, modelBranding } from './model-select.js'
 import { HostJobQueue } from './agent-host-queue.js'
 import { Emitter, agentJobsUrl } from './agent-host-emitter.js'
+import { createStopFilter } from './stop-sequence.js'
 import {
   withTools, parseToolCalls, renderAssistantCalls, foldToolResults, toolDialectFor,
   type ToolDef, type ToolChatMessage,
@@ -307,23 +308,23 @@ async function run(job: Job): Promise<void> {
     )
 
     let out = ''
-    // A holder rather than a bare `let`: `stopped` is only ever assigned inside
-    // the onToken closure, so TS's control-flow analysis narrows it to null
-    // after the await and rejects reading .length off it.
-    const hit: { stop: string | null } = { stop: null }
+    const stop = createStopFilter(job.stop ?? [])
     const ids = await engine.generatePipelined(promptIds, budget, (id) => {
       const piece = tokenizer.decode([id])
       out += piece
-      emit.push(piece)
       // Client-supplied stop strings. The engine only knows the spec's stop
-      // TOKENS, and a client that passes `stop` expects them honoured.
-      if (job.stop?.length) {
-        for (const s of job.stop) if (s && out.endsWith(s)) { hit.stop = s; break }
-      }
-    }, () => hit.stop !== null, undefined, split.genStart)
+      // TOKENS, and a client that passes `stop` expects them honoured. Emit only
+      // text provably before any stop sequence (a stop may span token chunks).
+      const r = stop.push(piece)
+      if (r.emit) emit.push(r.emit)
+    }, () => stop.hit !== null, undefined, split.genStart)
 
+    if (!stop.hit) {
+      const tail = stop.flush()
+      if (tail) emit.push(tail)
+    }
     await emit.flush()
-    if (hit.stop) out = out.slice(0, out.length - hit.stop.length)
+    out = stop.visible
 
     // Tool calls are parsed from the COMPLETE output. Parsing incrementally
     // would risk announcing a call the model has not finished writing —

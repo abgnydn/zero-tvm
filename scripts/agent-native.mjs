@@ -26,6 +26,7 @@ import { startWeightsMirror } from './native/weights-mirror.mjs'
 import { makeNormalizer } from './native/messages.ts'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { createStopFilter } from '../src/zero-tvm/stop-sequence.ts'
 
 const args = process.argv.slice(2)
 const flag = (n) => { const i = args.indexOf(`--${n}`); return i >= 0 ? args[i + 1] : null }
@@ -166,7 +167,7 @@ async function runJob(body, onDelta, isAborted) {
 
   let out = ''
   const stopStrs = typeof body.stop === 'string' ? [body.stop] : (body.stop ?? [])
-  const hit = { stop: null }
+  const stop = createStopFilter(stopStrs)
   // PER-REQUEST TIMING. The first token's arrival splits the request in two:
   // everything before it is prefill (prompt processing), everything after is
   // decode. Both rates are wall clock over real token counts — the same
@@ -178,17 +179,22 @@ async function runJob(body, onDelta, isAborted) {
   const ids = await engine.generatePipelined(promptIds, budget, (id) => {
     if (!tFirst) tFirst = Date.now()
     const piece = tokenizer.decode([id])
-    out += piece
-    onDelta?.(piece)
+    const r = stop.push(piece)
+    out = stop.visible
+    if (r.emit) onDelta?.(r.emit)
     live = {
       phase: 'decode', done: promptIds.length, total: promptIds.length,
       generated: (live?.generated ?? 0) + 1, budget, startedAt: tStart, firstAt: tFirst,
     }
-    for (const st of stopStrs) if (st && out.endsWith(st)) { hit.stop = st; break }
-  }, () => hit.stop !== null || (isAborted?.() ?? false),
+  }, () => stop.hit !== null || (isAborted?.() ?? false),
   (done, total) => { live = { phase: 'prefill', done, total, generated: 0, startedAt: tStart } },
   split.genStart)
-  if (hit.stop) out = out.slice(0, out.length - hit.stop.length)
+  if (!stop.hit) {
+    const tail = stop.flush()
+    if (tail) { out = stop.visible; onDelta?.(tail) }
+  } else {
+    out = stop.visible
+  }
   {
     const ttft = (tFirst || Date.now()) - tStart
     const decodeMs = Date.now() - (tFirst || Date.now())
