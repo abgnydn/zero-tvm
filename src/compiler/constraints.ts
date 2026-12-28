@@ -142,7 +142,7 @@ export interface DetectedModel {
   layerTypes: string[] | null
   hasIndex: boolean           // model.safetensors.index.json exists
   tokenizer: 'byteLevel' | 'spm' | 'unknown'
-  chatTemplate: 'chatml' | 'chatml-q35' | 'chatml-q38' | 'phi3' | 'llama3' | 'deepseek'
+  chatTemplate: 'chatml' | 'chatml-q35' | 'chatml-q38' | 'chatml-q4' | 'phi3' | 'llama3' | 'deepseek'
     | 'mistral' | 'mistral-nemo' | 'ministral' | 'olmo2' | 'falcon3' | 'gemma' | 'unknown'
 }
 
@@ -538,7 +538,7 @@ export const SUPPORT_MATRIX: MatrixRow[] = [
  * unrecognised template must return 'unknown' rather than inherit a shape.
  */
 /**
- * WHICH ChatML — one family, three renderers.
+ * WHICH ChatML — one family, four renderers.
  *
  * Returning a bare 'chatml' for a Qwen3.5-or-later checkpoint is not cosmetic.
  * It picks the wrong past-turn <think> rule AND, through toolDialectFor, the
@@ -554,11 +554,18 @@ export const SUPPORT_MATRIX: MatrixRow[] = [
  *     (Qwen3.6 names the same variable behind `is defined`, which never fires);
  *   - the `loop.last or (not loop.last and reasoning_content)` gate is the
  *     Qwen3-era extra condition;
- *   - `ns.last_query_index` without that gate is Qwen3.5/3.6.
+ *   - `ns.last_query_index` without that gate is Qwen3.5/3.6;
+ *   - the effort validator naming `xhigh, high, low and off` is Qwen4 (its
+ *     template also always synthesizes a reasoning-effort system turn).
  * A ChatML template with none of these markers is some other vendor's and stays
  * plain 'chatml' — the pre-2026-08 behaviour, unchanged.
  */
 function chatmlGeneration(t: string): string {
+  // Qwen4 first: its effort validator names FOUR levels including 'off'
+  // ('xhigh, high, low and off'), unlike 3.8's three. Without this check the
+  // template matched none of the markers below and collapsed to plain
+  // 'chatml' — the Qwen3 prompt rule, not Qwen4's effort system turn.
+  if (t.includes('Supported efforts are xhigh, high, low and off')) return 'chatml-q4'
   // The CLAUSE, not the identifier. Qwen3.6 also mentions preserve_thinking,
   // guarded as `is defined and ... is true` — which never fires, because
   // nothing defines it. Qwen3.8 opens with `is undefined or`, which always

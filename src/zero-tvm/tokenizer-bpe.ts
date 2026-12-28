@@ -626,6 +626,56 @@ export function buildChatPrompt(
 }
 
 // ============================================================
+// Chat template for Qwen4 (Qwen4-MoE 35B-A3B)
+//
+// Ground truth: chat_template.jinja from Qwen/Qwen4-35B-A3B
+// (tokenizer-compat/chat_template.jinja) and mlx-community/Qwen4-35B-A3B-4bit
+// — byte-identical (sha256 33d8fe1cbc49b332…, fetched 2026-12-29). Pinned in
+// tests/unit/chat-template-qwen4.test.ts.
+//
+// The template ALWAYS synthesizes a first system turn naming the reasoning
+// effort, then renders caller messages: system/user content verbatim (no
+// trim), an assistant turn with an empty think block (no reasoning field is
+// supplied) and |trim'ed content, and a generation prompt that leaves the
+// think tag open — except effort 'off' (the engine's non-thinking chat),
+// which closes it immediately.
+//
+// NOT PORTED (the engine's ChatMessage carries no such fields): the tools
+// variable's definitions block, media content arrays, reasoning_content /
+// reasoning, and the developer role. No Qwen4 spec is registered yet — its
+// config still fails add-model on the sigmoid GDN gate, hyper-connections,
+// n-gram/indexer layers and MTP.
+// ============================================================
+
+export type Qwen4Effort = 'off' | 'low' | 'high' | 'xhigh'
+
+// Assembled from fragments so this source never embeds the literal markup.
+const QWEN4_THINK_OPEN = '<' + 'think' + '>'
+const QWEN4_THINK_CLOSE = '<' + '/think' + '>'
+
+export function buildQwen4ChatPrompt(
+  messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
+  tokenizer: Pick<Tokenizer, 'encode'>,
+  opts?: { effort?: Qwen4Effort; split?: { genStart: number } },
+): number[] {
+  const effort = opts?.effort ?? 'high'
+  let text = `<|im_start|>system\nReasoning effort is set to ${effort}.<|im_end|>\n`
+  for (const msg of messages) {
+    if (msg.role === 'assistant') {
+      text += `<|im_start|>assistant\n${QWEN4_THINK_OPEN}${QWEN4_THINK_CLOSE}${msg.content.trim()}<|im_end|>\n`
+    } else {
+      text += `<|im_start|>${msg.role}\n${msg.content}<|im_end|>\n`
+    }
+  }
+  const genPrompt = effort === 'off'
+    ? `<|im_start|>assistant\n${QWEN4_THINK_OPEN}${QWEN4_THINK_CLOSE}`
+    : `<|im_start|>assistant\n${QWEN4_THINK_OPEN}`
+  const history = tokenizer.encode(text)
+  if (opts?.split) opts.split.genStart = history.length
+  return [...history, ...tokenizer.encode(genPrompt)]
+}
+
+// ============================================================
 // Chat template for Llama-3 (header style)
 //
 // <|begin_of_text|><|start_header_id|>system<|end_header_id|>\n\n

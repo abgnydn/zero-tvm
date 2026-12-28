@@ -46,7 +46,7 @@ import { PHI3 } from '../../src/compiler/model-spec.ts'
  *  'chatml-json' for anything else, silently, so this list is the only thing
  *  standing between a new spec and the wrong dialect. Add a branch first. */
 const KNOWN_CHAT_TEMPLATES = [
-  'chatml', 'chatml-q35', 'chatml-q38', 'llama3', 'phi3', 'deepseek',
+  'chatml', 'chatml-q35', 'chatml-q38', 'chatml-q4', 'llama3', 'phi3', 'deepseek',
   'mistral', 'mistral-nemo', 'ministral', 'olmo2', 'falcon3', 'gemma',
 ]
 const PHI3_ID = PHI3.id
