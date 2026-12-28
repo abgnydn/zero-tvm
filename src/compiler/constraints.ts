@@ -359,7 +359,7 @@ export function checkModel(m: DetectedModel): CheckResult {
     if (headDim % 32 !== 0) fail('dims', `headDim ${headDim} % 32 != 0`,
       'attention/qk_norm kernels load rows 32 lanes at a time — headDim 80/96-style models need a tail path (Phi-3\'s 96 works via the MLC layout only)')
     if (headDim > 256) fail('dims', `headDim ${headDim} > 256`, 'per-head shared-memory sizing in attention.wgsl')
-    if (d % 256 !== 0) fail('dims', `d ${d} % 256 != 0`, 'add_norm/embedding grids are d/256 workgroups with no tail')
+    if (d % 64 !== 0) fail('dims', `d ${d} % 64 != 0`, 'norm kernels need d divisible by 64 (add_norm supports non-%256 tails)')
     if (qkvDim % 256 !== 0) fail('dims', `qkvDim ${qkvDim} % 256 != 0`, 'rope grid is qkvDim/256 workgroups with no tail')
     if (kvDim % 256 !== 0) fail('dims', `kvDim ${kvDim} % 256 != 0`, 'kv_append grid is kvDim/256 workgroups with no tail')
     // Only when an LM head actually runs. An embedding model's output is the

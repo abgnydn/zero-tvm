@@ -47,15 +47,17 @@ fn add3_norm(
 
   // Phase 1: three-way add (sequential f16 rounding — see header) and
   // local sum of squares.
-  var local_vals : array<f16, D / 256>;
+  var local_vals : array<f16, (D + 255) / 256>;
   var sum_sq : f32 = 0.0;
 
-  for (var i : i32 = 0; i < D / 256; i = i + 1) {
+  for (var i : i32 = 0; i < (D + 255) / 256; i = i + 1) {
     let idx : i32 = tid + i * 256;
-    let val : f16 = (A[base + idx] + B[base + idx]) + C[base + idx];
-    local_vals[i] = val;
-    residual[base + idx] = val;
-    sum_sq = sum_sq + f32(val) * f32(val);
+    if (idx < D) {
+      let val : f16 = (A[base + idx] + B[base + idx]) + C[base + idx];
+      local_vals[i] = val;
+      residual[base + idx] = val;
+      sum_sq = sum_sq + f32(val) * f32(val);
+    }
   }
 
   // Tree reduce
@@ -73,8 +75,10 @@ fn add3_norm(
   let rms_inv : f32 = 1.0 / sqrt(red_buf[0] / f32(D) + RMS_EPS);
 
   // Phase 2: normalize
-  for (var i : i32 = 0; i < D / 256; i = i + 1) {
+  for (var i : i32 = 0; i < (D + 255) / 256; i = i + 1) {
     let idx : i32 = tid + i * 256;
-    output_buf[base + idx] = f16(f32(local_vals[i]) * rms_inv * f32(gamma[idx]));
+    if (idx < D) {
+      output_buf[base + idx] = f16(f32(local_vals[i]) * rms_inv * f32(gamma[idx]));
+    }
   }
 }
