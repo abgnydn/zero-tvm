@@ -267,6 +267,11 @@ export interface ModelSpecBase {
     // to the phi3 default and silently render the wrong prompt. The builder
     // and its test exist; the spec field does not yet.
     | 'olmo2' | 'falcon3'
+    // Gemma 3 turns: `<start_of_turn>`/`<end_of_turn>`, assistant rendered as
+    // `model`, leading system folded into the first user turn. The builder and
+    // its jinja-pinned test exist; no Gemma spec is registered yet — see
+    // docs/PORTING.md for the remaining blockers.
+    | 'gemma'
   tokenizerKind: 'spm' | 'byteLevel'  // which tokenizer pipeline tokenizer.json needs
   hfRepo: string           // HuggingFace repo with the MLC q4f16_1 layout
   /**

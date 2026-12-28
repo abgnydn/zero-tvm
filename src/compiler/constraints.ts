@@ -142,7 +142,8 @@ export interface DetectedModel {
   layerTypes: string[] | null
   hasIndex: boolean           // model.safetensors.index.json exists
   tokenizer: 'byteLevel' | 'spm' | 'unknown'
-  chatTemplate: 'chatml' | 'chatml-q35' | 'chatml-q38' | 'phi3' | 'llama3' | 'unknown'
+  chatTemplate: 'chatml' | 'chatml-q35' | 'chatml-q38' | 'phi3' | 'llama3' | 'deepseek'
+    | 'mistral' | 'mistral-nemo' | 'ministral' | 'olmo2' | 'falcon3' | 'gemma' | 'unknown'
 }
 
 export interface Failure {
@@ -595,5 +596,12 @@ export function detectChatTemplate(templateText: string, bosTokenStr: string | n
   // until ModelSpec can carry a template token.
   : templateText.includes('<|assistant|>') && templateText.includes('<|user|>')
     ? (bosTokenStr === null ? 'falcon3' : bosTokenStr === '<|endoftext|>' ? 'olmo2' : 'unknown')
+  // Gemma family turns: every turn is framed by `<start_of_turn>` and
+  // `<end_of_turn>`, with the assistant role spelled `model` and a leading
+  // system message folded into the first user turn. Require BOTH markers so a
+  // template that merely mentions one of them stays 'unknown' rather than
+  // inheriting this shape.
+  : templateText.includes('<start_of_turn>') && templateText.includes('<end_of_turn>')
+    ? 'gemma'
   : 'unknown'
 }
