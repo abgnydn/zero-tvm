@@ -286,9 +286,10 @@ export function checkModel(m: DetectedModel): CheckResult {
   }
 
   // ── architecture blocks ────────────────────────────────────
-  if (m.hiddenAct !== null && m.hiddenAct !== 'silu') {
+  const hiddenAct = m.hiddenAct === 'gelu_pytorch_tanh' ? 'gelu_tanh' : m.hiddenAct
+  if (hiddenAct !== null && hiddenAct !== 'silu' && hiddenAct !== 'gelu_tanh') {
     fail('activation', `hidden_act is '${m.hiddenAct}'`,
-      'silu_mul.wgsl and fused_ffn.wgsl hardcode SiLU — a GeGLU/other-activation variant of both')
+      'FFN activation kernels support SiLU and GELU-tanh (GeGLU) only; add the formula in src/compiler/activation.ts')
   }
   // llama3 and yarn are both green: rope.wgsl binds a precomputed inv_freq
   // table and ropeInvFreqTable() implements each remapping (yarn checked

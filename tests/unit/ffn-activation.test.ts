@@ -74,3 +74,26 @@ describe('activationMulSrc', () => {
     expect(() => activationMulSrc({ hiddenAct: 'gelu_tanh' }, 'nope')).toThrow(/no SiLU pattern/)
   })
 })
+import { checkModel } from '../../src/compiler/constraints.ts'
+
+function minimalDetected(hiddenAct: string | null) {
+  return {
+    id: 't', family: 'llama', layers: 1, d: 256, heads: 4, kvHeads: 4, headDim: 64,
+    ffn: 512, vocab: 1024, maxSeq: 128, ropeTheta: 10000, ropeScalingType: null,
+    ropeYarn: { factor: null, betaFast: null, betaSlow: null, originalMaxPositionEmbeddings: null, mscaleAllDim: null },
+    rmsEps: 1e-6, tiedEmbeddings: true, qkNorm: false, attnBias: false, biasRecords: [],
+    slidingWindow: false, hiddenAct, quant: { bits: 4, groupSize: 64, overrides: [] },
+    mlpBias: false, mla: null, moe: null, tensorNames: [], tensorShapes: {},
+  } as any
+}
+
+describe('activation gate', () => {
+  it('allows silu and gelu_tanh', () => {
+    expect(checkModel(minimalDetected('silu')).failures.some((f: any) => f.rule === 'activation')).toBe(false)
+    expect(checkModel(minimalDetected('gelu_tanh')).failures.some((f: any) => f.rule === 'activation')).toBe(false)
+    expect(checkModel(minimalDetected('gelu_pytorch_tanh')).failures.some((f: any) => f.rule === 'activation')).toBe(false)
+  })
+  it('rejects unknown activation', () => {
+    expect(checkModel(minimalDetected('gelu_new')).failures.some((f: any) => f.rule === 'activation')).toBe(true)
+  })
+})
