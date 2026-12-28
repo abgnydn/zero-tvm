@@ -399,6 +399,7 @@ export default defineConfig({
         // drives them through the vite DEV server, which serves any root HTML
         // regardless of build inputs, so benchmarking is unaffected.
         docs:          resolve(__dirname, 'docs.html'),
+        benchmarks:    resolve(__dirname, 'benchmarks.html'),
       },
     },
     chunkSizeWarningLimit: 8000,

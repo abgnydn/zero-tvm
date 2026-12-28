@@ -17,7 +17,8 @@
 <p align="center">
   <a href="https://zerotvm.com"><strong>Try it →</strong></a> ·
   <a href="https://zerotvm.com/docs"><strong>Docs</strong></a> ·
-  <a href="./BENCH.md"><strong>Benchmarks</strong></a> ·
+  <a href="https://zerotvm.com/benchmarks"><strong>Benchmarks &amp; compatibility</strong></a> ·
+  <a href="./BENCH.md"><strong>Bench record</strong></a> ·
   <a href="./CHANGELOG.md"><strong>Changelog</strong></a>
 </p>
 
@@ -50,10 +51,17 @@ visit starts instantly. In a single tab nothing you type leaves your machine —
 no prompt is sent to any server.
 
 You need Chrome or Edge with WebGPU (on by default in recent versions) and the
-free RAM the model's card asks for. Every shipped model — its size, RAM need
-and `?model=` flag — is defined in one table,
+free RAM the model's card asks for. **Start with the smallest model first**
+(Llama 3.2 1B / `?model=llama32`) to confirm your device works before trying a
+large download. Weights download once and cache locally in the browser (OPFS);
+the first run is the real cost.
+
+Every shipped model — its size, RAM need and `?model=` flag — is defined in
+one table,
 [`src/zero-tvm/model-registry.ts`](src/zero-tvm/model-registry.ts); the site's
-cards render from it, so the card and the engine cannot disagree.
+cards render from it, so the card and the engine cannot disagree. See
+[benchmarks &amp; model compatibility](https://zerotvm.com/benchmarks) for the
+verified measurement method and support matrix.
 
 ## Quick start (developers)
 

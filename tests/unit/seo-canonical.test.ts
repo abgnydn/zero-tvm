@@ -22,6 +22,7 @@ const PUBLIC_PAGES = [
   { file: 'index.html', path: '/', canonical: 'https://zerotvm.com/' },
   { file: 'docs.html', path: '/docs', canonical: 'https://zerotvm.com/docs' },
   { file: 'zero-tvm.html', path: '/zero-tvm', canonical: 'https://zerotvm.com/zero-tvm' },
+  { file: 'benchmarks.html', path: '/benchmarks', canonical: 'https://zerotvm.com/benchmarks' },
   { file: 'validate.html', path: '/validate', canonical: 'https://zerotvm.com/validate' },
 ] as const
 
@@ -88,7 +89,7 @@ describe('SEO canonical, OG and sitemap consistency', () => {
     }
   })
 
-  it('sitemap lists exactly the four canonical apex URLs', () => {
+  it('sitemap lists exactly the canonical apex URLs', () => {
     const xml = read('public/sitemap.xml')
     const locs = [...xml.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1].trim())
     expect(locs.slice().sort()).toEqual(PUBLIC_PAGES.map((p) => p.canonical).sort())
