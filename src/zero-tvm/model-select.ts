@@ -21,7 +21,7 @@ import { specForParam, specWithCtx } from './model-registry.js'
 import { ctxFrom } from './room-url.js'
 import { resolveModelBase } from './weight-loader.js'
 import { loadTokenizer, buildChatPrompt as buildPhi3ChatPrompt, type Tokenizer } from './tokenizer.js'
-import { loadByteLevelTokenizer, buildChatPrompt as buildChatMLPrompt, buildDeepSeekChatPrompt, buildGemmaChatPrompt, buildLlama3ChatPrompt, buildMistralChatPrompt, buildTuluChatPrompt } from './tokenizer-bpe.js'
+import { loadByteLevelTokenizer, buildChatPrompt as buildChatMLPrompt, buildDeepSeekChatPrompt, buildGemmaChatPrompt, buildLlama3ChatPrompt, buildMistralChatPrompt, buildQwen4ChatPrompt, buildTuluChatPrompt } from './tokenizer-bpe.js'
 
 export type ChatMessage = { role: 'system' | 'user' | 'assistant'; content: string }
 
@@ -92,6 +92,13 @@ export function buildChatPromptFor(
   // rather than a branch that is never taken — so the dispatch reads the raw
   // string until that union is widened with the ids below.
   const id: string = spec.chatTemplateId
+  if (id === 'chatml-q4') {
+    // Qwen4 turns: an always-synthesized reasoning-effort system turn, untrimmed
+    // system/user content, and a closed empty think block for non-thinking chat
+    // (effort off). Pinned against the vendor jinja in
+    // tests/unit/chat-template-qwen4.test.ts.
+    return buildQwen4ChatPrompt(messages, tokenizer, { effort: 'off', ...(split ? { split } : {}) })
+  }
   if (id === 'chatml' || id === 'chatml-q35' || id === 'chatml-q38') {
     // Non-thinking: emit the template's explicit `enable_thinking is false`
     // suffix so the model skips the <think> block on THIS turn. `generation`

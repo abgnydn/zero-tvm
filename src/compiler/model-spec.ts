@@ -258,7 +258,12 @@ export interface ModelSpecBase {
     // field settles all three — see toolDialectFor in tool-calls.ts. Rendering a
     // 3.6 conversation with the 3.0 rule costs nothing visible and breaks tool
     // calling once a session is deep.
-    | 'phi3' | 'chatml' | 'chatml-q35' | 'chatml-q38' | 'llama3' | 'deepseek'
+    // 'chatml-q4' is Qwen4's own template — an always-synthesized reasoning-
+    // effort system turn, untrimmed system/user content, closed empty think
+    // block for the non-thinking chat path. The renderer covers plain chat
+    // only (tools definitions block, media, reasoning fields and developer
+    // role are unported); no Qwen4 spec is registered.
+    | 'phi3' | 'chatml' | 'chatml-q35' | 'chatml-q38' | 'chatml-q4' | 'llama3' | 'deepseek'
     // [INST] family — three spacings that differ across one vendor's own line.
     | 'mistral' | 'mistral-nemo' | 'ministral'
     // Tulu-3 shape. NOT 'olmoe': it renders through the same builder, but its
