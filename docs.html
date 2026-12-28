@@ -554,6 +554,7 @@
     <span class="sidebar-section-label">Reference</span>
     <a href="#bugs-fixed" class="sidebar-link">Bugs we fixed</a>
     <a href="#vs-webllm" class="sidebar-link">vs WebLLM</a>
+    <a href="benchmarks.html" class="sidebar-link">Benchmarks &amp; compatibility</a>
   </div>
 </aside>
 
@@ -1276,7 +1277,7 @@ dispatch(addNorm, [delta, resIn, gamma, hidden1, resOut])
 <!-- VS WEBLLM -->
 <h2 id="vs-webllm">vs WebLLM</h2>
 
-<p>Head-to-head on Phi-3-mini-4k-instruct Q4F16_1, same weights, same session, same browser (Chrome 150 with WebGPU), Apple M2 Max, WebLLM 0.2.80 (the Qwen pairs below ran against 0.2.84) — <code>npm run bench</code>, 128-token target × 5 runs, median, 2026-07-30 corrected protocol (latest run recorded in <code>bench/results.json</code>). Every run pays a full prefill on both sides, and both metrics are reported: <em>total</em> is wall-clock throughput including prefill, <em>decode</em> excludes it.</p>
+<p>Head-to-head on Phi-3-mini-4k-instruct Q4F16_1, same weights, same session, same browser (Chrome 150 with WebGPU), Apple M2 Max, WebLLM 0.2.80 (the Qwen pairs below ran against 0.2.84) — <code>npm run bench</code>, 128-token target × 5 runs, median, 2026-07-30 corrected protocol (latest run recorded in <code>bench/results.json</code>). Every run pays a full prefill on both sides, and both metrics are reported: <em>total</em> is wall-clock throughput including prefill, <em>decode</em> excludes it. The standalone <a href="benchmarks.html">Benchmarks &amp; compatibility</a> page carries the method summary, the compatibility matrix and the exact reproduction commands.</p>
 
 <div class="table-scroll"><table>
   <thead><tr><th></th><th>Zero-TVM</th><th>WebLLM</th></tr></thead>

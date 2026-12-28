@@ -124,6 +124,7 @@
         <li><a href="#compatibility">Model compatibility matrix</a></li>
         <li><a href="#shipped">Shipped models</a></li>
         <li><a href="#run">Run and verify locally</a></li>
+        <li><a href="#reproduce">Reproduce the benchmarks</a></li>
       </ul>
     </nav>
     <section id="method">
@@ -404,6 +405,26 @@
       <pre><code>npm install
 npm run dev      # serves the demo locally
 npm run check    # typecheck + unit tests</code></pre>
+
+      <h3 id="reproduce">Reproduce the described same-weight comparisons</h3>
+      <p>
+        The headline pairs come from the repository's own bench harness driving the real
+        browser engine, on a machine with WebGPU and the local weight mirror. It cannot
+        run in a GPU-less CI sandbox. The harness resets the engine's absorbed-token record
+        before every run, so both halves pay a full prefill.
+      </p>
+      <pre><code>npm run bench                              # Zero-TVM vs WebLLM, identical q4f16_1 weights (Phi-3)
+BENCH_QUERY="?model=qwen3" npm run bench   # Qwen3-4B pair, same weights
+BENCH_QUERY="?model=qwen35" npm run bench  # Qwen3.5-4B pair, same weights
+
+BENCH_BASELINE=wllama npm run bench        # llama.cpp/wllama (GGUF) — NOT same-bytes, reported separately</code></pre>
+      <p class="muted">
+        <code>BENCH_QUERY</code> A/B and <code>BENCH_BASELINE=wllama</code> runs never rewrite
+        <code>bench/results.json</code>. Setup and environment knobs:
+        <a href="https://github.com/abgnydn/zero-tvm/blob/main/bench/README.md">bench/README.md</a>;
+        full raw runs and procedure:
+        <a href="https://github.com/abgnydn/zero-tvm/blob/main/BENCH.md#how-to-reproduce">BENCH.md · How to reproduce</a>.
+      </p>
       <p>
         Useful verification/reporting entry points:
       </p>
