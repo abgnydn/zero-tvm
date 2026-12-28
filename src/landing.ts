@@ -497,9 +497,10 @@ const hasSave = (specId: string): boolean => {
 const CACHED = new Set<string>()
 
 /** Real WebGPU capability check (adapter probe), not a RAM guess. null = not checked yet. */
-let WEBGPU_OK: boolean | null = ('gpu' in navigator) ? null : false
+let WEBGPU_OK: boolean | null = (typeof navigator !== 'undefined' && 'gpu' in navigator) ? null : false
+let gateRerender: (() => void) | null = null
 async function probeWebGPU(repaint: () => void): Promise<void> {
-  if (!('gpu' in navigator)) { WEBGPU_OK = false; repaint(); return }
+  if (typeof navigator === 'undefined' || !('gpu' in navigator)) { WEBGPU_OK = false; repaint(); gateRerender?.(); return }
   try {
     const a = await navigator.gpu.requestAdapter()
     WEBGPU_OK = !!a
@@ -507,6 +508,7 @@ async function probeWebGPU(repaint: () => void): Promise<void> {
     WEBGPU_OK = false
   }
   repaint()
+  gateRerender?.()
 }
 
 /** Smallest verified chat model (by weights size) for first-run recommendation. */
@@ -1518,12 +1520,14 @@ function render(): void {
     const st = intent.split && Q.get('model') === plan.param ? intent.split : null
     const stage = st ? { start: st.bounds[st.index], end: st.bounds[st.index + 1] } : null
 
+    let lastCached = false
     /** The dialog's words, from the plan it will boot and nothing else. */
     const say = (cached: boolean): void => {
+      lastCached = cached
       const c = gateCopy(plan, { room, cached, stage, int8: INT8_KV })
       const rec = smallestChatModel()
       const isChat = !plan.spec.embeddingOnly && !plan.spec.decisionOnly
-      const recommend = !cached && isChat && !!rec && rec.param !== plan.param
+      const recommend = WEBGPU_OK !== false && !cached && isChat && !!rec && rec.param !== plan.param
         ? ` First run on this device? Start with ${rec.name} (${rec.sizeLabel}) — the smallest verified chat model.`
         : ''
       const webgpuLine = WEBGPU_OK === false
@@ -1531,7 +1535,7 @@ function render(): void {
         : (WEBGPU_OK === true ? ' WebGPU detected.' : '')
       el<HTMLElement>('#cs-gate-title').textContent = c.title
       el<HTMLElement>('#cs-gate-what').textContent = c.what + recommend + webgpuLine
-      el<HTMLElement>('#cs-gate-cost').textContent = c.cost + (cached ? ' Cached locally on this device (resume/re-download not needed).' : ' Weights download once and cache locally; if interrupted, the loader retries/resumes when possible.')
+      el<HTMLElement>('#cs-gate-cost').textContent = c.cost + (cached ? '' : ' If interrupted, the loader retries/resumes when possible.')
       go.textContent = c.go
       if (WEBGPU_OK === false && !cached) {
         go.disabled = true
@@ -1542,6 +1546,7 @@ function render(): void {
     // announcement (aria-labelledby + aria-describedby) already carries the
     // download size and the RAM note. Cold is also the honest side to be
     // wrong on.
+    gateRerender = () => { if (gate) say(lastCached) }
     say(false)
     setGate({ plan, room })
     dlg.showModal()
@@ -1557,6 +1562,7 @@ function render(): void {
       accepted = true
       go.disabled = true
       dlg.close()
+      gateRerender = null
       setGate(null)
       if (!('gpu' in navigator) || WEBGPU_OK === false) { location.href = `zero-tvm.html${plan.query}`; return }
       // The PLAN, not the roster. This used to synthesise a click on the
@@ -1568,6 +1574,7 @@ function render(): void {
     // same either way — so it is written once, on `close`.
     dlg.addEventListener('close', () => {
       if (accepted) return
+      gateRerender = null
       setGate(null)
       root.querySelector<HTMLElement>('.mb-cta')?.focus()
     })
