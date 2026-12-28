@@ -240,14 +240,16 @@ describe('peer-weights resume of a torn local file', () => {
     expect(guestFiles.get('shard.bin')).not.toEqual(HOST_BYTES)
   })
 
-  it('D: later loader validation — MLX checks byteLength, the MLC OPFS tier does not', () => {
+  it('D: loader validation — MLX and MLC both reject torn cached bytes (size-checked)', () => {
     const mlx = readFileSync(resolve(SRC, 'weight-loader-mlx.ts'), 'utf8')
     expect(mlx, 'MLX validates the cached buffer and refetches torn entries')
       .toContain('cached.byteLength === want')
     const mlc = readFileSync(resolve(SRC, 'weight-loader.ts'), 'utf8')
-    // Records today's split: the peer fix repairs replication, not this layer.
-    // If the MLC OPFS tier ever gains a size check, update this pin deliberately.
-    expect(mlc, 'the MLC Tier-1 OPFS path returns cached bytes unchecked')
-      .toMatch(/Tier 1: OPFS[\s\S]{0,160}return fromOPFS/)
+    // Both loaders now size-check cached bytes before trusting them. Same-length
+    // corruption is still invisible to size-only checks (see case C).
+    expect(mlc, 'the MLC Tier-1 OPFS path must size-check before returning cached bytes')
+      .toMatch(/Tier 1: OPFS[\s\S]{0,220}usable\(fromOPFS/)
+    expect(mlc, 'MLC fetchShard must accept a required minBytes bound')
+      .toMatch(/minBytes\s*=\s*1/)
   })
 })
