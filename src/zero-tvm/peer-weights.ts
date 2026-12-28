@@ -287,10 +287,20 @@ export async function pullWeights(
   let open: { name: string; buf: Uint8Array<ArrayBuffer>; got: number } | null = null
 
   return await new Promise((resolve, reject) => {
+    let settled = false
     const finish = (err?: Error) => {
+      if (settled) return
+      settled = true
       dc.removeEventListener('message', onMsg)
+      dc.removeEventListener('close', onClose)
+      dc.removeEventListener('error', onError)
       if (err) reject(err)
       else resolve({ files: filesDone, bytes: bytesDone, seconds: (performance.now() - t0) / 1000 })
+    }
+    const onClose = () => { finish(new Error('peer weights channel closed before transfer completed')) }
+    const onError = (e: Event) => {
+      const msg = (e as { error?: Error }).error?.message ?? 'peer weights channel error'
+      finish(new Error(msg))
     }
 
     // Pieces are processed STRICTLY in arrival order. `handle` awaits (hashing,
@@ -337,6 +347,12 @@ export async function pullWeights(
     }
 
     dc.addEventListener('message', onMsg)
+    dc.addEventListener('close', onClose)
+    dc.addEventListener('error', onError)
+    if (dc.readyState !== 'open') {
+      finish(new Error('peer weights channel is not open'))
+      return
+    }
     dc.send(JSON.stringify({ type: 'pull', have: [...have] }))
   })
 }
