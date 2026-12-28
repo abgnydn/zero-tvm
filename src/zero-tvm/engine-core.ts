@@ -1186,7 +1186,7 @@ export async function buildDecodeEngine(
   const FFN_DN_SCALES   = S.ffn / QGROUP      // Phi-3: 256
 
   // Elementwise workgroup counts (one wg per WG_SIZE_D elements).
-  const D_WGS   = S.d / WG_SIZE_D             // Phi-3: 12   (3072/256)
+  const D_WGS   = Math.ceil(S.d / WG_SIZE_D)  // Phi-3: 12 (3072/256); non-%256 d needs ceil
   const QKV_WGS = S.qkvDim / WG_SIZE_D        // Phi-3: 36   (9216/256)
   const KV_WGS  = S.kvDim / WG_SIZE_D         // kv_append grid — Phi-3: 12, Qwen3: 4
 

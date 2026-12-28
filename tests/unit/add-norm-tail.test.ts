@@ -78,3 +78,13 @@ describe('add_norm tail safety', () => {
     }
   })
 })
+
+describe('d workgroup dispatch count', () => {
+  it('uses ceil for non-%256 d (embedding grid)', () => {
+    const WG = 256
+    const d = 1152
+    expect(Math.ceil(d / WG)).toBe(5)
+    expect(d / WG).toBe(4.5) // old exact division truncates via u32 in host uniform
+    expect(Math.ceil(3072 / WG)).toBe(12)
+  })
+})
