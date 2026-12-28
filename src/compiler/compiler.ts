@@ -15,6 +15,7 @@
 // generated (see shaders/int4_matmul.gen.ts). Every source is piped through
 // withPrelude() so model-shape constants come from one place (shader-prelude.ts).
 import { withPrelude, PHI3, type ModelSpec } from './shader-prelude'
+import { activationMulSrc } from './activation'
 import { int4MatmulWGSL, int4MatmulEntry, int4MatmulTiledStWGSL, int4MatmulSgE1WGSL, int4MatmulSgE5WGSL } from './shaders/int4_matmul.gen'
 import embeddingAffineSrc from './shaders/embedding_affine.wgsl?raw'
 import embeddingAffineInt8Src from './shaders/embedding_affine_int8.wgsl?raw'
@@ -289,6 +290,7 @@ export interface LayerWeights {
   kvPages: GPUBuffer        // 50.53MB per layer (257 pages × 98304 f16)
 }
 
+
 // ============================================================
 // Compile
 // ============================================================
@@ -406,11 +408,11 @@ export function compile(
     attentionCombine: createPipeline(device, attentionCombineSrc, 'attention_combine'),
     oProjMatmul: createPipeline(device, int4MatmulWGSL(), 'int4_matmul'),
     addNorm: createPipeline(device, addNormSrc, 'add_norm'),
-    fusedFfn: createPipeline(device, fusedFfnSrc, 'fused_ffn_kernel'),
-    fusedFfnTiledSg: subgroups ? createPipeline(device, fusedFfnTiledSgSrc, 'fused_ffn_tiled_sg') : null,
-    fusedFfnPrologue: createPipeline(device, fusedFfnPrologueSrc, 'fused_ffn_prologue'),
-    fusedFfnTiledSgPrologue: subgroups ? createPipeline(device, fusedFfnTiledSgPrologueSrc, 'fused_ffn_tiled_sg_prologue') : null,
-    siluMul: createPipeline(device, siluMulSrc, 'silu_mul'),
+    fusedFfn: createPipeline(device, activationMulSrc(spec, fusedFfnSrc), 'fused_ffn_kernel'),
+    fusedFfnTiledSg: subgroups ? createPipeline(device, activationMulSrc(spec, fusedFfnTiledSgSrc), 'fused_ffn_tiled_sg') : null,
+    fusedFfnPrologue: createPipeline(device, activationMulSrc(spec, fusedFfnPrologueSrc), 'fused_ffn_prologue'),
+    fusedFfnTiledSgPrologue: subgroups ? createPipeline(device, activationMulSrc(spec, fusedFfnTiledSgPrologueSrc), 'fused_ffn_tiled_sg_prologue') : null,
+    siluMul: createPipeline(device, activationMulSrc(spec, siluMulSrc), 'silu_mul'),
     add3Norm: createPipeline(device, add3NormSrc, 'add3_norm'),
     ffnDownMatmul: createPipeline(device, int4MatmulWGSL(), 'int4_matmul'),
     lmHead: createPipeline(device, int4MatmulWGSL({ outF32: true }), 'int4_matmul_f32'),
