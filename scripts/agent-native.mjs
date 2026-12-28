@@ -168,6 +168,9 @@ async function runJob(body, onDelta, isAborted) {
   let out = ''
   const stopStrs = typeof body.stop === 'string' ? [body.stop] : (body.stop ?? [])
   const stop = createStopFilter(stopStrs)
+  // Whole-prefix decode per token: per-token decode([id]) drops SPM word
+  // spaces and turns split UTF-8 characters into U+FFFD (token-stream.ts).
+  const stream = S.createTokenStreamDecoder(tokenizer)
   // PER-REQUEST TIMING. The first token's arrival splits the request in two:
   // everything before it is prefill (prompt processing), everything after is
   // decode. Both rates are wall clock over real token counts — the same
@@ -178,7 +181,7 @@ async function runJob(body, onDelta, isAborted) {
   live = { phase: 'prefill', done: 0, total: promptIds.length, generated: 0, startedAt: tStart }
   const ids = await engine.generatePipelined(promptIds, budget, (id) => {
     if (!tFirst) tFirst = Date.now()
-    const piece = tokenizer.decode([id])
+    const piece = stream.push(id)
     const r = stop.push(piece)
     out = stop.visible
     if (r.emit) onDelta?.(r.emit)
@@ -189,6 +192,14 @@ async function runJob(body, onDelta, isAborted) {
   }, () => stop.hit !== null || (isAborted?.() ?? false),
   (done, total) => { live = { phase: 'prefill', done, total, generated: 0, startedAt: tStart } },
   split.genStart)
+  if (!stop.hit) {
+    const held = stream.flush()
+    if (held) {
+      const r = stop.push(held)
+      out = stop.visible
+      if (r.emit) onDelta?.(r.emit)
+    }
+  }
   if (!stop.hit) {
     const tail = stop.flush()
     if (tail) { out = stop.visible; onDelta?.(tail) }

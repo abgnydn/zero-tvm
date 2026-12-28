@@ -33,6 +33,7 @@ import { specFromSearch, buildChatPromptFor, modelBranding } from './model-selec
 import { HostJobQueue } from './agent-host-queue.js'
 import { Emitter, agentJobsUrl } from './agent-host-emitter.js'
 import { createStopFilter } from './stop-sequence.js'
+import { createTokenStreamDecoder } from './token-stream.js'
 import {
   withTools, parseToolCalls, renderAssistantCalls, foldToolResults, toolDialectFor,
   type ToolDef, type ToolChatMessage,
@@ -309,8 +310,12 @@ async function run(job: Job): Promise<void> {
 
     let out = ''
     const stop = createStopFilter(job.stop ?? [])
+    // Decode the whole emitted prefix per token, not `decode([id])`: the SPM
+    // decoder's one-space strip and multi-byte UTF-8 split across tokens both
+    // break per-token decoding (token-stream.ts has the measurements).
+    const stream = createTokenStreamDecoder(tokenizer)
     const ids = await engine.generatePipelined(promptIds, budget, (id) => {
-      const piece = tokenizer.decode([id])
+      const piece = stream.push(id)
       out += piece
       // Client-supplied stop strings. The engine only knows the spec's stop
       // TOKENS, and a client that passes `stop` expects them honoured. Emit only
@@ -319,6 +324,15 @@ async function run(job: Job): Promise<void> {
       if (r.emit) emit.push(r.emit)
     }, () => stop.hit !== null, undefined, split.genStart)
 
+    if (!stop.hit) {
+      // Release anything the decoder held back as a possible partial
+      // character (a real trailing U+FFFD) before flushing the stop filter.
+      const held = stream.flush()
+      if (held) {
+        const r = stop.push(held)
+        if (r.emit) emit.push(r.emit)
+      }
+    }
     if (!stop.hit) {
       const tail = stop.flush()
       if (tail) emit.push(tail)
